@@ -44,6 +44,13 @@ class OpenApiSpecificationTest extends ApiTestSupport {
         assertThat(spec.path("paths").path("/api/v1/auth/login").path("post")
                 .path("responses").has("400")).isFalse();
 
+        HttpResponse<String> served = exchange(request("/openapi/ioj-api-v1.json").GET(), null);
+        assertThat(served.statusCode()).as(served.body()).isEqualTo(200);
+        assertThat(served.headers().firstValue("Content-Type").orElse(""))
+                .contains("application/json");
+        assertThat(served.body().replace("\r\n", "\n").trim())
+                .isEqualTo(response.body().replace("\r\n", "\n").trim());
+
         Path output = Path.of("target", "openapi.json");
         Files.createDirectories(output.getParent());
         Files.writeString(output, response.body(), StandardCharsets.UTF_8);

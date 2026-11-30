@@ -114,6 +114,19 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- Serve the committed OpenAPI document at /openapi/ioj-api-v1.json. -->
+            <resource>
+                <directory>${project.basedir}/../openapi</directory>
+                <targetPath>static/openapi</targetPath>
+                <includes>
+                    <include>ioj-api-v1.json</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

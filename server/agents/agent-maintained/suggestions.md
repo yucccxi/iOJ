@@ -39,3 +39,25 @@ fix(server): 修复过期租约回收与心跳/结果的 submissions 死锁
 - 回收/失败更新重新校验 status、lease_expires_at 和 attempt_count
 - 新增租约回收单元测试和失败路径集成测试
 ```
+
+## 2026-12-01 通过 URL 提供 OpenAPI JSON
+
+### 文档更新建议
+
+- `docs/server/README.md` 或 `docs/server/05-development.md`
+  - 增加 `GET /openapi/ioj-api-v1.json` 的说明
+  - 说明内容来自仓库根目录 `openapi/ioj-api-v1.json`，构建时复制到 classpath
+  - 说明该 URL 允许匿名 GET，可用于 `openapi-typescript` 等工具直接读取
+- `docs/api/README.md`
+  - 可在“版本策略”或文档入口附近补充 OpenAPI schema 的稳定 URL
+- 不需要新增配置项；`springdoc.api-docs.enabled` 可以继续保持关闭
+
+### Commit message
+
+```text
+feat(server): 通过 /openapi/ioj-api-v1.json 提供 OpenAPI 文档
+
+- 构建时把 openapi/ioj-api-v1.json 复制到 classpath static 目录
+- 允许匿名 GET /openapi/**
+- OpenAPI 测试验证 URL 返回的 JSON 与生成结果一致
+```
