@@ -350,6 +350,7 @@ class ApiFlowIntegrationTest extends ApiTestSupport {
         JsonNode problem = get("/api/v1/problems/" + problemId, token);
         assertThat(problem.path("data").path("solved").asBoolean()).isFalse();
         assertThat(problem.path("data").path("acceptedCount").asLong()).isZero();
+        assertThat(problem.path("data").path("submitCount").asLong()).isEqualTo(1);
 
         // Anonymous users cannot create problems
         assertThat(exchange(request("/api/v1/problems").POST(body(Map.of(

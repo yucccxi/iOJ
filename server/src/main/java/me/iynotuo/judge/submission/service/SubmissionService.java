@@ -76,6 +76,7 @@ public class SubmissionService {
         if (!judgeProperties.getLanguages().containsKey(request.language())) {
             throw BusinessException.of(ErrorCode.UNSUPPORTED_LANGUAGE);
         }
+
         if (request.code().length() > submissionProperties.getMaxCodeLength()) {
             throw BusinessException.of(ErrorCode.CODE_TOO_LONG,
                     "代码长度不能超过 " + submissionProperties.getMaxCodeLength() + " 字符");
@@ -91,8 +92,13 @@ public class SubmissionService {
         submission.setCode(request.code());
         submission.setStatus(SubmissionStatus.PENDING);
         submission.setCreatedAt(LocalDateTime.now());
+        // Update the parent problem first. The insert below takes a shared lock on problems for
+        // foreign-key validation; updating the same row afterwards would upgrade that lock and can
+        // deadlock when two submissions for one problem run concurrently.
+        if (problemMapper.increaseSubmitCount(problem.getId()) == 0) {
+            throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
+        }
         submissionMapper.insert(submission);
-        problemMapper.increaseSubmitCount(problem.getId());
         return getDetail(submission.getId(), current);
     }
 
