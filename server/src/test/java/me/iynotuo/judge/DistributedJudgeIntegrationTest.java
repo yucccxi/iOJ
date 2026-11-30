@@ -306,6 +306,45 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         assertThat(updatedAt).isAfter(LocalDateTime.now().minusMinutes(1));
     }
 
+    @Test
+    void failsExpiredLeaseAfterMaxAttempts() throws Exception {
+        String adminToken = createAdmin("leaseadmin");
+        long problemId = createProblemWithOneCase(adminToken);
+        long submissionId = submitCpp(adminToken, problemId);
+
+        JsonNode createdKey = post("/api/v1/admin/judge-keys", adminToken, Map.of("name", "lease-key"));
+        String judgeKey = createdKey.path("data").path("key").asString();
+        post("/internal/judge/nodes/heartbeat", judgeKey, Map.of(
+                "nodeId", "lease-node",
+                "hostname", "judge-test",
+                "version", "0.0.1",
+                "languages", List.of("CPP"),
+                "maxConcurrency", 1,
+                "runningTasks", 0,
+                "isolateVersion", "test"));
+
+        JsonNode claim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
+                "nodeId", "lease-node",
+                "maxTasks", 1,
+                "languages", List.of("CPP"),
+                "protocolVersion", ProtocolVersion.CURRENT));
+        assertThat(claim.path("data").path("tasks").size()).isEqualTo(1);
+        assertThat(claim.path("data").path("tasks").get(0).path("submissionId").asLong())
+                .isEqualTo(submissionId);
+
+        jdbcTemplate.update("UPDATE submissions SET lease_expires_at = ?, attempt_count = ? WHERE id = ?",
+                LocalDateTime.now().minusSeconds(5), 3, submissionId);
+
+        judgeLeaseReaper.reap();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM submissions WHERE id = ?", String.class, submissionId))
+                .isEqualTo("SYSTEM_ERROR");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT judge_message FROM submissions WHERE id = ?", String.class, submissionId))
+                .isEqualTo("判题机多次领取任务后未回报结果，任务已终止");
+    }
+
     private String cachedHash(long problemId) {
         return jdbcTemplate.queryForObject(
                 "SELECT bundle_sha256 FROM problem_testcase_bundles WHERE problem_id = ?",

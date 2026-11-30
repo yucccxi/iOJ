@@ -82,14 +82,22 @@ public interface SubmissionMapper {
                   @Param("judgedAt") LocalDateTime judgedAt);
 
     /**
-     * Requeues expired claims that still have retry budget.
+     * Returns submissions whose judge lease has expired.
      */
-    int requeueExpiredLeases(@Param("now") LocalDateTime now, @Param("maxAttempts") int maxAttempts);
+    List<ExpiredLeaseRow> findExpiredLeases(@Param("now") LocalDateTime now);
 
     /**
-     * Fails expired claims that exhausted their retry budget.
+     * Requeues one expired claim that still has retry budget.
      */
-    int failExpiredLeases(@Param("now") LocalDateTime now,
-                          @Param("maxAttempts") int maxAttempts,
-                          @Param("message") String message);
+    int requeueExpiredLease(@Param("id") Long id,
+                            @Param("now") LocalDateTime now,
+                            @Param("maxAttempts") int maxAttempts);
+
+    /**
+     * Fails one expired claim that exhausted its retry budget.
+     */
+    int failExpiredLease(@Param("id") Long id,
+                         @Param("now") LocalDateTime now,
+                         @Param("maxAttempts") int maxAttempts,
+                         @Param("message") String message);
 }

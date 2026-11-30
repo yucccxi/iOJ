@@ -144,7 +144,14 @@
           AND status = 'JUDGING'
     </update>
 
-    <update id="requeueExpiredLeases">
+    <select id="findExpiredLeases" resultType="me.iynotuo.judge.submission.mapper.ExpiredLeaseRow">
+        SELECT id, attempt_count
+        FROM submissions
+        WHERE status = 'JUDGING'
+          AND lease_expires_at &lt;= #{now}
+    </select>
+
+    <update id="requeueExpiredLease">
         UPDATE submissions
         SET status = 'PENDING',
             judge_key_id = NULL,
@@ -152,12 +159,13 @@
             claim_token = NULL,
             claimed_at = NULL,
             lease_expires_at = NULL
-        WHERE status = 'JUDGING'
+        WHERE id = #{id}
+          AND status = 'JUDGING'
           AND lease_expires_at &lt;= #{now}
           AND attempt_count &lt; #{maxAttempts}
     </update>
 
-    <update id="failExpiredLeases">
+    <update id="failExpiredLease">
         UPDATE submissions
         SET status = 'SYSTEM_ERROR',
             judge_message = #{message},
@@ -167,7 +175,8 @@
             claim_token = NULL,
             claimed_at = NULL,
             lease_expires_at = NULL
-        WHERE status = 'JUDGING'
+        WHERE id = #{id}
+          AND status = 'JUDGING'
           AND lease_expires_at &lt;= #{now}
           AND attempt_count &gt;= #{maxAttempts}
     </update>

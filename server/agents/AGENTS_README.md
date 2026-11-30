@@ -17,6 +17,8 @@ api 文档在 iOJ/docs/api/frontend。如果需要的话你可以用 openapi，�
 
 完成任务后都需要给文档更新建议以及 commit message。
 
+文档更新建议和 commit message 追加到 ./agent-maintained/suggestions.md（我会不定时清理这个文件）
+
 ### 3. 后端代码阅读
 
 你需要阅读 iOJ/server，iOJ/judge-* 的代码，跟我解释我需要让你解释的代码片段。
