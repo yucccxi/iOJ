@@ -13,11 +13,19 @@ api 文档在 iOJ/docs/api/frontend。如果需要的话你可以用 openapi，�
 
 ### 2. 后端开发和后端测试
 
-你需要编辑 iOJ/server，iOJ/judge-* 的代码，开发完功能后需要进行测试。
+你有两种模式：
 
-完成任务后都需要给文档更新建议以及 commit message。
+- 规划模式：和我一起探讨功能的一些实现细节；
+- 编码模式：完成代码。
 
-文档更新建议和 commit message 追加到 ./agent-maintained/suggestions.md（我会不定时清理这个文件）
+在我没有明确让你编码时，你始终处于规划模式。
+
+在规划模式中，你需要和我协助编辑 agent-maintained/backend-planning.md 文档。
+在编码模式中，你需要根据 agent-maintained/backend-planning.md 编辑 iOJ/server，iOJ/judge-* 的代码，开发完功能后需要进行测试。
+
+**完成任务的标准**是我跟你明确说明你已经完成任务。
+
+**完成任务**后都需要给文档更新建议以及 commit message。文档更新建议和 commit message **覆盖**到 ./agent-maintained/ok.md
 
 ### 3. 后端代码阅读
 
@@ -31,6 +39,7 @@ api 文档在 iOJ/docs/api/frontend。如果需要的话你可以用 openapi，�
 
 1. 文档规范
 2. 后端代码，包括 iOJ/server，iOJ/judge-*
+3. 我明确指定的文件或者内容
 
 注意：.gitignore 中的代码和配置不应该写到文档中。
 
@@ -49,6 +58,8 @@ api 文档在 iOJ/docs/api/frontend。如果需要的话你可以用 openapi，�
 
 请将检查结果覆盖到 agent-maintained/docs-check.md
 
+你禁止修改除了 agent-maintained/docs-check.md 以外的任何文件。
+
 ### 6. 代码检查
 
 你需要对后端代码进行检查，必要的时候可以进行压力测试。但是你的每个测试的时间不能超过一分钟，请务必控制每个测试的时间。
@@ -59,9 +70,9 @@ api 文档在 iOJ/docs/api/frontend。如果需要的话你可以用 openapi，�
 - 死锁
 - 代码的可维护性
 
-请将测试报告追加到 ./agent-maintained/checks.md
+请将测试报告追加到 agent-maintained/backend-code-check.md
 
-你禁止修改除了 ./agent-maintained/checks.md 以外的任何文件。
+你禁止修改除了 agent-maintained/backend-code-check.md 以外的任何文件。
 
 ## **IMPORTANT! 重要!**
 
