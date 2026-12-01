@@ -48,7 +48,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 >
 > **破坏性操作**：需要清空重来时执行 `DROP DATABASE ioj;` 再 `CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;`，然后重新执行两个脚本。该操作会删除整个 `ioj` 库的用户、题目、提交记录和判题 key；不会删除 `${IOJ_TESTCASE_ROOT}` 下的 testcase 文件，需要清理时必须另行备份并删除。
 >
-> 生产库建议把 `max_allowed_packet` 保持默认 64 MB 或更大，以容纳较大的测试点与源码。
+> testcase 内容存放在 `${IOJ_TESTCASE_ROOT}` 下的文件仓库，不写入 MySQL；备份和容量规划必须把该目录计算在内。
 
 ## 3. 配置项
 
@@ -112,9 +112,9 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_JUDGE_CONFIG_FETCH_RETRIES` / `IOJ_JUDGE_CONFIG_FETCH_RETRY_DELAY_MS` | integer | 否 | `5` / `2000` | 启动配置拉取重试次数与间隔 |
 | `IOJ_JUDGE_PROBE_TIMEOUT_MS` | integer | 否 | `5000` | 单条工具链探测超时 |
 | `IOJ_JUDGE_AGENT_VERSION` | string | 否 | `0.0.1` | Agent 上报的版本号 |
-| `IOJ_TESTCASE_CACHE_ENABLED` | boolean | 否 | `true` | 是否启用测试数据缓存；关闭后每个 bundle 任务都直接下载 |
-| `IOJ_TESTCASE_CACHE_DIR` | string | 否 | `./cache/testcases` | 缓存根目录；相对路径按 Agent 工作目录解析，生产建议指向持久化磁盘 |
-| `IOJ_TESTCASE_CACHE_MAX_BYTES` | integer | 否 | `2147483648` | 缓存 bundle 总大小上限（2 GiB）；`0` 或负数表示不限制；单题 bundle 超过上限时仍会保留 |
+| `IOJ_TESTCASE_CACHE_ENABLED` | boolean | 否 | `true` | 是否启用测试数据缓存；关闭后每个 testcase 都直接下载 |
+| `IOJ_TESTCASE_CACHE_DIR` | string | 否 | `./cache/testcases` | 缓存根目录，测试用例保存为 `{problemId}/{testcaseId}.zip`；相对路径按 Agent 工作目录解析，生产建议指向持久化磁盘 |
+| `IOJ_TESTCASE_CACHE_MAX_BYTES` | integer | 否 | `2147483648` | 缓存 ZIP 总量上限（2 GiB）；`0` 或负数表示不限制；当前题目的 ZIP 不会被本次淘汰删除 |
 | `IOJ_ISOLATE_BINARY` | string | 否 | `/usr/bin/isolate` | Isolate 可执行文件路径 |
 | `IOJ_ISOLATE_BOX_ID_START` / `IOJ_ISOLATE_BOX_ID_COUNT` | integer | 否 | `1` / `1` | Agent 本机 box 编号区间；`count` 必须不小于 Agent 并发数 |
 | `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | **Agent 本地实际执行 checker 的开关**；`false` 时带 checker 的题目返回 `CHECKER_ERROR` |
@@ -221,6 +221,7 @@ IOJ_DB_USER=<db-user>
 IOJ_DB_PASSWORD=<db-password>
 IOJ_JWT_SECRET=<at-least-32-bytes>
 IOJ_TESTCASE_ROOT=/var/lib/ioj/testcases
+TZ=Asia/Shanghai
 IOJ_CORS_ORIGINS=https://<frontend-host>
 IOJ_MAIL_HOST=<smtp-host>
 IOJ_MAIL_PORT=465
@@ -428,7 +429,7 @@ testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 
 - Agent 日志：`journalctl -u ioj-judge-agent`。启动日志包含 `nodeId`、server URL、并发和语言。
 - 建议监控：
   - 待判队列：`SELECT COUNT(*) FROM submissions WHERE status='PENDING'`
-  - 卡住的任务：`SELECT COUNT(*) FROM submissions WHERE status='JUDGING' AND lease_expires_at < NOW()`
+  - 卡住的任务：`SELECT COUNT(*) FROM submissions WHERE status='JUDGING' AND lease_expires_at <= NOW()`
   - 判题失败率：`SELECT status, COUNT(*) FROM submissions GROUP BY status`
   - 在线节点：`SELECT COUNT(*) FROM judge_nodes WHERE status='ONLINE'`
   - 主服务器 testcase 磁盘：`du -sh "${IOJ_TESTCASE_ROOT}"`

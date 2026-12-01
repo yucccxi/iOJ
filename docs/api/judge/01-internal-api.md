@@ -15,7 +15,7 @@
 | Base URL | `http://<server-host>:8080/internal/judge` |
 | 认证 | `Authorization: Bearer <judge-key>` |
 | key 来源 | 管理员通过 `POST /api/v1/admin/judge-keys` 创建，明文只返回一次 |
-| key 存储 | 服务端只存 SHA-256 哈希与 12 位前缀；Agent 把明文放在权限 0600 的环境文件中 |
+| key 存储 | 服务端只存 SHA-256 哈希与 12 位前缀；Agent 把明文放在权限 0640、属主为运行用户的环境文件中 |
 | 适用角色 | `ROLE_JUDGE`；用户 JWT 不适用 |
 
 key 失效条件：
@@ -670,9 +670,9 @@ Agent 优雅停机或没有空闲并发时，把尚未开始执行的任务交�
 | 节点心跳失败 | 记录日志，按本地间隔重试；网络恢复后节点重新上线 |
 | 任务心跳返回 `cancel=true` | 立即停止执行，丢弃本地结果，不得调用 result |
 | 任务心跳网络失败 | 按租约的 1/3 重试；若租约即将过期，优先停止并等待回收 |
-| bundle 下载失败 | 用同一 token 重试；收到 `409` 时放弃任务 |
-| result 网络失败 | 用同一 token 重试，建议 1 s / 2 s / 5 s；同一 token 幂等 |
-| result 返回 `409` | 租约已失效或被重领，不得继续重试 |
+| testcase 下载失败 | 收到 `409` 或本地 SHA-256 不一致时释放任务并等待重新 claim；其他下载错误按 `SYSTEM_ERROR` 结束，不在当前任务内重试 |
+| result 网络失败 | 用同一 token 重试，当前实现按 1 s / 2 s / 5 s；同一 token 幂等 |
+| result 返回 `409` | 租约已失效或被重领；当前 Agent 实现仍会按网络失败退避重试三次，最终等待租约过期回收，不应继续判题 |
 | result 返回 `400` | 检查终态、ordinal 是否重复、耗时是否为负；修正后重试 |
 | 配置拉取失败 | 启动阶段按 `config-fetch-retries` 重试；key 认证失败直接退出 `78` |
 | 工具链缺失 | 不启动；安装对应工具链后重启 Agent |
@@ -680,7 +680,7 @@ Agent 优雅停机或没有空闲并发时，把尚未开始执行的任务交�
 ## 12. 安全要求
 
 - 只通过内网、VPN 或来源 IP 白名单暴露 `/internal/judge/**`；公网 Nginx 不得转发该前缀。
-- key 放在权限 `0600` 的环境文件或密钥管理系统中，不写进 unit 文件、不提交 Git、不打印到日志。
+- key 放在权限 `0640`（属主为运行用户）的环境文件或密钥管理系统中，不写进 unit 文件、不提交 Git、不打印到日志。
 - 一个 Agent 一个 key、一个唯一 `nodeId`；怀疑泄露时创建新 key、切换 Agent、禁用旧 key。
 - 删除 key 会级联删除节点记录，并把历史提交的 `judge_key_id` 置为 `NULL`；不会删除历史提交。
 - Agent 以非 root 用户运行；Isolate 的 setuid 位由官方包/系统配置管理。

@@ -89,7 +89,7 @@ server/judge/
 ```
 
 - `judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置；server 的调度配置在 `me.iynotuo.judge.config.ServerJudgeProperties`。
-- 选哪种判定由 `AnswerCheckerFactory` 一处决定：题目有 `checker_code` 且沙箱支持作者代码 → `ProgramAnswerChecker`；否则 → `TextAnswerChecker`；不支持时 → `DisabledAnswerChecker`（判 `CHECKER_ERROR`）。
+- 选哪种判定由 `AnswerCheckerFactory` 一处决定：题目没有 `checker_code` → `TextAnswerChecker`；有 `checker_code` 但 Agent 本地 `checker.enabled=false` → `DisabledAnswerChecker`（判 `CHECKER_ERROR`）；否则 → `ProgramAnswerChecker`。选择过程不检查沙箱能力。
 - 因此引擎里**没有 "checker" 字样**，新增题型（例如 interactive）只需要再加一个 `AnswerChecker`。
 - 沙箱自己管理的文件是 `stdout.txt` / `stderr.txt` / `empty.txt`；调用方的 `input.txt`、`output.txt`、`answer.txt` 不会被覆盖。
 
@@ -123,7 +123,7 @@ judge_key_id / judge_node_id / claim_token / claimed_at / lease_expires_at / att
 - 任务租约由主服务器 `ioj.judge.dispatch.lease-seconds` 决定；Agent 任务心跳间隔为租约的 `1/3`。
 - 租约边界采用半开区间：`lease_expires_at > now` 时仍有效，`lease_expires_at <= now` 时回收器可以处理；心跳在等号时返回 `cancel=true`。
 - 节点离线阈值由主服务器 `ioj.judge.dispatch.node-offline-seconds` 决定；Agent 启动后立即发一次节点心跳，之后按该值的 `1/3` 调度；拿到响应前先使用本地默认间隔。
-- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING`；超过 `max-attempts` 后改判 `SYSTEM_ERROR`。
+- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING`；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。
 - 同一 token 的重复结果幂等；旧 token 的迟到结果返回 `409`，不会覆盖新结果。
 - `accepted_count` 只在条件更新真正把提交写成 `ACCEPTED` 时 +1。
 
@@ -295,7 +295,7 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 | 编译报 `execve("javac"): No such file or directory` | `/usr/bin/javac` 指向 `/etc/alternatives`，沙箱未挂载该目录 | 保持 `resolve-executables: true`（默认），或改用绝对路径 |
 | JVM 启动报 `Error loading java.security file` | 沙箱内缺少 `/etc/java-21-openjdk` | 在 `extra-dirs` 中保留该目录（Debian），或按发行版调整 |
 | `pthread_create failed (EAGAIN)` | `--processes` 太小，JVM 无法创建线程 | 提高 Java 的 `isolate-processes`（默认 64）或 `compile-processes` |
-| 内存超限没有判成 MLE | Isolate 未启用 `--cg`，或 meta 缺少 `cg-oom-killed` | 确认 `isolate.service` 与 cgroup v2 正常；查看该测试点的 meta |
+| 内存超限没有判成 MLE | Isolate 服务/cgroup 未启用，或 meta 缺少 `cg-oom-killed`（手工命令遗漏 `--cg` 也会如此） | 确认 `isolate.service` 与 cgroup v2 正常；查看该测试点的 meta |
 | 提交一直 `PENDING` | 没有在线 Agent、Agent 未配置 key 或队列积压；server 不会本地回退 | 检查 `GET /api/v1/admin/judge-nodes`、Agent 日志、`GET /api/v1/submissions?status=PENDING` |
 | 提交一直 `JUDGING` | Agent 崩溃/失联，租约尚未过期 | 等 `lease-seconds` 后由 `JudgeLeaseReaper` 回收；检查 Agent 日志和节点心跳 |
 | 编译超时（`COMPILATION_ERROR: Compile Time Exceeded`） | `compile-time-seconds` / `compile-wall-time-seconds` 太小 | 提高配置，注意编译与运行限制分开设置 |

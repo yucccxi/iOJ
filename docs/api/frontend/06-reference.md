@@ -18,13 +18,13 @@
 | 统一题库 | `authorId` / `authorNickname` | 外部题恒为 `null`；本地题非空 |
 | 提交详情 | `code` | 无权限查看时为 `null` |
 | 提交详情 | `compileMessage` | 只有编译错误时有值 |
-| 提交详情 | `judgeMessage` | `SYSTEM_ERROR`、判题器准备/运行失败时可能有值 |
+| 提交详情 | `judgeMessage` | `SYSTEM_ERROR`、判题器编译/准备失败时可能有值 |
 | 提交详情 | `timeUsedMs` | 尚未开始评测、编译错误、系统错误、判题器准备失败时可能为 `null` |
 | 提交详情 | `memoryUsedKb` | 该次评测未提供内存统计时为 `null` |
 | 提交详情 | `judgedAt` | 尚未评测完成时为 `null` |
 | 提交详情 | `cases` | 无权限、编译错误、系统错误、判题器准备失败时为 `[]` |
 | 提交详情 | `cases[].memoryUsedKb` | 该测试点没有内存统计时为 `null` |
-| 提交详情 | `cases[].message` | 通过/答案错误时一般为 `null` |
+| 提交详情 | `cases[].message` | 内置文本比对通过/WA 时一般为 `null`；checker 判定的 WA 可能带说明 |
 | 列表 | `items` | 无数据或页码超出范围时为 `[]`，此时 `total` 可能不为 0 |
 | 管理员判题节点 | `hostname`、`version`、`isolateVersion`、`lastHeartbeatAt` | Agent 未上报或刚注册时可能为 `null` |
 
@@ -63,7 +63,7 @@
 | 重置成功后刷新页面仍显示登录 | 浏览器还带着旧 token | 清除本地 token，用新密码重新登录 |
 | token 过期后页面像“未登录” | 公开接口不会因 token 失效报错 | 请求 `/auth/me` 判断登录态，失败则引导登录 |
 | 管理页看不到谁被封禁 | 用户列表不含封禁状态 | 与后端约定扩展字段后再实现 |
-| 上传较大的测试数据失败 | 单条字节超限、数量超限、请求体超限或 MySQL packet 限制 | 按错误码区分：`1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 调大 Nginx `client_max_body_size`；`500` 且有 packet 日志时调大 MySQL `max_allowed_packet` |
+| 上传较大的测试数据失败 | 单条字节超限、数量超限、请求体超限或 testcase 磁盘空间不足 | 按错误码区分：`1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 调大 Nginx `client_max_body_size`；`500` 时检查服务端 testcase 目录和磁盘空间 |
 
 ## 4. 枚举补充
 

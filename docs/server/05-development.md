@@ -143,7 +143,7 @@ ioj:
 - 返回的 `JudgeOutcome` 语义要与现有引擎一致：`status` 取第一个失败测试点的状态，`cases` 按执行顺序，失败即停。
 - **不得自己判断"答案对不对"**：把选手输出交给 `AnswerChecker`（由 `AnswerCheckerFactory` 创建），这样文本比对与作者判题器对新引擎自动生效。
 - `MEMORY_LIMIT_EXCEEDED` 通过沙箱的 `SandboxResult.outOfMemory()` 判定，同时写入 `memoryUsedKb`（`IsolateSandbox` 已提供参考实现）。
-- `Sandbox.supportsAuthorCode()` 返回 `false` 的沙箱不会执行作者判题器，`AnswerCheckerFactory` 会自动给它 `DisabledAnswerChecker`（判 `CHECKER_ERROR`）。
+- 题目有 `checkerCode` 且 Agent 本地 `checker.enabled=true` 时使用 `ProgramAnswerChecker`；`checker.enabled=false` 时 `AnswerCheckerFactory` 返回 `DisabledAnswerChecker`（判 `CHECKER_ERROR`）。
 - 修改后确认 Agent 启动日志/失败信息符合预期，并在真实 Isolate 环境验证编译、运行、超时、内存超限和清理路径。
 
 ## 5. 数据库脚本规则
@@ -173,6 +173,9 @@ ioj:
 | --- | --- |
 | `ServerApplicationTests` | Spring 上下文可启动（含所有 Mapper XML 解析） |
 | `JwtTokenProviderTest` | 签发/解析、token 版本、篡改、换密钥、过期、弱密钥拒绝 |
+| `JudgeProtocolTest` | 位于 `judge-protocol`：`JudgeTask` / `JudgeResult` / bootstrap JSON round-trip、空列表归一化和协议版本 |
+| `JudgeLeaseReaperTest` | 位于 `server`：过期租约重排队与达到 `max-attempts` 后失败 |
+| `SubmissionServiceTest` | 位于 `server`：提交计数、题目消失时不插入提交 |
 | `OutputComparatorTest` / `IsolateMetaTest` / `ProgramAnswerCheckerTest` / `IsolateSandboxCommandTest` | 位于 `judge-core`：输出比对、Isolate meta、判题器退出码映射、isolate 命令行 |
 | `AgentTaskMapperTest` | 位于 `judge-agent`：协议任务 → JudgeContext、JudgeOutcome → JudgeResult |
 | `AgentBootstrapTest` | 位于 `judge-agent`：启动配置拉取、协议校验、工具链探测、缺失语言拒绝启动 |
@@ -227,7 +230,7 @@ pnpm install
 pnpm dev
 ```
 
-Vite 开发服务器默认监听 `127.0.0.1:5173`，并把 `/api` 代理到 `IOJ_API_PROXY_TARGET`（见 `client/.env.example`）；后端默认只允许 `http://localhost:5173` 跨域，改端口时同步设置 `IOJ_CORS_ORIGINS`。
+Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访问），并把 `/api` 代理到 `IOJ_API_PROXY_TARGET`（见 `client/.env.example`）；后端默认只允许 `http://localhost:5173` 跨域，改端口时同步设置 `IOJ_CORS_ORIGINS`。
 
 正式前端是 `client/`；仓库不把其他本地客户端作为发布产物或文档依据。
 
@@ -245,7 +248,7 @@ Vite 开发服务器默认监听 `127.0.0.1:5173`，并把 `/api` 代理到 `IOJ
 | LocalDateTime | MyBatis 自动映射 `DATETIME`；Jackson 3 序列化为 ISO-8601，前端按字符串处理即可 |
 | 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，批量插入后需要按唯一键再查一次（参考 `ProblemService` 的样例批量写入） |
 | H2 差异 | `OCTET_LENGTH`、`CONCAT`、`LIMIT ? OFFSET ?`、`FOR UPDATE` 均可用；`ON UPDATE CURRENT_TIMESTAMP`、`GROUP_CONCAT`、`SKIP LOCKED` 不得用 |
-| 事务 + 长任务 | 判题在事务外执行，`persist` 才开事务；不得在 `claimNext()` 事务里调用引擎。`judge()` 内部调用 `persist()` 属于自调用，`@Transactional` 不生效，所以那里改用 `TransactionTemplate` 显式控制事务 |
+| 事务 + 长任务 | `JudgeTaskService.claim` 和 `JudgeResultService.apply` 都使用短事务；Agent 在事务外执行判题。`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
 | 事务 + 抛异常 | 想让"失败也要留痕"的写入（例如验证码输错次数）不被外层事务回滚，必须走**另一个 Bean** 的 `@Transactional(propagation = REQUIRES_NEW)`（见 `EmailCodeAttemptRecorder`）。同一个类里自调用不会经过代理，`REQUIRES_NEW` 等于没写 |
 | 邮件 | `spring-boot-starter-mail` 只在设置了 `spring.mail.host` 时才会创建 `JavaMailSender`；`ioj.email-code.enabled=true` 的上下文必须有这个 Bean，否则启动即失败（有意的 fail-fast）。发信逻辑藏在 `EmailCodeSender` 接口后面，测试用假实现替换 |
 

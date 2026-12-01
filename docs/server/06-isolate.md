@@ -464,6 +464,8 @@ IOJ_JUDGE_NODE_ID=judge-1 \
   java -jar judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar
 ```
 
+> 以下示例使用默认管理员 `admin / admin123456`；首次登录后立即修改密码。
+
 ```bash
 BASE=http://127.0.0.1:8080/api/v1
 TOKEN=$(curl -s -X POST $BASE/auth/login -H 'Content-Type: application/json' \

@@ -14,7 +14,7 @@
 | 鉴权 | 无状态 JWT（jjwt 0.12.6）+ BCrypt 密码哈希 |
 | 邮件 | Spring Mail（Jakarta Mail），注册与找回密码验证码 |
 | 参数校验 | Jakarta Validation |
-| 测试 | JUnit 5 + AssertJ + H2（MySQL 兼容模式），含真实编译运行的端到端测试 |
+| 测试 | JUnit 5 + AssertJ + H2（MySQL 兼容模式）集成测试与 fake sandbox 单元测试；真实 Isolate 通过 06-isolate.md §7/§8 手工验证 |
 | 评测 | 独立 Judge Agent + Isolate 沙箱；主服务器只负责任务调度与结果落库 |
 
 ## 2. 模块与代码结构
@@ -242,7 +242,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 评测报编译错误但代码没问题 | 评测机缺少工具链：`apt install -y g++ gcc python3`；Java 代码需使用 `public class Main` |
 | `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
 | 多个实例间登录互相 `401` | 各实例的 `IOJ_JWT_SECRET` 必须一致 |
-| 上传较大的测试数据失败 | `1000` 是单条超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`413` 是请求体过大，调大 Nginx 的 `client_max_body_size`；`500` 且日志提示 packet，调大 MySQL 的 `max_allowed_packet` |
+| 上传较大的测试数据失败 | `1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 是请求体过大，调大 Nginx 的 `client_max_body_size`；同时检查 `${IOJ_TESTCASE_ROOT}` 磁盘容量 |
 | 测试环境与线上行为不一致 | 测试使用 H2（MySQL 模式），避免 MySQL 专有语法，详见 [开发指南 §5](05-development.md#5-数据库脚本规则) |
 
 ## 相关文档

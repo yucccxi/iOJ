@@ -68,7 +68,8 @@ iOJ/
         ├── config/        SecurityConfig、JwtProperties、ServerJudgeProperties、*Properties
         ├── security/      JwtTokenProvider、JwtAuthenticationFilter、JudgeKeyAuthenticationFilter、LoginUser
         ├── user/          entity / mapper / service / controller / dto / mail（邮箱验证码发信）
-        ├── problem/       entity / mapper / service / controller / dto（含测试点、标签、scope、外部题库元数据与统一搜索）
+        ├── problem/       entity / mapper / service / controller / dto（题目、样例、testcase API 编排、标签、scope、外部题库元数据与统一搜索）
+        ├── testcase/      TestcaseRepository / FileSystemTestcaseRepository / manifest / 单用例 ZIP
         ├── submission/    提交记录
         └── judge/         JudgeTaskService、JudgeResultService、JudgeLeaseReaper、JudgeKeyService、JudgeNodeService
 ```
@@ -192,7 +193,7 @@ sequenceDiagram
 | 主服务器与判题 Agent 分离 | 判题峰值不抢 Web/数据库 CPU；判题机可横向扩展 | 多一个进程和内部网络；需要 key、租约和结果幂等 |
 | 判题 Agent 主动拉取 | 判题机可以位于 NAT/内网，不需要入站端口 | 空闲时有轮询开销；当前用退避控制，量大再改长轮询 |
 | 数据库当任务队列 | 少一个组件，天然持久化、可观测 | 吞吐上限低（每秒几十次抢占）；量大了换 MQ |
-| 测试点存 MySQL | 备份/事务/权限最简单 | 单点上限受 `max_allowed_packet` 限制（默认 64 MB，足够）；超大测试集改对象存储 |
+| 测试数据存本地文件仓库 | 不占数据库、单题 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
 | 提交异步、前端轮询 | 无需 WebSocket | 前端每隔 500 ms~1 s 查一次详情即可 |
 | 输出比对忽略行尾空格与文末空行 | 减少"格式错误"类无效 WA | 需要严格/自定义判定的题，作者上传 C++ 判题器（Special Judge，见 03-judge.md §9） |

@@ -269,7 +269,7 @@ Agent 启动失败时的退出码：
 - 结果写入会校验 `claimToken` 和 `JUDGING` 状态
 - 同一 token 重复回报幂等
 - 旧 token 的迟到结果返回 `409`
-- 租约过期后主服务器重新排队任务；超过 `max-attempts` 判 `SYSTEM_ERROR`
+- 租约过期后主服务器重新排队任务；达到 `max-attempts` 判 `SYSTEM_ERROR`
 
 ## 9. 排障
 

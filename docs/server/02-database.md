@@ -9,7 +9,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | `server/src/main/resources/db/schema.sql` | 建表脚本。使用可移植语法，MySQL 8 与 H2(MySQL 模式) 都能直接执行（测试就是这么跑的） |
-| `server/src/main/resources/db/seed.sql` | 初始管理员（admin / admin123456）、常用标签与保留 scope `LOCAL` |
+| `server/src/main/resources/db/seed.sql` | 初始管理员（admin / admin123456，首次启动后立即修改密码）、常用标签与保留 scope `LOCAL` |
 
 以下命令在**仓库根目录**执行：
 

@@ -13,10 +13,11 @@
 | --- | --- |
 | 前端 Base URL | `http://<host>:8080/api/v1` |
 | 内部判题 Base URL | `http://<host>:8080/internal/judge`；不经过 `/api/v1` |
+| OpenAPI | 构建后发布在 `/openapi/ioj-api-v1.json`；接口变更后运行 `OpenApiSpecificationTest` 并提交 `openapi/ioj-api-v1.json`，前端用 `openapi-typescript` 生成类型 |
 | 请求格式 | 有请求体时使用 `Content-Type: application/json`，UTF-8 |
 | 字段命名 | JSON 使用 camelCase，大小写敏感；请求体里多传的字段会被忽略 |
 | 成功 HTTP 状态 | 所有业务成功都返回 `200`，包括创建与删除；不使用 `201` / `204` |
-| 时间 | 本地时间字符串，无时区后缀，例如 `2026-10-30T11:18:05`；可能带小数秒，按字符串或日期库解析；服务端默认使用 `Asia/Shanghai` |
+| 时间 | 本地时间字符串，无时区后缀，例如 `2026-10-30T11:18:05`；可能带小数秒，按字符串或日期库解析。时区取决于 server JVM，部署环境应统一设置 `TZ=Asia/Shanghai`（未设置时可能是 UTC） |
 | 枚举 | 大写英文，例如 `EASY`、`PUBLISHED`、`WRONG_ANSWER` |
 | 数值单位 | 时间 `ms`，内存 `KB` 或 `MB`，字节数按 UTF-8 计算 |
 
@@ -30,7 +31,8 @@
 Authorization: Bearer <token>
 ```
 
-- 令牌由 `POST /api/v1/auth/login` 返回，默认有效期 7 天（`604800` 秒），没有 refresh token。
+- 登录和注册成功都会签发 JWT，默认有效期 7 天（`604800` 秒），没有 refresh token。
+- 登录响应的用户信息在 `data.user`；注册响应的用户字段与 `token`、`tokenType`、`expiresIn` 平铺在 `data` 下。
 - 服务端无 session；每次请求都会重新校验账号状态、角色和令牌版本。
 - 修改密码、重置密码或调用 `POST /api/v1/auth/logout-all` 会使该账号之前签发的所有 JWT 立即失效。
 - 管理员修改角色或封禁用户后，对方下一次请求立即按新角色/状态处理；封禁后已有 token 也会被拒绝。
