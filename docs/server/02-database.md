@@ -14,7 +14,7 @@
 以下命令在**仓库根目录**执行：
 
 ```bash
-mysql -uroot -p -e "CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"
+mysql -uroot -p -e "CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 mysql -uioj -p ioj < server/src/main/resources/db/schema.sql
 mysql -uioj -p ioj < server/src/main/resources/db/seed.sql
 ```

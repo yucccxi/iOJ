@@ -80,7 +80,7 @@ isolate --check-config               # 无输出且退出码为 0 即可
 
 ```bash
 mysql -uroot -p <<'SQL'
-CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 CREATE USER 'ioj'@'localhost' IDENTIFIED BY '<db-password>';
 GRANT ALL PRIVILEGES ON ioj.* TO 'ioj'@'localhost';
 FLUSH PRIVILEGES;

@@ -62,15 +62,16 @@ api 文档在 iOJ/docs/api/frontend。如果需要的话你可以用 openapi，�
 
 ### 6. 代码检查
 
-你需要对后端代码进行检查，必要的时候可以进行压力测试。但是你的每个测试的时间不能超过一分钟，请务必控制每个测试的时间。
+你需要对后端代码进行检查，必要的时候可以进行压力测试。
 
 需要检查/测试的内容包括但不限于：
 
 - 性能
 - 死锁
 - 代码的可维护性
+- OpenAPI 文档完备性、准确性。OpenAPI 文档是由代码生成的。如果 OpenAPI 文档有问题，你应该指出的是生成它的代码的问题，而不仅仅是文档的问题。
 
-请将测试报告追加到 agent-maintained/backend-code-check.md
+请将测试报告**覆盖**到 agent-maintained/backend-code-check.md
 
 你禁止修改除了 agent-maintained/backend-code-check.md 以外的任何文件。
 

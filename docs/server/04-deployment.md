@@ -34,7 +34,7 @@ isolate --check-config
 
 ```bash
 mysql -uroot -p <<'SQL'
-CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 CREATE USER 'ioj'@'localhost' IDENTIFIED BY '<db-password>';
 GRANT ALL PRIVILEGES ON ioj.* TO 'ioj'@'localhost';
 FLUSH PRIVILEGES;
@@ -46,7 +46,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 
 > `seed.sql` 可重复执行（内部使用 `INSERT IGNORE`）；`schema.sql` 重复执行会报表已存在。
 >
-> **破坏性操作**：需要清空重来时执行 `DROP DATABASE ioj;` 再 `CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;`，然后重新执行两个脚本。该操作会删除整个 `ioj` 库的用户、题目、提交记录和判题 key；不会删除 `${IOJ_TESTCASE_ROOT}` 下的 testcase 文件，需要清理时必须另行备份并删除。
+> **破坏性操作**：需要清空重来时执行 `DROP DATABASE ioj;` 再 `CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;`，然后重新执行两个脚本。该操作会删除整个 `ioj` 库的用户、题目、提交记录和判题 key；不会删除 `${IOJ_TESTCASE_ROOT}` 下的 testcase 文件，需要清理时必须另行备份并删除。
 >
 > testcase 内容存放在 `${IOJ_TESTCASE_ROOT}` 下的文件仓库，不写入 MySQL；备份和容量规划必须把该目录计算在内。
 
