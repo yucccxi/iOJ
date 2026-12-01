@@ -13,6 +13,7 @@
 | Maven | 3.9+（或用仓库自带 `./mvnw`） | 构建 |
 | 判题工具链 | `g++`（C++17）、`gcc`（C11）、`python3` | **仅判题机**按需要的语言安装 |
 | 判题沙箱 | Isolate | **仅判题机，必需**：`isolate.service` 运行中，Agent 用户可执行 `/usr/bin/isolate`；Agent 没有无沙箱回退 |
+| 主服务器磁盘 | 持久化磁盘 | testcase 文件仓库默认 `./data/testcases`；生产建议使用独立分区/磁盘并纳入备份 |
 | 系统 | Linux | 主服务器可用 Linux；判题机依赖 cgroup v2、`/bin/bash` |
 
 ```bash
@@ -43,19 +44,9 @@ mysql -uioj -p ioj < server/src/main/resources/db/schema.sql
 mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin123456，登录后立刻改密码
 ```
 
-> 已有数据库升级时，不得重跑 `schema.sql`；在仓库根目录先备份，再按版本执行尚未执行的迁移脚本：
->
-> ```bash
-> mysqldump -uioj -p --single-transaction ioj > ioj-before-upgrade.sql
-> mysql -uioj -p ioj < server/src/main/resources/db/migrate-distributed-judge.sql
-> mysql -uioj -p ioj < server/src/main/resources/db/migrate-testcase-bundle-hash.sql
-> ```
->
-> `migrate-distributed-judge.sql` 会新增 `judge_keys`、`judge_nodes` 和 `submissions` 的租约字段，执行一次即可；`migrate-testcase-bundle-hash.sql` 只创建 `problem_testcase_bundles`，可重复执行。执行前务必确认已备份。
-
 > `seed.sql` 可重复执行（内部使用 `INSERT IGNORE`）；`schema.sql` 重复执行会报表已存在。
 >
-> **破坏性操作**：需要清空重来时执行 `DROP DATABASE ioj;` 再 `CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;`，然后重新执行两个脚本。该操作会删除整个 `ioj` 库的用户、题目、测试数据、提交和判题 key；执行前必须备份。
+> **破坏性操作**：需要清空重来时执行 `DROP DATABASE ioj;` 再 `CREATE DATABASE ioj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;`，然后重新执行两个脚本。该操作会删除整个 `ioj` 库的用户、题目、提交记录和判题 key；不会删除 `${IOJ_TESTCASE_ROOT}` 下的 testcase 文件，需要清理时必须另行备份并删除。
 >
 > 生产库建议把 `max_allowed_packet` 保持默认 64 MB 或更大，以容纳较大的测试点与源码。
 
@@ -76,6 +67,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_PROBLEM_AUTO_PUBLISH` | boolean | 否 | `true` | 普通用户上传题目是否直接发布；对外开放注册时建议设为 `false` |
 | `IOJ_PROBLEM_MAX_TESTCASES` | integer | 否 | `100` | 单题测试点数量上限 |
 | `IOJ_PROBLEM_MAX_TESTCASE_BYTES` | integer | 否 | `4194304` | 单条测试点 `input`/`output` 各自的 UTF-8 字节上限 |
+| `IOJ_TESTCASE_ROOT` | string | 否 | `./data/testcases` | testcase 文件仓库根目录；生产必须指向持久化磁盘，建议使用绝对路径 |
 | `IOJ_SUBMISSION_MAX_CODE_LENGTH` | integer | 否 | `65536` | 单次提交代码字符数上限 |
 | `IOJ_JUDGE_LEASE_SECONDS` | integer | 否 | `300` | Agent 任务租约时长 |
 | `IOJ_JUDGE_MAX_ATTEMPTS` | integer | 否 | `3` | 任务最多被领取次数 |
@@ -215,6 +207,7 @@ sudo install -d -o judge -g judge /opt/ioj-agent
 # 把 ioj 换成实际运行用户/组；文件对服务用户可读、对其他用户不可读
 sudo install -d -m 0755 /etc/ioj
 sudo install -m 0640 -o root -g ioj /dev/null /etc/ioj/server.env
+sudo install -d -m 0700 -o ioj -g ioj /var/lib/ioj/testcases
 sudo editor /etc/ioj/server.env
 ```
 
@@ -227,6 +220,7 @@ IOJ_DB_NAME=ioj
 IOJ_DB_USER=<db-user>
 IOJ_DB_PASSWORD=<db-password>
 IOJ_JWT_SECRET=<at-least-32-bytes>
+IOJ_TESTCASE_ROOT=/var/lib/ioj/testcases
 IOJ_CORS_ORIGINS=https://<frontend-host>
 IOJ_MAIL_HOST=<smtp-host>
 IOJ_MAIL_PORT=465
@@ -406,17 +400,27 @@ flowchart LR
 
 ## 7. 备份与恢复
 
+testcase 文件不在 MySQL 中，备份必须同时覆盖数据库和 testcase 根目录。以下命令假设 `${IOJ_TESTCASE_ROOT}` 为 `/var/lib/ioj/testcases`：
+
 ```bash
-# 每天凌晨备份（保留 14 天）
+# 每天凌晨备份（保留 14 天）；建议在停止写入或维护窗口执行
 mysqldump -uioj -p'<db-password>' --single-transaction --routines --triggers ioj \
   | gzip > /backup/ioj-$(date +%F).sql.gz
+sudo tar -C /var/lib/ioj -czf /backup/testcases-$(date +%F).tar.gz testcases
 find /backup -name 'ioj-*.sql.gz' -mtime +14 -delete
+find /backup -name 'testcases-*.tar.gz' -mtime +14 -delete
 
-# 恢复
+# 恢复：先恢复数据库，再恢复 testcase 目录
+sudo systemctl stop ioj
 gunzip -c /backup/ioj-2026-10-29.sql.gz | mysql -uioj -p'<db-password>' ioj
+sudo tar -C /var/lib/ioj -xzf /backup/testcases-2026-10-29.tar.gz
+sudo chown -R ioj:ioj /var/lib/ioj/testcases
+sudo systemctl start ioj
 ```
 
-测试点在数据库里，所以**备份数据库就等于备份了全部数据**（这是选择 DB 存测试点的主要收益）。
+> 数据库和 testcase 目录必须来自同一时点；只恢复其中一个会造成题目元数据与测试数据错配。备份期间最好停止 server 或避免 testcase 写操作。
+
+testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 的用户访问（例如 `/var/lib/ioj/testcases`，属主 `ioj:ioj`、权限 `0700`）。单题上限约为 `IOJ_PROBLEM_MAX_TESTCASES × 2 × IOJ_PROBLEM_MAX_TESTCASE_BYTES`（input/output 各一份），再为 ZIP 开销、历史备份和其他题目预留空间，并监控 `du -sh "${IOJ_TESTCASE_ROOT}"`。
 
 ## 8. 日志与监控
 
@@ -427,6 +431,7 @@ gunzip -c /backup/ioj-2026-10-29.sql.gz | mysql -uioj -p'<db-password>' ioj
   - 卡住的任务：`SELECT COUNT(*) FROM submissions WHERE status='JUDGING' AND lease_expires_at < NOW()`
   - 判题失败率：`SELECT status, COUNT(*) FROM submissions GROUP BY status`
   - 在线节点：`SELECT COUNT(*) FROM judge_nodes WHERE status='ONLINE'`
+  - 主服务器 testcase 磁盘：`du -sh "${IOJ_TESTCASE_ROOT}"`
   - 判题机磁盘：`/tmp`（判题临时目录）与 `/var/lib/isolate`
 - 健康检查：主服务器任意公开接口，例如 `GET /api/v1/meta/languages` 返回 200；节点状态用 `GET /api/v1/admin/judge-nodes`（管理员）。
 
@@ -437,13 +442,13 @@ gunzip -c /backup/ioj-2026-10-29.sql.gz | mysql -uioj -p'<db-password>' ioj
 ```bash
 mysqldump -uioj -p'<db-password>' --single-transaction --routines --triggers ioj \
   | gzip > /backup/ioj-before-upgrade-$(date +%F-%H%M).sql.gz
+sudo tar -C /var/lib/ioj -czf /backup/testcases-before-upgrade-$(date +%F-%H%M).tar.gz testcases
 sudo cp /opt/ioj/server.jar /opt/ioj/server.jar.bak
 ```
 
 ```bash
 # 在仓库根目录执行；主服务器
 git pull
-mysql -uioj -p'<db-password>' ioj < server/src/main/resources/db/migrate-testcase-bundle-hash.sql
 ./mvnw -B -pl server -am clean package
 sudo systemctl stop ioj
 sudo cp server/target/server-0.0.1-SNAPSHOT.jar /opt/ioj/server.jar
@@ -456,8 +461,6 @@ sudo cp judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar /opt/ioj-agent/judge-a
 sudo systemctl start ioj-judge-agent
 ```
 
-`migrate-testcase-bundle-hash.sql` 只创建 `problem_testcase_bundles`，可重复执行；必须在启动新 server 前完成。
-
 回滚：
 
 ```bash
@@ -466,13 +469,15 @@ sudo systemctl stop ioj
 sudo cp /opt/ioj/server.jar.bak /opt/ioj/server.jar
 sudo systemctl start ioj
 
-# 如果本次升级执行了不兼容的数据库迁移，程序回滚后仍需恢复升级前的数据库备份
+# 如需恢复升级前的数据库和 testcase 数据，使用对应备份
 gunzip -c /backup/ioj-before-upgrade-<timestamp>.sql.gz | mysql -uioj -p'<db-password>' ioj
+sudo tar -C /var/lib/ioj -xzf /backup/testcases-before-upgrade-<timestamp>.tar.gz
+sudo chown -R ioj:ioj /var/lib/ioj/testcases
 ```
 
-> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行迁移时才能执行。升级顺序建议：若协议版本变更则不兼容旧 Agent，必须同时升级主服务器和 Agent；协议兼容时再按“主服务器兼容旧协议 → 逐台升级 Agent”的顺序。排障先看 `ProtocolVersion` 和发布说明。
+> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。升级顺序建议：若协议版本变更则不兼容旧 Agent，必须同时升级主服务器和 Agent；协议兼容时再按“主服务器兼容旧协议 → 逐台升级 Agent”的顺序。排障先看 `ProtocolVersion` 和发布说明。
 >
-> 当前协议版本为 `4`。v4 移除 claim 响应中的 `testcases` 和 `testcaseBundleUrl`，所有任务都通过 bundle 获取测试数据；旧 Agent 会在启动拉取配置时发现版本不匹配，以退出码 `78` 拒绝启动，不会领取任务。升级主服务器前必须准备所有 Agent 的升级包，并同时升级主服务器和 Agent。
+> 当前协议版本为 `5`。v5 将 claim 响应中的整题 bundle 改为 `testcaseRefs`，每个测试用例单独下载；旧 Agent 会在启动拉取配置时发现版本不匹配，以退出码 `78` 拒绝启动，不会领取任务。升级主服务器前必须准备所有 Agent 的升级包，并同时升级主服务器和 Agent。
 
 ### 9.1 CI 部署
 
@@ -496,6 +501,7 @@ gunzip -c /backup/ioj-before-upgrade-<timestamp>.sql.gz | mysql -uioj -p'<db-pas
 - [ ] 判题机已安装 Isolate，`isolate.service` 为 active，运行用户能执行 `isolate --version`，`isolate --check-config` 通过
 - [ ] Agent 配置的 `IOJ_JUDGE_SERVER_URL` 使用内网地址；公网 Nginx 未暴露 `/internal/judge/**`
 - [ ] Agent 配置的 key 只出现在环境变量/权限 0640（属主为运行用户）的配置文件中，没有写进仓库
+- [ ] `IOJ_TESTCASE_ROOT` 指向持久化磁盘，目录属主为运行 server 的用户且权限为 `0700`；数据库和 testcase 目录都已纳入备份
 - [ ] `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘，目录属主为运行 Agent 的用户且权限为 `0700`；`IOJ_TESTCASE_CACHE_MAX_BYTES` 符合磁盘容量
 - [ ] 同一台机器多个 Agent 的 `box-id-start/count` 已分段
 - [ ] Nginx 已开启 HTTPS；`client_max_body_size` 足够上传测试数据

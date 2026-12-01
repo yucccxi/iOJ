@@ -11,9 +11,10 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 ├── judge-protocol/          # 主服务器与判题 Agent 共用
 │   ├── SubmissionStatus
 │   ├── Language
-│   ├── JudgeTask / JudgeTestCase / JudgeLanguageConfig
+│   ├── JudgeTask / JudgeTestcaseRef / JudgeLanguageConfig
 │   ├── JudgeResult / JudgeCaseResult
 │   ├── JudgeTaskClaimRequest / JudgeTaskClaimResponse
+│   ├── TestcaseBundleFormat
 │   └── ProtocolVersion
 ├── judge-core/              # 判题执行核心
 │   ├── JudgeContext / JudgeSubmission / JudgeProblem / JudgeTestcase
@@ -36,6 +37,7 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
         ├── security         JwtTokenProvider / JwtAuthenticationFilter / JudgeKeyAuthenticationFilter / LoginUser / Rest*Handler
         ├── user             entity / mapper / service / controller / dto / mail
         ├── problem          entity / mapper / service / controller / dto
+        ├── testcase         TestcaseRepository / FileSystemTestcaseRepository / manifest / ZIP
         ├── submission       entity / mapper / service / controller / dto
         └── judge            JudgeTaskService / JudgeResultService / JudgeLeaseReaper
                              JudgeKeyService / JudgeNodeService
@@ -150,7 +152,7 @@ ioj:
   - 不用 `ENGINE/CHARSET/COMMENT`，索引用独立 `CREATE INDEX`；
   - 不用 `GROUP_CONCAT`、`JSON_*`、窗口函数等 MySQL 专有/较新的函数（SQL 里用得少，尽量用标准 SQL）；
   - 唯一约束用 `CONSTRAINT xxx UNIQUE (...)`。
-- 改表时同步更新 `schema.sql` 与 `02-database.md`；已有数据库的升级脚本放在 `db/migrate-*.sql`，不得修改 `schema.sql` 去重跑。
+- 改表时同步更新 `schema.sql` 与 `02-database.md`。
 - 判题抢占用了 `FOR UPDATE`（H2 支持）。**不得**在 mapper 里写 `SKIP LOCKED`，否则集成测试会失败；多主服务器再考虑方言或 Testcontainers。
 - Mapper 的 SQL 也要照顾 MySQL：`CAST(NULL AS BIGINT)` 在 H2 能过、**MySQL 会直接语法错误**（生产环境 500，而集成测试全绿）。需要占位空列时写 `NULL AS column_alias`，或 `CAST(NULL AS SIGNED)`；字符/整数类型可以正常用 `CAST(NULL AS CHAR(n))` / `CAST(NULL AS INTEGER)`。
 
@@ -174,12 +176,13 @@ ioj:
 | `OutputComparatorTest` / `IsolateMetaTest` / `ProgramAnswerCheckerTest` / `IsolateSandboxCommandTest` | 位于 `judge-core`：输出比对、Isolate meta、判题器退出码映射、isolate 命令行 |
 | `AgentTaskMapperTest` | 位于 `judge-agent`：协议任务 → JudgeContext、JudgeOutcome → JudgeResult |
 | `AgentBootstrapTest` | 位于 `judge-agent`：启动配置拉取、协议校验、工具链探测、缺失语言拒绝启动 |
-| `HttpJudgeAgentClientTest` / `AgentRunnerTest` | 位于 `judge-agent`：HTTP 协议与鉴权、ZIP bundle 解析、任务心跳间隔、claim → 执行 → 回报循环 |
-| `TestcaseCacheTest` | 位于 `judge-agent`：缓存命中、哈希变化重下、LRU 淘汰、哈希不一致拒绝、损坏缓存重下、禁用缓存直接下载 |
+| `HttpJudgeAgentClientTest` / `AgentRunnerTest` | 位于 `judge-agent`：HTTP 协议与鉴权、单测试用例 ZIP 解析、任务心跳间隔、claim → 执行 → 回报循环 |
+| `TestcaseCacheTest` | 位于 `judge-agent`：按 testcase 缓存、哈希变化重下、LRU 淘汰、哈希不一致拒绝、损坏缓存重下、禁用缓存直接下载 |
+| `FileSystemTestcaseRepositoryTest` | 位于 `server`：manifest、随机 bundle、单测试用例 ZIP、替换/删除、并发读写和题目目录清理 |
 | `JudgeAgentApplicationTest` | 位于 `judge-agent`：Spring 上下文、配置绑定和 Agent Bean 装配 |
 | `ApiFlowIntegrationTest` | 注册（返回 token 并写入 `last_login_at`）→登录→建题→传测试点→匿名列表→提交 Java 代码→验证提交保持 `PENDING`→权限裁剪；不执行本地判题 |
 | `OpenApiSpecificationTest` | 生成 OpenAPI schema 并与 `openapi/ioj-api-v1.json` 比对；注册响应类型为 `ApiResponseRegisterResponse` |
-| `DistributedJudgeIntegrationTest` | 管理员 key、节点心跳、claim、ZIP bundle 下载、任务心跳、结果回报、重复结果幂等、旧 token 拒绝、租约回收；覆盖 server 远程协议 |
+| `DistributedJudgeIntegrationTest` | 管理员 key、节点心跳、claim、`testcaseRefs`、单测试用例 ZIP、任务心跳、结果回报、重复结果幂等、旧 token 拒绝、租约回收；覆盖 server 远程协议 |
 | `AdminModerationIntegrationTest` | 测试点单个/批量增删查、题目审核上下架、后台用户搜索、封禁后旧 token 立即失效 |
 | `CheckerIntegrationTest` | 判题器源码的读/写/清空、匿名与越权拒绝、题目详情只暴露 `hasChecker`；server 只存储源码，不执行 checker |
 | `ProgramAnswerCheckerTest` | 判题器退出码 0/1/2/其他、超时、崩溃、内存超限、编译失败、缺少二进制（假 Sandbox，无需 isolate） |
@@ -240,7 +243,7 @@ Vite 开发服务器默认监听 `127.0.0.1:5173`，并把 `/api` 代理到 `IOJ
 | Spring Security 7 | 无 `WebSecurityConfigurerAdapter`；用 `SecurityFilterChain` Bean。没有配 `UserDetailsService`，因此在 `ServerApplication` 里排除了 `UserDetailsServiceAutoConfiguration`，避免启动时打印随机密码 |
 | 枚举写入数据库 | MyBatis 默认 `EnumTypeHandler` 存 `name()`，读取按名字映射，所以枚举改名等于要重建数据，**不得随意重命名** |
 | LocalDateTime | MyBatis 自动映射 `DATETIME`；Jackson 3 序列化为 ISO-8601，前端按字符串处理即可 |
-| 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，批量插入后需要按唯一键再查一次（参考 `TestcaseService#add`） |
+| 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，批量插入后需要按唯一键再查一次（参考 `ProblemService` 的样例批量写入） |
 | H2 差异 | `OCTET_LENGTH`、`CONCAT`、`LIMIT ? OFFSET ?`、`FOR UPDATE` 均可用；`ON UPDATE CURRENT_TIMESTAMP`、`GROUP_CONCAT`、`SKIP LOCKED` 不得用 |
 | 事务 + 长任务 | 判题在事务外执行，`persist` 才开事务；不得在 `claimNext()` 事务里调用引擎。`judge()` 内部调用 `persist()` 属于自调用，`@Transactional` 不生效，所以那里改用 `TransactionTemplate` 显式控制事务 |
 | 事务 + 抛异常 | 想让"失败也要留痕"的写入（例如验证码输错次数）不被外层事务回滚，必须走**另一个 Bean** 的 `@Transactional(propagation = REQUIRES_NEW)`（见 `EmailCodeAttemptRecorder`）。同一个类里自调用不会经过代理，`REQUIRES_NEW` 等于没写 |

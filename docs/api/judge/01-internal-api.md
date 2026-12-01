@@ -46,13 +46,14 @@ key 失效条件：
 
 ### 1.3 协议版本
 
-当前 `ProtocolVersion.CURRENT = 4`。
+当前 `ProtocolVersion.CURRENT = 5`。
 
 | 项 | 说明 |
 | --- | --- |
 | v2 要求 | 测试数据 bundle 必须是 ZIP，归档内唯一入口为 `testcases.json`；旧 JSON bundle 已移除 |
 | v3 增加 | `JudgeTask.problemId` 和 `bundleSha256`；Agent 用 `bundleSha256` 校验 bundle 并判断本地缓存是否失效 |
 | v4 变更 | 删除恒为空的 `testcases` 和冗余的 `testcaseBundleUrl`；所有任务都从 `/internal/judge/tasks/{taskId}/testcases` 下载 bundle |
+| v5 变更 | 删除整题 bundle 和 `bundleSha256`，改为 `testcaseRefs`；每个 testcase 通过 `/internal/judge/tasks/{taskId}/testcases/{testcaseId}` 单独下载并校验 SHA-256 |
 | 启动校验 | Agent 拉取 `/config` 后必须校验 `protocolVersion`；不一致时拒绝启动，退出码 `78` |
 | claim/heartbeat 字段 | 请求中的 `protocolVersion` 用于诊断；当前服务端不会因该字段不同而拒绝 claim，真正的兼容性由启动校验保证 |
 | 升级策略 | 不兼容变更必须递增版本，并同时升级主服务器与 Agent；不得用字段缺失来“兼容”旧 Agent |
@@ -74,7 +75,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
   "code": 0,
   "message": "ok",
   "data": {
-    "protocolVersion": 4,
+    "protocolVersion": 5,
     "configVersion": "<sha256-hex>",
     "requiredLanguages": ["JAVA", "CPP", "C", "PYTHON3"],
     "languages": {
@@ -131,7 +132,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data.protocolVersion` | integer | 内部协议版本，当前 `4` |
+| `data.protocolVersion` | integer | 内部协议版本，当前 `5` |
 | `data.configVersion` | string | 语言/checker 配置的 SHA-256，十六进制，用于诊断 |
 | `data.requiredLanguages` | string[] | Agent 必须支持的全部语言；等于主服务器 `ioj.judge.languages` 的 key 集合 |
 | `data.languages` | object | 按语言名索引的命令快照，见 §9.2 |
@@ -233,14 +234,14 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | `nodeId` | string | 是 | — | Agent 节点 id；不存在时自动注册 |
 | `maxTasks` | integer | 否 | `1` | 期望领取数量；服务端再按 `ioj.judge.dispatch.max-claim-batch` 截断 |
 | `languages` | string[] | 否 | `[]` | 可判语言；空数组表示不按语言过滤 |
-| `protocolVersion` | integer | 否 | `4` | 协议版本，用于诊断 |
+| `protocolVersion` | integer | 否 | `5` | 协议版本，用于诊断 |
 
 ```json
 {
   "nodeId": "judge-1",
   "maxTasks": 2,
   "languages": ["JAVA", "CPP"],
-  "protocolVersion": 4
+  "protocolVersion": 5
 }
 ```
 
@@ -274,7 +275,10 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
           "probeCommands": ["javac -version", "java -version"]
         },
         "checkerCode": null,
-        "bundleSha256": "<sha256-hex>"
+        "testcaseRefs": [
+          { "id": 482910375621, "ordinal": 1, "sha256": "<sha256-hex>", "size": 12345 },
+          { "id": 730192846554, "ordinal": 2, "sha256": "<sha256-hex>", "size": 23456 }
+        ]
       }
     ]
   }
@@ -310,7 +314,11 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | `data.tasks[].memoryLimitMb` | integer | 题目内存限制 |
 | `data.tasks[].languageConfig` | object | 主服务器的语言命令快照，见 §9.2 |
 | `data.tasks[].checkerCode` | string / null | 自定义判题器源码；`null` 表示使用内置文本比对 |
-| `data.tasks[].bundleSha256` | string | ZIP bundle 的 SHA-256（64 位小写十六进制），始终非空；Agent 下载后必须校验，并用于判断缓存是否失效 |
+| `data.tasks[].testcaseRefs` | array | 测试用例引用列表，至少一项；元素字段见 §9.4 |
+| `data.tasks[].testcaseRefs[].id` | integer | 测试用例 id，题目内唯一 |
+| `data.tasks[].testcaseRefs[].ordinal` | integer | 测试用例编号，从 1 开始；允许因删除出现空位 |
+| `data.tasks[].testcaseRefs[].sha256` | string | 该测试用例 ZIP 的 SHA-256（64 位小写十六进制） |
+| `data.tasks[].testcaseRefs[].size` | integer | ZIP 字节数 |
 
 **失败情况**
 
@@ -325,9 +333,9 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 
 - 只领取 `status=PENDING` 的提交，按 id 升序；每条领取成功后变为 `JUDGING`，写入 `judge_key_id`、`judge_node_id`、`claim_token`、`claimed_at`、`lease_expires_at`，并递增 `attempt_count`。
 - 服务端把 `maxTasks` 截断到 `ioj.judge.dispatch.max-claim-batch`（默认 10）且至少 1；Agent 侧还必须受自身并发限制。
-- 所有任务都使用 bundle：claim 响应不包含 `testcases` 或 `testcaseBundleUrl`，Agent 用固定路径 `/internal/judge/tasks/{taskId}/testcases` 和同一个 `claimToken` 下载。
+- 所有任务都通过 `testcaseRefs` 下发测试用例引用，不再返回整题 `testcases`、`testcaseBundleUrl` 或 `bundleSha256`。
+- `testcaseRefs` 至少有一项；每项包含 `id`、`ordinal`、`sha256` 和 `size`，Agent 按 `problemId + testcaseId` 缓存并校验。
 - 领取时如果题目、语言或测试数据已不可用，该提交会被标记为 `SYSTEM_ERROR`，不会返回给 Agent，循环继续尝试下一条。
-- `bundleSha256` 在每次 claim 中始终非空，Agent 下载后用它校验 ZIP 内容。
 - 节点不存在时自动注册，但 `nodeId` 绑定 key 的规则仍然生效。
 
 ## 5. 任务心跳
@@ -351,14 +359,14 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | `nodeId` | string | 否 | `null` | 当前实现只用于诊断，不参与校验 |
 | `claimToken` | string | 是 | — | 当前租约 token |
 | `runningTasks` | integer | 否 | `0` | 当前运行任务数，仅上报 |
-| `protocolVersion` | integer | 否 | `4` | 协议版本，仅用于诊断 |
+| `protocolVersion` | integer | 否 | `5` | 协议版本，仅用于诊断 |
 
 ```json
 {
   "nodeId": "judge-1",
   "claimToken": "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f",
   "runningTasks": 1,
-  "protocolVersion": 4
+  "protocolVersion": 5
 }
 ```
 
@@ -394,20 +402,22 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 - `nodeId`、`runningTasks`、`protocolVersion` 当前不参与服务端判断；建议 Agent 继续发送，便于日志和后续扩展。
 - 收到 `cancel=true` 时，Agent 必须停止执行并丢弃本地结果；不得再调用 result。
 
-## 6. 测试数据 Bundle
+## 6. 单个测试用例下载
 
-### 6.1 下载 ZIP 测试数据
+### 6.1 下载 testcase ZIP
 
-`GET /internal/judge/tasks/{submissionId}/testcases?claimToken=...` ｜ Bearer judge key
+`GET /internal/judge/tasks/{submissionId}/testcases/{testcaseId}?claimToken=...&sha256=...` ｜ Bearer judge key
 
-所有任务的测试数据都通过该接口获取；Agent 本地缓存命中时可跳过下载。服务端始终返回 ZIP（协议 v2 起），不再提供 JSON bundle。
+claim 响应中的每个 `testcaseRefs` 元素都通过该接口下载。每个测试用例单独打包成一个 ZIP；Agent 本地缓存命中时可跳过下载。
 
 **路径 / 查询参数**
 
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `submissionId` | integer | 是 | 提交 id |
+| `submissionId` | integer | 是 | 提交 id，也就是 claim 返回的 `taskId` |
+| `testcaseId` | integer | 是 | 测试用例 id，来自 `testcaseRefs[].id` |
 | `claimToken` | string | 是 | 当前租约 token |
+| `sha256` | string | 是 | 该测试用例的 SHA-256；用于防止把替换后的内容交给旧任务 |
 
 **成功响应**
 
@@ -415,36 +425,27 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | --- | --- |
 | HTTP | `200` |
 | `Content-Type` | `application/zip` |
-| `Content-Disposition` | `attachment; filename="testcases-<submissionId>.zip"` |
+| `Content-Disposition` | `attachment; filename="testcase-<testcaseId>.zip"` |
 | `Cache-Control` | `no-store` |
-| 归档内容 | 唯一入口 `testcases.json`，内容是 `JudgeTestCase[]` JSON 数组 |
-
-`testcases.json` 示例：
-
-```json
-[
-  { "ordinal": 1, "input": "1 2\n", "output": "3\n" },
-  { "ordinal": 2, "input": "100 -50\n", "output": "50\n" }
-]
-```
+| 归档内容 | 两个条目：`<random>.in` 和 `<random>.out`，条目名是随机 key，不是 ordinal |
 
 **失败情况**
 
 | HTTP | 错误码 | 触发条件 |
 | --- | --- | --- |
-| 400 | `1000` | `claimToken` 缺失或为空 |
+| 400 | `1000` | `claimToken` 或 `sha256` 缺失、为空 |
 | 404 | `4001` | 提交不存在 |
-| 409 | `1005` | 提交不再是 `JUDGING`，或 `claimToken` 不是当前租约 |
+| 409 | `1005` | 提交不再是 `JUDGING`；`claimToken` 不是当前租约；`testcaseId` 不存在；当前 bundle 的 SHA-256 与查询参数不一致 |
 | 401 | `1002` | key 无效 |
 | 403 | `1003` | 非 JUDGE 身份 |
 
 **行为说明**
 
 - 下载必须使用 claim 时拿到的同一个 `claimToken`；租约过期或被重领后返回 `409`。
+- 服务端从该题的 `manifest.json` 读取当前 testcase bundle，比较当前 bundle 的 SHA-256 与查询参数 `sha256`；不一致时返回 `409`，防止任务领取后测试用例被替换。
 - Agent 必须校验 HTTP 状态和 `Content-Type`，不得把 HTML 错误页当 ZIP 解压。
-- ZIP 只有一个 `testcases.json` 条目；不得按“一题一文件”实现。
-- Agent 必须用 claim 响应中的 `bundleSha256` 校验下载文件；哈希不一致时不得使用该 bundle。
-- 响应本身不携带哈希，也不保证 `ETag` / `Content-MD5`；缓存和哈希校验由 Agent 使用 claim 返回的 `bundleSha256` 完成，见 [判题 Agent 部署与运维 §5](../../server/07-judge-agent.md#5-配置)。
+- ZIP 只有 `<random>.in` 和 `<random>.out` 两个条目，不再有 `testcases.json`，也没有整题 bundle。
+- Agent 下载后再计算一次 SHA-256，与 `testcaseRefs[].sha256` 比较；不一致或收到 `409` 时不得使用该内容，应释放当前任务并重新 claim。
 - 响应 `Cache-Control: no-store`；重复下载是安全的，但会增加带宽。
 
 ## 7. 结果回报
@@ -627,15 +628,16 @@ Agent 优雅停机或没有空闲并发时，把尚未开始执行的任务交�
 | `memoryLimitMb` | integer | 题目内存限制 |
 | `languageConfig` | object | 语言命令快照 |
 | `checkerCode` | string / null | 判题器源码；无 checker 时为 `null` |
-| `bundleSha256` | string | ZIP bundle 的 SHA-256（64 位小写十六进制），始终非空 |
+| `testcaseRefs` | array | 测试用例引用列表，元素为 `JudgeTestcaseRef` |
 
-### 9.4 `JudgeTestCase`
+### 9.4 `JudgeTestcaseRef`
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `ordinal` | integer | 编号，从 1 开始 |
-| `input` | string | 标准输入 |
-| `output` | string | 期望输出 |
+| `id` | integer | 测试用例 id，题目内唯一 |
+| `ordinal` | integer | 编号，从 1 开始；允许因删除出现空位 |
+| `sha256` | string | 该测试用例 ZIP 的 SHA-256（64 位小写十六进制） |
+| `size` | integer | ZIP 字节数 |
 
 ### 9.5 `JudgeResult` / `JudgeCaseResult`
 

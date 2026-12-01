@@ -39,7 +39,8 @@ iOJ/
 | `config/` | 安全配置、`ServerJudgeProperties`、配置项、启动自检 |
 | `security/` | JWT 签发与校验、判题 key 过滤器、登录身份 |
 | `user/` | 注册登录、邮箱验证码、个人资料、管理员用户管理 |
-| `problem/` | 题目、样例、测试数据、标签、scope、外部题库元数据、统一搜索 |
+| `problem/` | 题目、样例、testcase API 编排、标签、scope、外部题库元数据、统一搜索 |
+| `testcase/` | testcase 文件仓库、manifest、单测试用例 ZIP 和 SHA-256 |
 | `submission/` | 提交记录与逐测试点结果 |
 | `judge/` | 远程任务调度、结果落库、租约回收、key/节点管理；不包含本地判题实现 |
 
@@ -92,22 +93,13 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql
 
 `seed.sql` 会创建默认管理员 **admin / admin123456**、10 个常用标签和保留 scope `LOCAL`，**首次登录后请立即修改密码**。
 
-已有数据库升级时，不得重跑 `schema.sql`，在仓库根目录先备份，再按版本执行尚未执行的迁移脚本：
-
-```bash
-mysqldump -uioj -p --single-transaction ioj > ioj-before-distributed-judge.sql
-mysql -uioj -p ioj < server/src/main/resources/db/migrate-distributed-judge.sql
-mysql -uioj -p ioj < server/src/main/resources/db/migrate-testcase-bundle-hash.sql
-```
-
-`migrate-distributed-judge.sql` 的 `ALTER TABLE` 部分不可重复执行；`migrate-testcase-bundle-hash.sql` 只创建 `problem_testcase_bundles` 表，使用 `CREATE TABLE IF NOT EXISTS`，可重复执行。
-
 ### 3.3 配置与启动
 
 完整环境变量表在 [部署与运维 §3](04-deployment.md#3-配置项)，这里只列启动主服务器必须覆盖的项：
 
 - `IOJ_DB_USER`、`IOJ_DB_PASSWORD`：数据库账号密码。
 - `IOJ_JWT_SECRET`：至少 32 字节的随机串，例如 `openssl rand -base64 48`。
+- `IOJ_TESTCASE_ROOT`：testcase 文件仓库根目录，生产建议使用持久化绝对路径。
 - 启用邮箱验证时：`IOJ_MAIL_HOST`、`IOJ_MAIL_FROM`，以及 SMTP 认证信息。
 
 以下命令在**仓库根目录**执行：
@@ -172,7 +164,8 @@ curl -s -X POST http://localhost:8080/api/v1/admin/judge-keys \
 | `JwtTokenProviderTest` | 令牌签发/解析、token 版本、篡改、过期、弱密钥拒绝 |
 | `ApiFlowIntegrationTest` | 注册（返回 token 并写入 `last_login_at`）→登录→建题→传测试点→提交→验证 `PENDING`→字段裁剪；不执行本地判题 |
 | `OpenApiSpecificationTest` | OpenAPI schema 与 `openapi/ioj-api-v1.json` 一致；注册响应为 `ApiResponseRegisterResponse` |
-| `DistributedJudgeIntegrationTest` | key、节点心跳、claim、ZIP bundle、任务心跳、结果回报、幂等、旧 token 拒绝、租约回收 |
+| `DistributedJudgeIntegrationTest` | key、节点心跳、claim、`testcaseRefs`、单测试用例 ZIP、任务心跳、结果回报、幂等、旧 token 拒绝、租约回收 |
+| `FileSystemTestcaseRepositoryTest` | manifest、随机 bundle、单测试用例 ZIP、替换/删除、并发读写和题目目录清理 |
 | `AdminModerationIntegrationTest` | 测试点增删改查、题目上下架、用户搜索与封禁 |
 | `AdminMetaIntegrationTest` | 标签/scope 字典、重复处理、使用量、`LOCAL` 保护、删除保护 |
 | `CheckerIntegrationTest` | 判题器读写/清空、越权访问、`hasChecker`；server 只存储源码，不执行 checker |
@@ -186,8 +179,8 @@ curl -s -X POST http://localhost:8080/api/v1/admin/judge-keys \
 
 - 建表脚本：`server/src/main/resources/db/schema.sql`（MySQL 8 与 H2 MySQL 模式通用）。
 - 初始数据：`server/src/main/resources/db/seed.sql`（幂等）。
-- 分布式判题迁移：`server/src/main/resources/db/migrate-distributed-judge.sql`（只用于已有数据库，`ALTER TABLE` 部分不可重复执行）。
-- 测试数据 bundle 哈希迁移：`server/src/main/resources/db/migrate-testcase-bundle-hash.sql`（只创建 `problem_testcase_bundles`，可重复执行）。
+- testcase 文件仓库：根目录由 `IOJ_TESTCASE_ROOT` 配置，默认 `./data/testcases`；每道题一个 `{problemId}/` 目录，包含 `manifest.json` 和随机命名的单测试用例 ZIP。
+- testcase 目录必须备份；testcase 内容不在数据库中。
 - 表结构、索引、容量估算与备份说明见 [数据库设计](02-database.md)。
 - 完整环境变量与默认值见 [部署与运维 §3](04-deployment.md#3-配置项)；受版本控制的配置文件是 `server/src/main/resources/application.yaml`。
 
@@ -198,8 +191,8 @@ curl -s -X POST http://localhost:8080/api/v1/admin/judge-keys \
 - 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
 - Agent 启动时拉取语言与探测命令，校验全部工具链后开始 claim；缺少任意语言会拒绝启动。
 - 任务通过 `claim_token` + `lease_expires_at` 租约归属；心跳续租，过期由 `JudgeLeaseReaper` 回收，超过最大尝试次数判 `SYSTEM_ERROR`。
-- 所有测试数据都通过 ZIP bundle 下发（唯一入口 `testcases.json`）；claim 响应只包含 `problemId` 和 `bundleSha256` 这两个测试数据字段，不再包含内联测试点。
-- Agent 按 `problemId` 缓存 bundle；只有缓存缺失、哈希不一致或缓存无法解析时才重新下载，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
+- testcase 存在 server 本地文件仓库；claim 响应下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
+- Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
 - 默认输出比对忽略行尾空格/Tab 与文末空行；题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定。
 - 失败即停：某个测试点未通过后不再执行后续测试点，所以 `cases` 可能少于测试点总数。
 
@@ -247,7 +240,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | JVM 报 `Error loading java.security file` | `extra-dirs` 缺少 `/etc/java-21-openjdk`（Debian） |
 | JVM 报 `pthread_create failed (EAGAIN)` | `isolate-processes` 太小：Java 建议 64 |
 | 评测报编译错误但代码没问题 | 评测机缺少工具链：`apt install -y g++ gcc python3`；Java 代码需使用 `public class Main` |
-| `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；新库重建，已有库执行 `db/migrate-distributed-judge.sql` |
+| `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
 | 多个实例间登录互相 `401` | 各实例的 `IOJ_JWT_SECRET` 必须一致 |
 | 上传较大的测试数据失败 | `1000` 是单条超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`413` 是请求体过大，调大 Nginx 的 `client_max_body_size`；`500` 且日志提示 packet，调大 MySQL 的 `max_allowed_packet` |
 | 测试环境与线上行为不一致 | 测试使用 H2（MySQL 模式），避免 MySQL 专有语法，详见 [开发指南 §5](05-development.md#5-数据库脚本规则) |

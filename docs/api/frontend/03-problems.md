@@ -392,20 +392,20 @@
   "code": 0,
   "message": "ok",
   "data": [
-    { "id": 101, "ordinal": 1, "inputBytes": 4, "outputBytes": 2, "createdAt": "2026-10-30T11:18:05" },
-    { "id": 102, "ordinal": 2, "inputBytes": 8, "outputBytes": 3, "createdAt": "2026-10-30T11:18:05" }
+    { "id": 482910375621, "ordinal": 1, "inputBytes": 4, "outputBytes": 2, "createdAt": "2026-10-30T11:18:05" },
+    { "id": 730192846554, "ordinal": 2, "inputBytes": 8, "outputBytes": 3, "createdAt": "2026-10-30T11:18:05" }
   ]
 }
 ```
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data[].id` | integer | 测试数据 id |
-| `data[].ordinal` | integer | 编号，从 1 开始；与提交结果 `cases[].ordinal` 对应 |
+| `data[].id` | integer | 测试数据 id，由 server 本地 testcase 文件仓库生成的随机正 `Long`，不是数据库自增；仅在题目内唯一 |
+| `data[].ordinal` | integer | 展示/排序编号，从 1 开始；与提交结果 `cases[].ordinal` 对应，删除中间数据后允许出现空位 |
 | `data[].inputBytes` / `outputBytes` | integer | 输入/输出的 UTF-8 字节数，不是字符数 |
 | `data[].createdAt` | string | 创建时间 |
 
-列表按 `ordinal` 升序；删除中间数据后编号可能不连续。
+列表按 `ordinal` 升序。`id` 与 `ordinal` 解耦：删除中间数据不会重排或复用其他数据的 `id`；`PUT /testcases` 全量替换会重新生成所有 testcase 的 `id`，并把 `ordinal` 重置为 `1..N`。
 
 ### 7.2 查看单条测试数据
 
@@ -420,7 +420,7 @@
   "code": 0,
   "message": "ok",
   "data": {
-    "id": 101,
+    "id": 482910375621,
     "ordinal": 1,
     "input": "1 2\n",
     "output": "3\n"
@@ -458,7 +458,7 @@
   "code": 0,
   "message": "ok",
   "data": {
-    "id": 103,
+    "id": 846201937552,
     "ordinal": 3,
     "inputBytes": 4,
     "outputBytes": 2,
@@ -482,7 +482,7 @@
 ]
 ```
 
-- 会替换该题原来的全部测试数据，编号从 1 重新排。
+- 会替换该题原来的全部测试数据，为每条数据生成新的 `id` 和 bundle，`ordinal` 从 1 重新排。
 - 传 `[]` 表示清空；清空后该题无法提交/上架（返回 `3003`）。
 - 单次请求最多 100 条；每个元素的 `input`/`output` 都不得为 `null`。
 - 单个 `input`/`output` 的 UTF-8 字节数不得超过 `ioj.problem.max-testcase-bytes`（默认 4 MiB）。

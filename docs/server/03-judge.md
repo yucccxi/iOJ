@@ -102,7 +102,7 @@ server/judge/
 | `GET /internal/judge/config` | Agent 启动时拉取语言、探测命令、checker 引导开关和协议版本；不下发 checker 运行时限/内存 |
 | `POST /internal/judge/nodes/heartbeat` | 节点注册/心跳，上报语言、并发、版本 |
 | `POST /internal/judge/tasks/claim` | 领取 1~N 个 PENDING 任务 |
-| `GET /internal/judge/tasks/{id}/testcases?claimToken=...` | 所有任务下载 ZIP bundle（含 `testcases.json`） |
+| `GET /internal/judge/tasks/{id}/testcases/{testcaseId}?claimToken=...&sha256=...` | 下载单个测试用例 ZIP（`<random>.in` / `<random>.out`） |
 | `POST /internal/judge/tasks/{id}/heartbeat` | 续租；返回 `cancel=true` 表示任务已被重领/重测 |
 | `POST /internal/judge/tasks/{id}/result` | 回报终态结果 |
 | `POST /internal/judge/tasks/{id}/release` | Agent 优雅停机时释放未开始任务 |
@@ -115,11 +115,11 @@ judge_key_id / judge_node_id / claim_token / claimed_at / lease_expires_at / att
 
 - `claim_token` 是 fencing token；结果写入时同时校验 token 和 `JUDGING` 状态。
 - 主服务器没有本地判题回退：Agent 不在线或没有可用 Agent 时，提交保持 `PENDING`，不会在 server 上执行。
-- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `4`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会先发心跳或 claim。
-- 所有测试用例都通过 ZIP bundle 下发，claim 响应不包含 `testcases` 或 `testcaseBundleUrl`；Agent 用同一个 `claimToken` 通过固定路径 `/internal/judge/tasks/{taskId}/testcases` 下载。
-- ZIP bundle 只有一个 `testcases.json` 条目。Agent 发送 `Accept: application/zip`，服务端始终返回 ZIP；不再提供 JSON bundle 兼容格式。
-- 当前内部协议版本为 `4`。`JudgeTask` 包含 `problemId` 和 `bundleSha256`：`problemId` 是题目数据库 id，Agent 用它在本地按题缓存测试数据；`bundleSha256` 是服务端生成 ZIP 的 SHA-256，始终非空。
-- 服务端固定 ZIP 条目的时间戳，因此同样测试数据总是生成相同字节和相同 `bundleSha256`。Agent 在本地缓存缺失、哈希文件不一致或 ZIP 解析失败时重新下载；缓存关闭或哈希不可用时直接下载。下载后必须校验哈希，缓存目录、LRU 和权限见 [判题 Agent 部署与运维 §5](07-judge-agent.md#5-配置)。
+- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `5`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会先发心跳或 claim。
+- 当前内部协议版本为 `5`。`JudgeTask` 包含 `problemId` 和 `testcaseRefs`，每个引用是 `JudgeTestcaseRef`：`id`、`ordinal`、`sha256`、`size`；不再有整题 `bundleSha256` 或 `testcaseBundleUrl`。
+- 每个 testcase 单独打包成一个 ZIP，文件名由服务端文件仓库随机生成，ZIP 内只有 `<random>.in` 和 `<random>.out` 两个条目；每个 ZIP 单独计算 SHA-256。
+- Agent 按 `problemId + testcaseId` 缓存并逐个下载缺失或哈希变化的测试用例；下载 URL 是 `/internal/judge/tasks/{taskId}/testcases/{testcaseId}?claimToken=...&sha256=...`。
+- 下载时服务端校验任务仍为 `JUDGING`、`claimToken` 匹配、`testcaseId` 存在于 manifest 且当前 bundle 的 SHA-256 与查询参数一致；任一不一致返回 `409`，Agent 必须释放当前任务并重新 claim，避免把替换后的新内容交给旧任务。
 - 任务租约由主服务器 `ioj.judge.dispatch.lease-seconds` 决定；Agent 任务心跳间隔为租约的 `1/3`。
 - 租约边界采用半开区间：`lease_expires_at > now` 时仍有效，`lease_expires_at <= now` 时回收器可以处理；心跳在等号时返回 `cancel=true`。
 - 节点离线阈值由主服务器 `ioj.judge.dispatch.node-offline-seconds` 决定；Agent 启动后立即发一次节点心跳，之后按该值的 `1/3` 调度；拿到响应前先使用本地默认间隔。
@@ -131,7 +131,7 @@ judge_key_id / judge_node_id / claim_token / claimed_at / lease_expires_at / att
 
 ```text
 AgentRunner.execute(task)
-├── TestcaseCache.loadOrFetch(task)（所有任务；命中缓存或下载并校验 bundleSha256）
+├── TestcaseCache.loadOrFetch(task)（按 testcaseRefs 逐个命中缓存或下载并校验 sha256）
 ├── AgentTaskMapper.toContext(task, testcases)
 ├── IsolateJudgeEngine.judge(context)
 │   ├── 从 box-id 池取一个编号，创建临时工作目录
@@ -166,15 +166,16 @@ AgentRunner.execute(task)
 - **判题器与选手程序跑在两个不同的目录里**：`answer.txt` 只出现在判题器的目录，选手程序的目录里永远没有答案文件，因此选手无法 `cat` 到标准答案，也无法覆写判题器二进制。
 - 沙箱把程序输出写进自己管理的 `stdout.txt` / `stderr.txt`，因此判题器目录里可以放心地放一份名为 `output.txt` 的选手输出副本而不会被覆盖。
 
-### 3.1 测试数据 bundle 哈希缓存
+### 3.1 测试数据文件仓库
 
-服务端在 claim 时按题目缓存 bundle 的 SHA-256，避免每次领取任务都重新读取并序列化全部测试点：
+testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCASE_ROOT}/{problemId}/`：
 
-- 首次 claim（`problem_testcase_bundles` 无行或 `bundle_sha256 IS NULL`）：读取测试点，计算 ZIP bundle 的 SHA-256，写入 `bundle_sha256`。
-- 后续 claim（`bundle_sha256` 非空）：直接使用缓存值，不再为计算哈希读取测试点。
-- 测试点 `add` / `replace` / `delete` 会清空 `bundle_sha256` 并递增 `testcase_version`；下一次 claim 重新计算。版本号保证在变更前开始的计算不会把旧哈希写回。
-- 题目删除时，`problem_testcase_bundles` 随 `problems` 级联删除。
-- 这里缓存的是 SHA-256，不是测试数据本身；bundle 仍在下载接口中按测试点生成。
+- `manifest.json` 是当前 testcase 集合的唯一事实来源，记录每个 testcase 的 `id`、`ordinal`、`bundle`、`sha256`、`bundleSize`、`inputBytes`、`outputBytes`、`createdAt`。
+- 每个 testcase 对应一个随机命名的 ZIP bundle，文件名不使用 ordinal；bundle 内只有 `<random>.in` 和 `<random>.out`。
+- 每个 ZIP 单独计算 SHA-256，claim 时通过 `testcaseRefs` 下发给 Agent；没有整题 bundle，也没有整题哈希。
+- 服务端按 `problemId` 使用读写锁；写操作先写临时 bundle、原子替换，再原子写 manifest。并发 reader 不会看到指向不存在 bundle 的 manifest。
+- `add` 使用 `max(ordinal) + 1`；删除中间 testcase 不重排，ordinal 允许出现空位；`PUT /testcases` 全量替换会重置为 `1..N` 并生成新 bundle。
+- 题目删除时，数据库事务提交后由 `TestcaseRepository.deleteProblem` 清理 testcase 目录；清理失败会留下 orphan 目录供后续处理。
 
 ## 4. 语言配置
 
@@ -303,7 +304,7 @@ AgentRunner.execute(task)
 ## 8. 可观测性
 
 - 远程判题完成日志：`远程判题完成 submissionId=... status=... keyId=... nodeId=...`。
-- 缓存日志：`测试数据已缓存 problemId=... sha256=...`、`测试数据缓存命中`（debug）、`淘汰测试数据缓存 problemId=...`；目录不可用时打印 `测试数据缓存不可用，将直接下载`。
+- 缓存日志：`测试数据已缓存 problemId=... testcaseId=... sha256=...`、`测试数据缓存命中`（debug）、`淘汰测试数据缓存 file=... bytes=...`；目录不可用时打印 `测试数据缓存不可用，将直接下载`。
 - 沙箱清理失败会打印 `isolate --cleanup failed for box ...`，需要关注是否有残留 box。
 - 建议采集：待判队列长度、各状态占比、判题耗时 P95、`cg-mem` 分布、Isolate 内部错误（`status=XX`）次数。
 - 首次上线前用已知程序验证：正常 AC、死循环（TLE）、越界（RE）、超量输出（OLE）、内存压力（MLE），确认分类符合预期。
