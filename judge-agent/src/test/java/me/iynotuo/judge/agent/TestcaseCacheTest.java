@@ -7,22 +7,18 @@ import me.iynotuo.judge.protocol.JudgeNodeHeartbeatResponse;
 import me.iynotuo.judge.protocol.JudgeNodeInfo;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
+import me.iynotuo.judge.protocol.JudgeTestcaseRef;
 import me.iynotuo.judge.protocol.Language;
+import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import tools.jackson.databind.json.JsonMapper;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.FilterOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.zip.ZipEntry;
@@ -33,101 +29,101 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TestcaseCacheTest {
 
-    private final JsonMapper json = JsonMapper.builder().build();
-
     @TempDir
     Path tempDir;
 
     @Test
     void downloadsOnceAndThenReusesTheCache() throws Exception {
-        List<JudgeTestCase> cases = List.of(new JudgeTestCase(1, "1 2\n", "3\n"));
-        byte[] bundle = zip(cases);
-        String hash = sha256(bundle);
+        byte[] bundle = zip("cache-key", "1 2\n", "3\n");
         FakeClient client = new FakeClient(bundle);
         TestcaseCache cache = cache(client);
+        JudgeTask task = task(7L, 11L, 1, sha256(bundle));
 
-        assertThat(cache.loadOrFetch(task(7L, hash))).isEqualTo(cases);
-        assertThat(cache.loadOrFetch(task(7L, hash))).isEqualTo(cases);
+        AgentTestcase first = cache.loadOrFetch(task).get(0);
+        AgentTestcase second = cache.loadOrFetch(task).get(0);
 
+        assertThat(first.input()).isEqualTo("1 2\n");
+        assertThat(second.output()).isEqualTo("3\n");
         assertThat(client.downloads).isEqualTo(1);
-        assertThat(Files.readString(tempDir.resolve("7").resolve("bundle.sha256")).trim())
-                .isEqualTo(hash);
+        assertThat(Files.readString(tempDir.resolve("7").resolve("11.sha256")).trim())
+                .isEqualTo(sha256(bundle));
     }
 
     @Test
     void downloadsAgainWhenTheHashChanges() throws Exception {
-        byte[] first = zip(List.of(new JudgeTestCase(1, "a\n", "b\n")));
-        byte[] second = zip(List.of(new JudgeTestCase(1, "c\n", "d\n")));
+        byte[] first = zip("first-key", "a\n", "b\n");
+        byte[] second = zip("second-key", "c\n", "d\n");
         FakeClient client = new FakeClient(first);
         TestcaseCache cache = cache(client);
 
-        cache.loadOrFetch(task(7L, sha256(first)));
+        cache.loadOrFetch(task(7L, 11L, 1, sha256(first)));
         client.bundle = second;
-        cache.loadOrFetch(task(7L, sha256(second)));
+        cache.loadOrFetch(task(7L, 11L, 1, sha256(second)));
 
         assertThat(client.downloads).isEqualTo(2);
-        assertThat(Files.readString(tempDir.resolve("7").resolve("bundle.sha256")).trim())
+        assertThat(Files.readString(tempDir.resolve("7").resolve("11.sha256")).trim())
                 .isEqualTo(sha256(second));
     }
 
     @Test
-    void evictsTheOldestProblemWhenCapacityIsExceeded() throws Exception {
-        byte[] first = zip(List.of(new JudgeTestCase(1, "a\n", "b\n")));
-        byte[] second = zip(List.of(new JudgeTestCase(1, "c\n", "d\n")));
+    void evictsTheOldestOtherProblemWhenCapacityIsExceeded() throws Exception {
+        byte[] first = zip("first-key", "a\n", "b\n");
+        byte[] second = zip("second-key", "c\n", "d\n");
         AgentProperties properties = properties(1L);
         FakeClient client = new FakeClient(first);
-        TestcaseCache cache = new TestcaseCache(properties, client, json);
+        TestcaseCache cache = new TestcaseCache(properties, client);
 
-        cache.loadOrFetch(task(1L, sha256(first)));
-        Files.setLastModifiedTime(tempDir.resolve("1").resolve("bundle.zip"),
-                java.nio.file.attribute.FileTime.from(Instant.parse("2020-01-01T00:00:00Z")));
+        cache.loadOrFetch(task(1L, 10L, 1, sha256(first)));
+        Files.setLastModifiedTime(tempDir.resolve("1").resolve("10.zip"),
+                java.nio.file.attribute.FileTime.from(java.time.Instant.parse("2020-01-01T00:00:00Z")));
         client.bundle = second;
-        cache.loadOrFetch(task(2L, sha256(second)));
+        cache.loadOrFetch(task(2L, 20L, 1, sha256(second)));
 
-        assertThat(Files.exists(tempDir.resolve("1"))).isFalse();
-        assertThat(Files.exists(tempDir.resolve("2").resolve("bundle.zip"))).isTrue();
+        assertThat(Files.exists(tempDir.resolve("1").resolve("10.zip"))).isFalse();
+        assertThat(Files.exists(tempDir.resolve("2").resolve("20.zip"))).isTrue();
     }
 
     @Test
     void rejectsABundleWhoseHashDoesNotMatch() throws Exception {
-        byte[] bundle = zip(List.of(new JudgeTestCase(1, "a\n", "b\n")));
-        FakeClient client = new FakeClient(bundle);
+        byte[] expected = zip("expected-key", "a\n", "b\n");
+        byte[] actual = zip("actual-key", "c\n", "d\n");
+        FakeClient client = new FakeClient(actual);
         TestcaseCache cache = cache(client);
 
-        assertThatThrownBy(() -> cache.loadOrFetch(task(7L, "0".repeat(64))))
-                .isInstanceOf(IllegalStateException.class)
+        assertThatThrownBy(() -> cache.loadOrFetch(task(7L, 11L, 1, sha256(expected))))
+                .isInstanceOf(TestcaseChangedException.class)
                 .hasMessageContaining("哈希不一致");
-        assertThat(Files.exists(tempDir.resolve("7").resolve("bundle.zip"))).isFalse();
+        assertThat(Files.exists(tempDir.resolve("7").resolve("11.zip"))).isFalse();
     }
 
     @Test
     void reDownloadsWhenTheCachedBundleIsCorrupt() throws Exception {
-        byte[] bundle = zip(List.of(new JudgeTestCase(1, "a\n", "b\n")));
+        byte[] bundle = zip("cache-key", "a\n", "b\n");
         FakeClient client = new FakeClient(bundle);
         TestcaseCache cache = cache(client);
 
-        cache.loadOrFetch(task(7L, sha256(bundle)));
-        Files.writeString(tempDir.resolve("7").resolve("bundle.zip"), "not a zip", StandardCharsets.UTF_8);
+        cache.loadOrFetch(task(7L, 11L, 1, sha256(bundle)));
+        Files.writeString(tempDir.resolve("7").resolve("11.zip"), "not a zip", StandardCharsets.UTF_8);
 
-        assertThat(cache.loadOrFetch(task(7L, sha256(bundle)))).hasSize(1);
+        assertThat(cache.loadOrFetch(task(7L, 11L, 1, sha256(bundle)))).hasSize(1);
         assertThat(client.downloads).isEqualTo(2);
     }
 
     @Test
     void bypassesTheCacheWhenDisabled() throws Exception {
-        byte[] bundle = zip(List.of(new JudgeTestCase(1, "a\n", "b\n")));
+        byte[] bundle = zip("cache-key", "a\n", "b\n");
         AgentProperties properties = properties(0);
         properties.getTestcaseCache().setEnabled(false);
         FakeClient client = new FakeClient(bundle);
-        TestcaseCache cache = new TestcaseCache(properties, client, json);
+        TestcaseCache cache = new TestcaseCache(properties, client);
 
-        assertThat(cache.loadOrFetch(task(7L, sha256(bundle)))).hasSize(1);
-        assertThat(client.downloads).isZero();
-        assertThat(client.fetches).isEqualTo(1);
+        assertThat(cache.loadOrFetch(task(7L, 11L, 1, sha256(bundle)))).hasSize(1);
+        assertThat(client.downloads).isEqualTo(1);
+        assertThat(Files.exists(tempDir.resolve("7"))).isFalse();
     }
 
     private TestcaseCache cache(FakeClient client) {
-        return new TestcaseCache(properties(2L * 1024 * 1024), client, json);
+        return new TestcaseCache(properties(2L * 1024 * 1024), client);
     }
 
     private AgentProperties properties(long maxBytes) {
@@ -138,7 +134,7 @@ class TestcaseCacheTest {
         return properties;
     }
 
-    private JudgeTask task(long problemId, String hash) {
+    private JudgeTask task(long problemId, long testcaseId, int ordinal, String hash) {
         return new JudgeTask(
                 1L,
                 1L,
@@ -152,25 +148,24 @@ class TestcaseCacheTest {
                 new JudgeLanguageConfig("Main.java", "javac Main.java", "java Main", null,
                         2.0, 64, 256, false, List.of("javac -version")),
                 null,
-                hash);
+                List.of(new JudgeTestcaseRef(testcaseId, ordinal, hash, 1024)));
     }
 
-    private byte[] zip(List<JudgeTestCase> cases) throws IOException {
+    private byte[] zip(String key, String input, String output) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(out)) {
-            ZipEntry entry = new ZipEntry(TestcaseZipReader.ENTRY_NAME);
-            entry.setTime(0);
-            zip.putNextEntry(entry);
-            OutputStream nonClosing = new FilterOutputStream(zip) {
-                @Override
-                public void close() throws IOException {
-                    flush();
-                }
-            };
-            json.writeValue(nonClosing, cases);
-            zip.closeEntry();
+            writeEntry(zip, TestcaseBundleFormat.inputEntry(key), input);
+            writeEntry(zip, TestcaseBundleFormat.outputEntry(key), output);
         }
         return out.toByteArray();
+    }
+
+    private void writeEntry(ZipOutputStream zip, String name, String value) throws IOException {
+        ZipEntry entry = new ZipEntry(name);
+        entry.setTime(0);
+        zip.putNextEntry(entry);
+        zip.write(value.getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
     }
 
     private String sha256(byte[] value) throws Exception {
@@ -182,8 +177,6 @@ class TestcaseCacheTest {
 
         private byte[] bundle;
         private int downloads;
-        private int fetches;
-        private final JsonMapper json = JsonMapper.builder().build();
 
         private FakeClient(byte[] bundle) {
             this.bundle = bundle;
@@ -200,17 +193,8 @@ class TestcaseCacheTest {
         }
 
         @Override
-        public List<JudgeTestCase> fetchTestcases(Long taskId, String claimToken) {
-            fetches++;
-            try {
-                return TestcaseZipReader.read(new ByteArrayInputStream(bundle), json);
-            } catch (IOException ex) {
-                throw new IllegalStateException(ex);
-            }
-        }
-
-        @Override
-        public void downloadTestcaseBundle(Long taskId, String claimToken, Path target) {
+        public void downloadTestcase(Long taskId, String claimToken, long testcaseId,
+                                     String sha256, Path target) {
             downloads++;
             try {
                 Files.write(target, bundle);

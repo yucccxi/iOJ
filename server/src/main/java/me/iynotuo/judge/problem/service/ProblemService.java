@@ -22,14 +22,18 @@ import me.iynotuo.judge.problem.mapper.ProblemSampleMapper;
 import me.iynotuo.judge.problem.mapper.ProblemScopeMapper;
 import me.iynotuo.judge.problem.mapper.ProblemSummaryRow;
 import me.iynotuo.judge.problem.mapper.ProblemTagRow;
-import me.iynotuo.judge.problem.mapper.ProblemTestcaseMapper;
 import me.iynotuo.judge.problem.mapper.TagMapper;
 import me.iynotuo.judge.security.LoginUser;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
+import me.iynotuo.judge.testcase.TestcaseRepository;
 import me.iynotuo.judge.user.entity.User;
 import me.iynotuo.judge.user.mapper.UserMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -46,30 +50,35 @@ import java.util.stream.Collectors;
 @Service
 public class ProblemService {
 
+    private static final Logger log = LoggerFactory.getLogger(ProblemService.class);
+
     private final ProblemMapper problemMapper;
     private final ProblemSampleMapper sampleMapper;
-    private final ProblemTestcaseMapper testcaseMapper;
     private final TagMapper tagMapper;
     private final ProblemScopeMapper problemScopeMapper;
     private final UserMapper userMapper;
     private final SubmissionMapper submissionMapper;
+    private final TestcaseRepository testcaseRepository;
+    private final TransactionTemplate transactionTemplate;
     private final ProblemProperties properties;
 
     public ProblemService(ProblemMapper problemMapper,
                           ProblemSampleMapper sampleMapper,
-                          ProblemTestcaseMapper testcaseMapper,
                           TagMapper tagMapper,
                           ProblemScopeMapper problemScopeMapper,
                           UserMapper userMapper,
                           SubmissionMapper submissionMapper,
+                          TestcaseRepository testcaseRepository,
+                          PlatformTransactionManager transactionManager,
                           ProblemProperties properties) {
         this.problemMapper = problemMapper;
         this.sampleMapper = sampleMapper;
-        this.testcaseMapper = testcaseMapper;
         this.tagMapper = tagMapper;
         this.problemScopeMapper = problemScopeMapper;
         this.userMapper = userMapper;
         this.submissionMapper = submissionMapper;
+        this.testcaseRepository = testcaseRepository;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.properties = properties;
     }
 
@@ -104,11 +113,22 @@ public class ProblemService {
         return getDetail(id, current);
     }
 
-    @Transactional
+    /**
+     * Deletes the problem and its submissions, then removes the on-disk test cases.
+     *
+     * <p>The database transaction is committed before the testcase lock is acquired. Holding a
+     * repository write lock while waiting for submission-row locks could deadlock with a claim that
+     * holds a submission row and wants to read the testcase manifest.</p>
+     */
     public void delete(LoginUser current, Long id) {
         Problem problem = requireProblem(id);
         assertCanManage(current, problem);
-        problemMapper.deleteById(id);
+        transactionTemplate.executeWithoutResult(status -> problemMapper.deleteById(id));
+        try {
+            testcaseRepository.deleteProblem(id);
+        } catch (RuntimeException ex) {
+            log.warn("删除题目 {} 的测试用例目录失败，保留 orphan 目录: {}", id, ex.getMessage());
+        }
     }
 
     /**
@@ -162,10 +182,18 @@ public class ProblemService {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "审核只支持 PUBLISHED 或 HIDDEN");
         }
         requireProblem(id);
-        if (status == ProblemStatus.PUBLISHED && testcaseMapper.countByProblemId(id) == 0) {
+        if (status == ProblemStatus.PUBLISHED && testcaseRepository.count(id) == 0) {
             throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
         }
         problemMapper.updateStatus(id, status, LocalDateTime.now());
+    }
+
+    /**
+     * Returns whether a problem row still exists. Used by the testcase service after a file write to
+     * detect a concurrent problem deletion.
+     */
+    public boolean exists(Long problemId) {
+        return problemMapper.findById(problemId) != null;
     }
 
     /**

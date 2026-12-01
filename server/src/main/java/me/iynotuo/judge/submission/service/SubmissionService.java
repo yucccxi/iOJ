@@ -9,8 +9,8 @@ import me.iynotuo.judge.config.ServerJudgeProperties;
 import me.iynotuo.judge.config.SubmissionProperties;
 import me.iynotuo.judge.problem.entity.Problem;
 import me.iynotuo.judge.problem.mapper.ProblemMapper;
-import me.iynotuo.judge.problem.mapper.ProblemTestcaseMapper;
 import me.iynotuo.judge.security.LoginUser;
+import me.iynotuo.judge.testcase.TestcaseRepository;
 import me.iynotuo.judge.submission.dto.SubmissionCaseVO;
 import me.iynotuo.judge.submission.dto.SubmissionDetailVO;
 import me.iynotuo.judge.submission.dto.SubmissionSummaryVO;
@@ -39,7 +39,7 @@ public class SubmissionService {
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseMapper submissionCaseMapper;
     private final ProblemMapper problemMapper;
-    private final ProblemTestcaseMapper testcaseMapper;
+    private final TestcaseRepository testcaseRepository;
     private final UserMapper userMapper;
     private final ServerJudgeProperties judgeProperties;
     private final SubmissionProperties submissionProperties;
@@ -47,14 +47,14 @@ public class SubmissionService {
     public SubmissionService(SubmissionMapper submissionMapper,
                              SubmissionCaseMapper submissionCaseMapper,
                              ProblemMapper problemMapper,
-                             ProblemTestcaseMapper testcaseMapper,
+                             TestcaseRepository testcaseRepository,
                              UserMapper userMapper,
                              ServerJudgeProperties judgeProperties,
                              SubmissionProperties submissionProperties) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
         this.problemMapper = problemMapper;
-        this.testcaseMapper = testcaseMapper;
+        this.testcaseRepository = testcaseRepository;
         this.userMapper = userMapper;
         this.judgeProperties = judgeProperties;
         this.submissionProperties = submissionProperties;
@@ -81,7 +81,7 @@ public class SubmissionService {
             throw BusinessException.of(ErrorCode.CODE_TOO_LONG,
                     "代码长度不能超过 " + submissionProperties.getMaxCodeLength() + " 字符");
         }
-        if (testcaseMapper.countByProblemId(problem.getId()) == 0) {
+        if (testcaseRepository.count(problem.getId()) == 0) {
             throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
         }
 

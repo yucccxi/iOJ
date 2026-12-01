@@ -4,25 +4,24 @@ import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
 import me.iynotuo.judge.config.ServerJudgeProperties;
 import me.iynotuo.judge.problem.entity.Problem;
-import me.iynotuo.judge.problem.entity.ProblemTestcase;
-import me.iynotuo.judge.problem.entity.ProblemTestcaseBundle;
 import me.iynotuo.judge.problem.mapper.ProblemMapper;
-import me.iynotuo.judge.problem.mapper.ProblemTestcaseMapper;
 import me.iynotuo.judge.protocol.JudgeHeartbeatResponse;
 import me.iynotuo.judge.protocol.JudgeLanguageConfig;
 import me.iynotuo.judge.protocol.JudgeTask;
 import me.iynotuo.judge.protocol.JudgeTaskClaimRequest;
-import me.iynotuo.judge.protocol.JudgeTestCase;
+import me.iynotuo.judge.protocol.JudgeTestcaseRef;
 import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import me.iynotuo.judge.submission.entity.Submission;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
+import me.iynotuo.judge.testcase.TestcaseBundle;
+import me.iynotuo.judge.testcase.TestcaseRef;
+import me.iynotuo.judge.testcase.TestcaseRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,26 +37,23 @@ public class JudgeTaskService {
 
     private final SubmissionMapper submissionMapper;
     private final ProblemMapper problemMapper;
-    private final ProblemTestcaseMapper testcaseMapper;
     private final ServerJudgeProperties judgeProperties;
     private final JudgeKeyService judgeKeyService;
     private final JudgeNodeService judgeNodeService;
-    private final TestcaseBundleHashService bundleHashService;
+    private final TestcaseRepository testcaseRepository;
 
     public JudgeTaskService(SubmissionMapper submissionMapper,
                             ProblemMapper problemMapper,
-                            ProblemTestcaseMapper testcaseMapper,
                             ServerJudgeProperties judgeProperties,
                             JudgeKeyService judgeKeyService,
                             JudgeNodeService judgeNodeService,
-                            TestcaseBundleHashService bundleHashService) {
+                            TestcaseRepository testcaseRepository) {
         this.submissionMapper = submissionMapper;
         this.problemMapper = problemMapper;
-        this.testcaseMapper = testcaseMapper;
         this.judgeProperties = judgeProperties;
         this.judgeKeyService = judgeKeyService;
         this.judgeNodeService = judgeNodeService;
-        this.bundleHashService = bundleHashService;
+        this.testcaseRepository = testcaseRepository;
     }
 
     /**
@@ -146,29 +142,14 @@ public class JudgeTaskService {
         if (language == null) {
             return null;
         }
-        String checkerCode = problemMapper.findCheckerCode(problem.getId());
-        // Every task downloads its test data as a ZIP bundle, regardless of size. A cache hit lets
-        // the claim skip loading the (possibly very large) test data entirely.
-        String bundleSha256;
-        ProblemTestcaseBundle cached = bundleHashService.find(problem.getId());
-        if (cached != null && cached.getBundleSha256() != null) {
-            bundleSha256 = cached.getBundleSha256();
-        } else {
-            long version = cached == null ? 0L : cached.getTestcaseVersion();
-            List<ProblemTestcase> testcases = testcaseMapper.findByProblemId(problem.getId());
-            if (testcases.isEmpty()) {
-                return null;
-            }
-            List<JudgeTestCase> allTestcases = testcases.stream()
-                    .map(testcase -> new JudgeTestCase(testcase.getOrdinal(),
-                            testcase.getInputData(), testcase.getOutputData()))
-                    .toList();
-            try {
-                bundleSha256 = bundleHashService.getOrCompute(problem.getId(), allTestcases, version);
-            } catch (IOException ex) {
-                throw new IllegalStateException("无法计算测试数据 bundle 哈希", ex);
-            }
+        List<TestcaseRef> refs = testcaseRepository.listRefs(problem.getId());
+        if (refs.isEmpty()) {
+            return null;
         }
+        List<JudgeTestcaseRef> testcaseRefs = refs.stream()
+                .map(ref -> new JudgeTestcaseRef(ref.id(), ref.ordinal(), ref.sha256(), ref.size()))
+                .toList();
+        String checkerCode = problemMapper.findCheckerCode(problem.getId());
         JudgeLanguageConfig languageConfig = new JudgeLanguageConfig(
                 language.getSourceFile(),
                 language.getCompileCommand(),
@@ -191,15 +172,22 @@ public class JudgeTaskService {
                 problem.getMemoryLimitMb() == null ? 256 : problem.getMemoryLimitMb(),
                 languageConfig,
                 checkerCode,
-                bundleSha256);
+                testcaseRefs);
     }
 
     /**
-     * Returns the full test data for a claimed task.
+     * Returns one test case bundle for a claimed task.
+     *
+     * <p>The expected hash fences against test cases being replaced after the task was claimed.
+     * A mismatch returns 409 so the agent can claim the task again.</p>
      */
-    public List<JudgeTestCase> testcases(Long submissionId, String claimToken) {
+    public TestcaseBundle testcaseBundle(Long submissionId, String claimToken,
+                                         Long testcaseId, String expectedSha256) {
         if (claimToken == null || claimToken.isBlank()) {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "claimToken 不能为空");
+        }
+        if (expectedSha256 == null || expectedSha256.isBlank()) {
+            throw BusinessException.of(ErrorCode.BAD_REQUEST, "sha256 不能为空");
         }
         Submission submission = submissionMapper.findById(submissionId);
         if (submission == null) {
@@ -209,9 +197,16 @@ public class JudgeTaskService {
                 || !claimToken.equals(submission.getClaimToken())) {
             throw BusinessException.of(ErrorCode.CONFLICT, "判题任务已被重新领取或已失效");
         }
-        return testcaseMapper.findByProblemId(submission.getProblemId()).stream()
-                .map(testcase -> new JudgeTestCase(testcase.getOrdinal(),
-                        testcase.getInputData(), testcase.getOutputData()))
-                .toList();
+        TestcaseBundle bundle = testcaseRepository.findBundle(submission.getProblemId(), testcaseId)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.CONFLICT, "测试用例已更新，请重新领取任务"));
+        if (!expectedSha256.equalsIgnoreCase(bundle.sha256())) {
+            try {
+                bundle.close();
+            } catch (java.io.IOException ignored) {
+                // The mismatch is the actionable error; closing is best effort.
+            }
+            throw BusinessException.of(ErrorCode.CONFLICT, "测试用例已更新，请重新领取任务");
+        }
+        return bundle;
     }
 }

@@ -3,19 +3,19 @@ package me.iynotuo.judge.problem.service;
 import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
 import me.iynotuo.judge.config.ProblemProperties;
-import me.iynotuo.judge.judge.service.TestcaseBundleHashService;
 import me.iynotuo.judge.problem.dto.TestcaseDetailVO;
 import me.iynotuo.judge.problem.dto.TestcaseRequest;
 import me.iynotuo.judge.problem.dto.TestcaseSummaryVO;
-import me.iynotuo.judge.problem.entity.ProblemTestcase;
-import me.iynotuo.judge.problem.mapper.ProblemTestcaseMapper;
 import me.iynotuo.judge.security.LoginUser;
+import me.iynotuo.judge.testcase.TestcaseContent;
+import me.iynotuo.judge.testcase.TestcaseInfo;
+import me.iynotuo.judge.testcase.TestcaseInput;
+import me.iynotuo.judge.testcase.TestcaseLimitExceededException;
+import me.iynotuo.judge.testcase.TestcaseNotFoundException;
+import me.iynotuo.judge.testcase.TestcaseRepository;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -25,94 +25,91 @@ import java.util.List;
 public class TestcaseService {
 
     private final ProblemService problemService;
-    private final ProblemTestcaseMapper testcaseMapper;
+    private final TestcaseRepository testcaseRepository;
     private final ProblemProperties properties;
-    private final TestcaseBundleHashService bundleHashService;
 
     public TestcaseService(ProblemService problemService,
-                           ProblemTestcaseMapper testcaseMapper,
-                           ProblemProperties properties,
-                           TestcaseBundleHashService bundleHashService) {
+                           TestcaseRepository testcaseRepository,
+                           ProblemProperties properties) {
         this.problemService = problemService;
-        this.testcaseMapper = testcaseMapper;
+        this.testcaseRepository = testcaseRepository;
         this.properties = properties;
-        this.bundleHashService = bundleHashService;
     }
 
     public List<TestcaseSummaryVO> list(LoginUser current, Long problemId) {
         problemService.assertManageable(current, problemId);
-        return testcaseMapper.findSummaries(problemId);
+        return testcaseRepository.list(problemId).stream().map(this::toSummary).toList();
     }
 
     public TestcaseDetailVO get(LoginUser current, Long problemId, Long testcaseId) {
         problemService.assertManageable(current, problemId);
-        ProblemTestcase testcase = testcaseMapper.findById(testcaseId);
-        if (testcase == null || !testcase.getProblemId().equals(problemId)) {
-            throw BusinessException.of(ErrorCode.TESTCASE_NOT_FOUND);
-        }
-        return TestcaseDetailVO.from(testcase);
+        TestcaseContent content = testcaseRepository.findContent(problemId, testcaseId)
+                .orElseThrow(() -> BusinessException.of(ErrorCode.TESTCASE_NOT_FOUND));
+        return new TestcaseDetailVO(content.id(), content.ordinal(), content.input(), content.output());
     }
 
-    @Transactional
     public TestcaseSummaryVO add(LoginUser current, Long problemId, TestcaseRequest request) {
         problemService.assertManageable(current, problemId);
-        if (testcaseMapper.countByProblemId(problemId) >= properties.getMaxTestcases()) {
+        validate(request);
+        TestcaseInfo info;
+        try {
+            info = testcaseRepository.add(problemId, request.input(), request.output(),
+                    properties.getMaxTestcases());
+        } catch (TestcaseLimitExceededException ex) {
             throw BusinessException.of(ErrorCode.TESTCASE_LIMIT_EXCEEDED);
         }
-        validate(request);
-        ProblemTestcase testcase = new ProblemTestcase();
-        testcase.setProblemId(problemId);
-        testcase.setOrdinal(testcaseMapper.findMaxOrdinal(problemId) + 1);
-        testcase.setInputData(request.input());
-        testcase.setOutputData(request.output());
-        testcase.setCreatedAt(LocalDateTime.now());
-        testcaseMapper.insertBatch(List.of(testcase));
-        // insertBatch does not return generated keys, so read the row back by the (problem_id, ordinal) unique key
-        TestcaseSummaryVO summary = testcaseMapper.findSummary(problemId, testcase.getOrdinal());
-        if (summary == null) {
-            throw BusinessException.of(ErrorCode.TESTCASE_NOT_FOUND);
+        if (!problemService.exists(problemId)) {
+            try {
+                testcaseRepository.delete(problemId, info.id());
+            } catch (RuntimeException ignored) {
+                // The problem deletion will remove the directory; this is a best-effort cleanup.
+            }
+            throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
         }
-        bundleHashService.invalidate(problemId);
-        return summary;
+        return toSummary(info);
     }
 
     /**
      * Replaces all test cases at once, which suits the upload-then-save-once client flow.
      */
-    @Transactional
     public List<TestcaseSummaryVO> replace(LoginUser current, Long problemId, List<TestcaseRequest> requests) {
         problemService.assertManageable(current, problemId);
         if (requests.size() > properties.getMaxTestcases()) {
             throw BusinessException.of(ErrorCode.TESTCASE_LIMIT_EXCEEDED);
         }
         requests.forEach(this::validate);
-        testcaseMapper.deleteByProblemId(problemId);
-        if (!requests.isEmpty()) {
-            LocalDateTime now = LocalDateTime.now();
-            List<ProblemTestcase> entities = new ArrayList<>(requests.size());
-            for (int i = 0; i < requests.size(); i++) {
-                ProblemTestcase entity = new ProblemTestcase();
-                entity.setProblemId(problemId);
-                entity.setOrdinal(i + 1);
-                entity.setInputData(requests.get(i).input());
-                entity.setOutputData(requests.get(i).output());
-                entity.setCreatedAt(now);
-                entities.add(entity);
+        List<TestcaseInput> inputs = requests.stream()
+                .map(request -> new TestcaseInput(request.input(), request.output()))
+                .toList();
+        List<TestcaseInfo> infos = testcaseRepository.replace(problemId, inputs);
+        if (!problemService.exists(problemId)) {
+            try {
+                testcaseRepository.deleteProblem(problemId);
+            } catch (RuntimeException ignored) {
+                // The problem deletion will remove the directory; this is a best-effort cleanup.
             }
-            testcaseMapper.insertBatch(entities);
+            throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
         }
-        bundleHashService.invalidate(problemId);
-        return requests.isEmpty() ? List.of() : testcaseMapper.findSummaries(problemId);
+        return infos.stream().map(this::toSummary).toList();
     }
 
-    @Transactional
     public void delete(LoginUser current, Long problemId, Long testcaseId) {
         problemService.assertManageable(current, problemId);
-        int deleted = testcaseMapper.deleteById(problemId, testcaseId);
-        if (deleted == 0) {
+        try {
+            testcaseRepository.delete(problemId, testcaseId);
+        } catch (TestcaseNotFoundException ex) {
             throw BusinessException.of(ErrorCode.TESTCASE_NOT_FOUND);
         }
-        bundleHashService.invalidate(problemId);
+    }
+
+    private TestcaseSummaryVO toSummary(TestcaseInfo info) {
+        TestcaseSummaryVO summary = new TestcaseSummaryVO();
+        summary.setId(info.id());
+        summary.setOrdinal(info.ordinal());
+        summary.setInputBytes(info.inputBytes());
+        summary.setOutputBytes(info.outputBytes());
+        summary.setCreatedAt(info.createdAt());
+        return summary;
     }
 
     private void validate(TestcaseRequest request) {

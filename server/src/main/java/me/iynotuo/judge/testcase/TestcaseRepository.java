@@ -1,0 +1,33 @@
+package me.iynotuo.judge.testcase;
+
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Stores one problem's test cases on the server's local disk.
+ *
+ * <p>Implementations must make each mutation atomic from a reader's perspective and serialize
+ * mutations per problem.</p>
+ */
+public interface TestcaseRepository {
+
+    List<TestcaseInfo> list(long problemId);
+
+    Optional<TestcaseInfo> findInfo(long problemId, long testcaseId);
+
+    Optional<TestcaseContent> findContent(long problemId, long testcaseId);
+
+    TestcaseInfo add(long problemId, String input, String output, int maxTestcases);
+
+    List<TestcaseInfo> replace(long problemId, List<TestcaseInput> testcases);
+
+    void delete(long problemId, long testcaseId);
+
+    int count(long problemId);
+
+    List<TestcaseRef> listRefs(long problemId);
+
+    Optional<TestcaseBundle> findBundle(long problemId, long testcaseId);
+
+    void deleteProblem(long problemId);
+}

@@ -10,7 +10,6 @@ import me.iynotuo.judge.protocol.JudgeCaseResult;
 import me.iynotuo.judge.protocol.JudgeLanguageConfig;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -24,7 +23,7 @@ public class AgentTaskMapper {
     /**
      * Builds the execution context for one claimed task with test data supplied separately.
      */
-    public JudgeContext toContext(JudgeTask task, List<JudgeTestCase> testcases) {
+    public JudgeContext toContext(JudgeTask task, List<AgentTestcase> testcases) {
         if (testcases == null || testcases.isEmpty()) {
             throw new IllegalStateException("任务没有测试数据");
         }

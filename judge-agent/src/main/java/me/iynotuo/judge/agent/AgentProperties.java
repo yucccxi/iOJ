@@ -79,8 +79,8 @@ public class AgentProperties {
     private String version = "0.0.1";
 
     /**
-     * Downloaded test data cache. Cached bundles live under
-     * {@code directory/problemId/bundle.zip} with a sibling {@code bundle.sha256}.
+     * Downloaded test data cache. Cached test cases live under
+     * {@code directory/problemId/testcaseId.zip} with a sibling {@code .sha256} file.
      */
     private TestcaseCache testcaseCache = new TestcaseCache();
 

@@ -8,7 +8,6 @@ import me.iynotuo.judge.protocol.JudgeNodeHeartbeatResponse;
 import me.iynotuo.judge.protocol.JudgeNodeInfo;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import me.iynotuo.judge.protocol.Language;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -191,12 +190,20 @@ public class AgentRunner {
             if (cancelledTasks.remove(task.taskId())) {
                 return;
             }
-            List<JudgeTestCase> testcases = testcaseCache.loadOrFetch(task);
+            List<AgentTestcase> testcases = testcaseCache.loadOrFetch(task);
             JudgeOutcome outcome = judgeEngine.judge(taskMapper.toContext(task, testcases));
             if (cancelledTasks.remove(task.taskId())) {
                 return;
             }
             reportWithRetry(task, taskMapper.toResult(task, outcome));
+        } catch (TestcaseChangedException ex) {
+            log.warn("测试用例已更新，释放任务等待重新领取 submissionId={}: {}",
+                    task.taskId(), ex.getMessage());
+            try {
+                client.release(task.taskId(), task.claimToken(), "testcase changed");
+            } catch (Exception releaseEx) {
+                log.warn("释放任务失败 submissionId={}: {}", task.taskId(), releaseEx.getMessage());
+            }
         } catch (Exception ex) {
             log.error("判题执行失败 submissionId={}", task.taskId(), ex);
             reportWithRetry(task, taskMapper.systemError(task, "判题机执行失败: " + ex.getMessage()));

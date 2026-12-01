@@ -18,6 +18,8 @@ spring:
 ioj:
   jwt:
     secret: ioj-test-secret-key-at-least-32-bytes-long
+  testcase:
+    root: target/test-testcases-${random.uuid}
   problem:
 # Problem tests assert that an uploaded problem is published immediately, so the behaviour is pinned
 # here instead of inheriting whatever the local application.yaml happens to configure.

@@ -63,6 +63,8 @@ ioj:
     issuer: iOJ
   cors:
     allowed-origins: ${IOJ_CORS_ORIGINS:http://localhost:5173}
+  testcase:
+    root: ${IOJ_TESTCASE_ROOT:./data/testcases}
   problem:
 # Club use: true publishes uploaded problems immediately; set it to false to require review when registration is public.
     auto-publish: ${IOJ_PROBLEM_AUTO_PUBLISH:true}

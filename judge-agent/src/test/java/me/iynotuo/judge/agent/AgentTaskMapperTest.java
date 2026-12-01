@@ -5,7 +5,6 @@ import me.iynotuo.judge.core.JudgeOutcome;
 import me.iynotuo.judge.protocol.JudgeLanguageConfig;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import org.junit.jupiter.api.Test;
@@ -25,7 +24,7 @@ class AgentTaskMapperTest {
     void mapsTaskIntoJudgeContext() {
         JudgeTask task = task();
         JudgeContext context = mapper.toContext(task,
-                List.of(new JudgeTestCase(1, "1 2\n", "3\n")));
+                List.of(new AgentTestcase(7L, 1, "1 2\n", "3\n", "a".repeat(64))));
 
         assertThat(context.submission().id()).isEqualTo(500L);
         assertThat(context.submission().language()).isEqualTo(Language.JAVA);
@@ -67,6 +66,6 @@ class AgentTaskMapperTest {
                 new JudgeLanguageConfig("Main.java", "javac Main.java", "java Main", null, 2.0, 64, 256,
                         false, List.of("javac -version")),
                 null,
-                null);
+                List.of());
     }
 }

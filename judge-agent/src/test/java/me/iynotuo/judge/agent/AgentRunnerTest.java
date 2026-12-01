@@ -9,20 +9,27 @@ import me.iynotuo.judge.protocol.JudgeNodeHeartbeatResponse;
 import me.iynotuo.judge.protocol.JudgeNodeInfo;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
+import me.iynotuo.judge.protocol.JudgeTestcaseRef;
 import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.ProtocolVersion;
 import me.iynotuo.judge.protocol.SubmissionStatus;
+import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.json.JsonMapper;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -55,7 +62,7 @@ class AgentRunnerTest {
                 List.of(new JudgeOutcome.CaseResult(1, SubmissionStatus.ACCEPTED, 1, 1024, null)),
                 1, 1024);
         AgentRunner runner = new AgentRunner(properties, client, new AgentTaskMapper(),
-                new TestcaseCache(properties, client, JsonMapper.builder().build()), engine, bootstrap);
+                new TestcaseCache(properties, client), engine, bootstrap);
         try {
             runner.start();
             assertThat(reported.await(5, TimeUnit.SECONDS)).isTrue();
@@ -101,7 +108,7 @@ class AgentRunnerTest {
         };
 
         AgentRunner runner = new AgentRunner(properties, client, new AgentTaskMapper(),
-                new TestcaseCache(properties, client, JsonMapper.builder().build()), engine, bootstrap);
+                new TestcaseCache(properties, client), engine, bootstrap);
         try {
             runner.start();
             assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
@@ -116,11 +123,8 @@ class AgentRunnerTest {
         assertThat(reported.await(5, TimeUnit.SECONDS)).isTrue();
     }
 
-    private JudgeTask task() {
-        return task(300);
-    }
-
-    private JudgeTask task(int leaseSeconds) {
+    private JudgeTask task(int leaseSeconds) throws Exception {
+        byte[] bundle = testcaseZip();
         return new JudgeTask(
                 1L,
                 1L,
@@ -134,7 +138,32 @@ class AgentRunnerTest {
                 new JudgeLanguageConfig("Main.java", "javac Main.java", "java Main", null, 2.0, 64, 256,
                         false, List.of("javac -version")),
                 null,
-                "a".repeat(64));
+                List.of(new JudgeTestcaseRef(1L, 1, sha256(bundle), bundle.length)));
+    }
+
+    private JudgeTask task() throws Exception {
+        return task(300);
+    }
+
+    private static byte[] testcaseZip() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            writeEntry(zip, TestcaseBundleFormat.inputEntry("runner-key"), "1 2\n");
+            writeEntry(zip, TestcaseBundleFormat.outputEntry("runner-key"), "3\n");
+        }
+        return out.toByteArray();
+    }
+
+    private static void writeEntry(ZipOutputStream zip, String name, String value) throws Exception {
+        ZipEntry entry = new ZipEntry(name);
+        entry.setTime(0);
+        zip.putNextEntry(entry);
+        zip.write(value.getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
+    }
+
+    private static String sha256(byte[] value) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
     }
 
     private static final class HeartbeatClient implements JudgeAgentClient {
@@ -167,13 +196,13 @@ class AgentRunnerTest {
         }
 
         @Override
-        public List<JudgeTestCase> fetchTestcases(Long taskId, String claimToken) {
-            return List.of(new JudgeTestCase(1, "1 2\n", "3\n"));
-        }
-
-        @Override
-        public void downloadTestcaseBundle(Long taskId, String claimToken, Path target) {
-            throw new UnsupportedOperationException();
+        public void downloadTestcase(Long taskId, String claimToken, long testcaseId,
+                                     String sha256, Path target) throws TestcaseChangedException {
+            try {
+                Files.write(target, testcaseZip());
+            } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+            }
         }
 
         @Override
@@ -223,13 +252,13 @@ class AgentRunnerTest {
         }
 
         @Override
-        public List<JudgeTestCase> fetchTestcases(Long taskId, String claimToken) {
-            return List.of(new JudgeTestCase(1, "1 2\n", "3\n"));
-        }
-
-        @Override
-        public void downloadTestcaseBundle(Long taskId, String claimToken, Path target) {
-            throw new UnsupportedOperationException();
+        public void downloadTestcase(Long taskId, String claimToken, long testcaseId,
+                                     String sha256, Path target) throws TestcaseChangedException {
+            try {
+                Files.write(target, testcaseZip());
+            } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+            }
         }
 
         @Override

@@ -33,11 +33,13 @@ class JudgeProtocolTest {
                 new JudgeLanguageConfig("Main.java", "javac Main.java", "java Main", null, 2.0, 64, 256,
                         false, List.of("javac -version")),
                 null,
-                null);
+                List.of(new JudgeTestcaseRef(7L, 1, "a".repeat(64), 1234)));
 
         String encoded = json.writeValueAsString(task);
         assertThat(json.readTree(encoded).has("testcases")).isFalse();
         assertThat(json.readTree(encoded).has("testcaseBundleUrl")).isFalse();
+        assertThat(json.readTree(encoded).has("bundleSha256")).isFalse();
+        assertThat(json.readTree(encoded).path("testcaseRefs").size()).isEqualTo(1);
         JudgeTask decoded = json.readValue(encoded, JudgeTask.class);
 
         assertThat(decoded).isEqualTo(task);

@@ -11,10 +11,11 @@ import me.iynotuo.judge.protocol.JudgeNodeInfo;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
 import me.iynotuo.judge.protocol.JudgeTaskClaimResponse;
-import me.iynotuo.judge.protocol.JudgeTestCase;
+import me.iynotuo.judge.protocol.JudgeTestcaseRef;
 import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.ProtocolVersion;
 import me.iynotuo.judge.protocol.SubmissionStatus;
+import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
@@ -120,14 +121,17 @@ class HttpJudgeAgentClientTest {
     }
 
     @Test
-    void fetchesZipTestcaseBundle() throws Exception {
+    void downloadsSingleTestcaseZip() throws Exception {
+        String hash = "a".repeat(64);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/internal/judge/tasks/1/testcases", exchange -> {
+        server.createContext("/internal/judge/tasks/1/testcases/7", exchange -> {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-                zip.putNextEntry(new ZipEntry("testcases.json"));
-                zip.write(json.writeValueAsBytes(
-                        List.of(new JudgeTestCase(1, "1 2\n", "3\n"))));
+                zip.putNextEntry(new ZipEntry(TestcaseBundleFormat.inputEntry("http-key")));
+                zip.write("1 2\n".getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+                zip.putNextEntry(new ZipEntry(TestcaseBundleFormat.outputEntry("http-key")));
+                zip.write("3\n".getBytes(StandardCharsets.UTF_8));
                 zip.closeEntry();
             }
             exchange.getResponseHeaders().add("Content-Type", "application/zip");
@@ -144,14 +148,12 @@ class HttpJudgeAgentClientTest {
             properties.setNodeId("judge-1");
             HttpJudgeAgentClient client = new HttpJudgeAgentClient(properties, json);
 
-            List<JudgeTestCase> testcases = client.fetchTestcases(1L, "claim-token");
-            assertThat(testcases).hasSize(1);
-            assertThat(testcases.get(0).input()).isEqualTo("1 2\n");
-
-            Path downloaded = tempDir.resolve("bundle.zip");
-            client.downloadTestcaseBundle(1L, "claim-token", downloaded);
+            Path downloaded = tempDir.resolve("7.zip");
+            client.downloadTestcase(1L, "claim-token", 7L, hash, downloaded);
             assertThat(Files.size(downloaded)).isPositive();
-            assertThat(TestcaseZipReader.read(downloaded, json)).hasSize(1);
+            AgentTestcase testcase = TestcaseZipReader.read(downloaded, 7L, 1, hash);
+            assertThat(testcase.input()).isEqualTo("1 2\n");
+            assertThat(testcase.output()).isEqualTo("3\n");
         } finally {
             server.stop(0);
         }
@@ -179,6 +181,6 @@ class HttpJudgeAgentClientTest {
                 new JudgeLanguageConfig("Main.java", "javac Main.java", "java Main", null, 2.0, 64, 256,
                         false, List.of("javac -version")),
                 null,
-                null);
+                List.of(new JudgeTestcaseRef(7L, 1, "a".repeat(64), 100)));
     }
 }

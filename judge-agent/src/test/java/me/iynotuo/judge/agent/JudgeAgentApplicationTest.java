@@ -7,7 +7,6 @@ import me.iynotuo.judge.protocol.JudgeNodeHeartbeatResponse;
 import me.iynotuo.judge.protocol.JudgeNodeInfo;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.ProtocolVersion;
 import org.junit.jupiter.api.Test;
@@ -73,13 +72,8 @@ class JudgeAgentApplicationTest {
                 }
 
                 @Override
-                public List<JudgeTestCase> fetchTestcases(Long taskId, String claimToken) {
-                    return List.of();
-                }
-
-                @Override
-                public void downloadTestcaseBundle(Long taskId, String claimToken,
-                                                   java.nio.file.Path target) {
+                public void downloadTestcase(Long taskId, String claimToken, long testcaseId,
+                                             String sha256, java.nio.file.Path target) {
                     throw new UnsupportedOperationException();
                 }
 

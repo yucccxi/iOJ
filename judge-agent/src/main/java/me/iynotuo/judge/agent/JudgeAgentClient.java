@@ -6,14 +6,13 @@ import me.iynotuo.judge.protocol.JudgeNodeHeartbeatResponse;
 import me.iynotuo.judge.protocol.JudgeNodeInfo;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import me.iynotuo.judge.protocol.Language;
 
 import java.nio.file.Path;
 import java.util.List;
 
 /**
- * Transport used by the agent loop. Kept as an interface so the loop can be tested without HTTP.
+ * Transport used by the agent loop.
  */
 public interface JudgeAgentClient {
 
@@ -22,14 +21,11 @@ public interface JudgeAgentClient {
     List<JudgeTask> claim(int maxTasks, List<Language> languages);
 
     /**
-     * Fetches and parses test data directly, bypassing the local disk cache.
+     * Downloads one per-test-case ZIP. A 409 from the server means the test case changed after the
+     * task was claimed and the task must be claimed again.
      */
-    List<JudgeTestCase> fetchTestcases(Long taskId, String claimToken);
-
-    /**
-     * Downloads the raw ZIP bundle to {@code target}, replacing an existing file.
-     */
-    void downloadTestcaseBundle(Long taskId, String claimToken, Path target);
+    void downloadTestcase(Long taskId, String claimToken, long testcaseId, String sha256, Path target)
+            throws TestcaseChangedException;
 
     JudgeNodeHeartbeatResponse heartbeatNode(JudgeNodeInfo info);
 

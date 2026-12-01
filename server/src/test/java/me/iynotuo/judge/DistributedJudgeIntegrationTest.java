@@ -3,8 +3,8 @@ package me.iynotuo.judge;
 import me.iynotuo.judge.common.enums.UserRole;
 import me.iynotuo.judge.judge.service.JudgeLeaseReaper;
 import me.iynotuo.judge.judge.service.JudgeNodeService;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import me.iynotuo.judge.protocol.ProtocolVersion;
+import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 import me.iynotuo.judge.user.entity.User;
 import me.iynotuo.judge.user.mapper.UserMapper;
 import org.junit.jupiter.api.Test;
@@ -12,11 +12,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
@@ -93,7 +93,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         assertThat(heartbeat.path("code").asInt()).isZero();
         assertThat(heartbeat.path("data").path("offlineSeconds").asInt()).isPositive();
 
-        // Claim one task. The response must include the code, a fencing token and a testcase bundle URL.
+        // Claim one task. The response must include the code, a fencing token and testcase refs.
         JsonNode claim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
                 "nodeId", "judge-1",
                 "maxTasks", 1,
@@ -107,14 +107,22 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         assertThat(claimToken).isNotBlank();
         assertThat(task.path("submissionId").asLong()).isEqualTo(submissionId);
         assertThat(task.path("problemId").asLong()).isEqualTo(problemId);
-        assertThat(task.has("testcases")).isFalse();
+        assertThat(task.has("bundleSha256")).isFalse();
         assertThat(task.has("testcaseBundleUrl")).isFalse();
-        String bundleSha256 = task.path("bundleSha256").asString();
+        JsonNode refs = task.path("testcaseRefs");
+        assertThat(refs.size()).isEqualTo(1);
+        JsonNode ref = refs.get(0);
+        long testcaseId = ref.path("id").asLong();
+        assertThat(ref.path("ordinal").asInt()).isEqualTo(1);
+        assertThat(ref.path("size").asLong()).isPositive();
+        String bundleSha256 = ref.path("sha256").asString();
         assertThat(bundleSha256).matches("[0-9a-f]{64}");
 
-        // The bundle endpoint always returns ZIP with one testcases.json entry.
+        // The per-testcase endpoint returns a ZIP with random .in/.out entries.
         HttpResponse<byte[]> zipResponse = client.send(request("/internal/judge/tasks/" + submissionId
-                        + "/testcases?claimToken=" + claimToken)
+                        + "/testcases/" + testcaseId
+                        + "?claimToken=" + claimToken
+                        + "&sha256=" + bundleSha256)
                         .header("Authorization", "Bearer " + judgeKey)
                         .GET()
                         .build(), HttpResponse.BodyHandlers.ofByteArray());
@@ -124,16 +132,20 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         String actualSha256 = HexFormat.of().formatHex(
                 MessageDigest.getInstance("SHA-256").digest(zipResponse.body()));
         assertThat(actualSha256).isEqualTo(bundleSha256);
+        String zippedInput = null;
+        String zippedOutput = null;
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(zipResponse.body()))) {
-            ZipEntry entry = zip.getNextEntry();
-            assertThat(entry).isNotNull();
-            assertThat(entry.getName()).isEqualTo("testcases.json");
-            List<JudgeTestCase> zipped = JSON.readValue(zip,
-                    new TypeReference<List<JudgeTestCase>>() {
-                    });
-            assertThat(zipped).hasSize(1);
-            assertThat(zipped.get(0).input()).isEqualTo("1 2\n");
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (TestcaseBundleFormat.isInputEntry(entry.getName())) {
+                    zippedInput = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                } else if (TestcaseBundleFormat.isOutputEntry(entry.getName())) {
+                    zippedOutput = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                }
+            }
         }
+        assertThat(zippedInput).isEqualTo("1 2\n");
+        assertThat(zippedOutput).isEqualTo("3\n");
         assertThat(get("/api/v1/submissions/" + submissionId, adminToken)
                 .path("data").path("status").asString()).isEqualTo("JUDGING");
 
@@ -228,15 +240,15 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
     }
 
     @Test
-    void cachesBundleHashAndInvalidatesItWhenTestcasesChange() throws Exception {
-        String adminToken = createAdmin("hashadmin");
+    void replacesTestcasesAndChangesRefs() throws Exception {
+        String adminToken = createAdmin("replaceadmin");
         long problemId = createProblemWithOneCase(adminToken);
         long firstSubmission = submitCpp(adminToken, problemId);
 
-        JsonNode createdKey = post("/api/v1/admin/judge-keys", adminToken, Map.of("name", "hash-key"));
+        JsonNode createdKey = post("/api/v1/admin/judge-keys", adminToken, Map.of("name", "replace-key"));
         String judgeKey = createdKey.path("data").path("key").asString();
         post("/internal/judge/nodes/heartbeat", judgeKey, Map.of(
-                "nodeId", "hash-node",
+                "nodeId", "replace-node",
                 "hostname", "judge-test",
                 "version", "0.0.1",
                 "languages", List.of("CPP"),
@@ -245,36 +257,54 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
                 "isolateVersion", "test"));
 
         JsonNode firstClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
-                "nodeId", "hash-node",
+                "nodeId", "replace-node",
                 "maxTasks", 1,
                 "languages", List.of("CPP"),
                 "protocolVersion", ProtocolVersion.CURRENT));
         assertThat(firstClaim.path("data").path("tasks").size()).isEqualTo(1);
         JsonNode firstTask = firstClaim.path("data").path("tasks").get(0);
         assertThat(firstTask.path("submissionId").asLong()).isEqualTo(firstSubmission);
-        String firstHash = firstTask.path("bundleSha256").asString();
+        JsonNode firstRef = firstTask.path("testcaseRefs").get(0);
+        long firstTestcaseId = firstRef.path("id").asLong();
+        String firstHash = firstRef.path("sha256").asString();
         assertThat(firstHash).matches("[0-9a-f]{64}");
-        assertThat(cachedHash(problemId)).isEqualTo(firstHash);
 
-        // Replacing test cases clears the cached hash in the same transaction.
         JsonNode replaced = put("/api/v1/problems/" + problemId + "/testcases", adminToken,
                 List.of(Map.of("input", "2 3\n", "output", "5\n")));
         assertThat(replaced.path("code").asInt()).isZero();
-        assertThat(cachedHash(problemId)).isNull();
 
-        // The next claim recomputes the hash and repopulates the cache.
         long secondSubmission = submitCpp(adminToken, problemId);
         JsonNode secondClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
-                "nodeId", "hash-node",
+                "nodeId", "replace-node",
                 "maxTasks", 1,
                 "languages", List.of("CPP"),
                 "protocolVersion", ProtocolVersion.CURRENT));
         assertThat(secondClaim.path("data").path("tasks").size()).isEqualTo(1);
         JsonNode secondTask = secondClaim.path("data").path("tasks").get(0);
         assertThat(secondTask.path("submissionId").asLong()).isEqualTo(secondSubmission);
-        String secondHash = secondTask.path("bundleSha256").asString();
+        JsonNode secondRef = secondTask.path("testcaseRefs").get(0);
+        String secondHash = secondRef.path("sha256").asString();
         assertThat(secondHash).matches("[0-9a-f]{64}").isNotEqualTo(firstHash);
-        assertThat(cachedHash(problemId)).isEqualTo(secondHash);
+        assertThat(secondRef.path("id").asLong()).isNotEqualTo(firstTestcaseId);
+
+        String secondClaimToken = secondTask.path("claimToken").asString();
+        HttpResponse<byte[]> downloaded = client.send(request("/internal/judge/tasks/" + secondSubmission
+                        + "/testcases/" + secondRef.path("id").asLong()
+                        + "?claimToken=" + secondClaimToken
+                        + "&sha256=" + secondHash)
+                        .header("Authorization", "Bearer " + judgeKey)
+                        .GET()
+                        .build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(downloaded.statusCode()).isEqualTo(200);
+
+        // The previous testcase id no longer exists after the full replacement.
+        HttpResponse<String> oldBundle = exchange(request("/internal/judge/tasks/" + secondSubmission
+                        + "/testcases/" + firstTestcaseId
+                        + "?claimToken=" + secondClaimToken
+                        + "&sha256=" + firstHash)
+                        .header("Authorization", "Bearer " + judgeKey)
+                        .GET(), null);
+        assertThat(oldBundle.statusCode()).isEqualTo(409);
     }
 
     @Test
@@ -343,12 +373,6 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT judge_message FROM submissions WHERE id = ?", String.class, submissionId))
                 .isEqualTo("判题机多次领取任务后未回报结果，任务已终止");
-    }
-
-    private String cachedHash(long problemId) {
-        return jdbcTemplate.queryForObject(
-                "SELECT bundle_sha256 FROM problem_testcase_bundles WHERE problem_id = ?",
-                String.class, problemId);
     }
 
     private String createAdmin(String username) throws Exception {

@@ -1,45 +1,38 @@
 package me.iynotuo.judge.agent;
 
-import me.iynotuo.judge.protocol.JudgeTestCase;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
+import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/**
- * Reads the single {@code testcases.json} entry from a test data ZIP bundle.
- */
+/** Reads one per-test-case ZIP with random {@code .in} / {@code .out} entries. */
 final class TestcaseZipReader {
-
-    static final String ENTRY_NAME = "testcases.json";
 
     private TestcaseZipReader() {
     }
 
-    static List<JudgeTestCase> read(Path file, JsonMapper json) throws IOException {
-        try (InputStream body = Files.newInputStream(file)) {
-            return read(body, json);
-        }
-    }
-
-    static List<JudgeTestCase> read(InputStream body, JsonMapper json) throws IOException {
-        try (ZipInputStream zip = new ZipInputStream(body)) {
+    static AgentTestcase read(Path file, long id, int ordinal, String sha256) throws IOException {
+        try (InputStream in = Files.newInputStream(file);
+             ZipInputStream zip = new ZipInputStream(in)) {
+            String input = null;
+            String output = null;
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
-                if (ENTRY_NAME.equals(entry.getName())) {
-                    List<JudgeTestCase> testcases = json.readValue(zip,
-                            new TypeReference<List<JudgeTestCase>>() {
-                            });
-                    return testcases == null ? List.of() : testcases;
+                if (TestcaseBundleFormat.isInputEntry(entry.getName())) {
+                    input = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                } else if (TestcaseBundleFormat.isOutputEntry(entry.getName())) {
+                    output = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
                 }
             }
+            if (input == null || output == null) {
+                throw new IOException("测试用例 bundle 缺少 .in/.out 条目: " + file);
+            }
+            return new AgentTestcase(id, ordinal, input, output, sha256);
         }
-        throw new IOException("测试数据 bundle 中缺少 " + ENTRY_NAME);
     }
 }

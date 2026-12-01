@@ -8,10 +8,10 @@ import me.iynotuo.judge.config.ServerJudgeProperties;
 import me.iynotuo.judge.config.SubmissionProperties;
 import me.iynotuo.judge.problem.entity.Problem;
 import me.iynotuo.judge.problem.mapper.ProblemMapper;
-import me.iynotuo.judge.problem.mapper.ProblemTestcaseMapper;
 import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import me.iynotuo.judge.security.LoginUser;
+import me.iynotuo.judge.testcase.TestcaseRepository;
 import me.iynotuo.judge.submission.dto.SubmitRequest;
 import me.iynotuo.judge.submission.entity.Submission;
 import me.iynotuo.judge.submission.mapper.SubmissionCaseMapper;
@@ -49,7 +49,7 @@ class SubmissionServiceTest {
     private ProblemMapper problemMapper;
 
     @Mock
-    private ProblemTestcaseMapper testcaseMapper;
+    private TestcaseRepository testcaseRepository;
 
     @Mock
     private UserMapper userMapper;
@@ -64,7 +64,7 @@ class SubmissionServiceTest {
         ServerJudgeProperties judgeProperties = new ServerJudgeProperties();
         judgeProperties.getLanguages().put(Language.JAVA, new ServerJudgeProperties.LanguageConfig());
         service = new SubmissionService(submissionMapper, submissionCaseMapper, problemMapper,
-                testcaseMapper, userMapper, judgeProperties, new SubmissionProperties());
+                testcaseRepository, userMapper, judgeProperties, new SubmissionProperties());
 
         user = new LoginUser(7L, "alice", "Alice", UserRole.USER);
         request = new SubmitRequest(1L, Language.JAVA, "code");
@@ -80,7 +80,7 @@ class SubmissionServiceTest {
     @Test
     void incrementsSubmitCountBeforeInsertingSubmission() {
         when(problemMapper.findById(1L)).thenReturn(problem);
-        when(testcaseMapper.countByProblemId(1L)).thenReturn(1);
+        when(testcaseRepository.count(1L)).thenReturn(1);
         when(problemMapper.increaseSubmitCount(1L)).thenReturn(1);
         when(submissionMapper.insert(any(Submission.class))).thenAnswer(invocation -> {
             Submission submission = invocation.getArgument(0);
@@ -104,7 +104,7 @@ class SubmissionServiceTest {
     @Test
     void doesNotInsertSubmissionWhenProblemDisappears() {
         when(problemMapper.findById(1L)).thenReturn(problem);
-        when(testcaseMapper.countByProblemId(1L)).thenReturn(1);
+        when(testcaseRepository.count(1L)).thenReturn(1);
         when(problemMapper.increaseSubmitCount(1L)).thenReturn(0);
 
         assertThatThrownBy(() -> service.submit(user, request))

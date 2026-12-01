@@ -1,11 +1,10 @@
 package me.iynotuo.judge.agent;
 
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTestCase;
+import me.iynotuo.judge.protocol.JudgeTestcaseRef;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,33 +28,30 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 /**
- * Caches downloaded test data bundles under {@code directory/problemId}.
+ * Caches each test case ZIP under {@code directory/problemId/testcaseId.zip}.
  *
- * <p>The server sends the SHA-256 of each ZIP bundle. A bundle is downloaded only when the local
- * {@code bundle.sha256} is missing or differs from that value. Downloads are written to temporary
- * files, verified and then moved into place atomically, so a crash cannot leave a partial bundle
- * that looks current.</p>
+ * <p>A test case is downloaded only when its local hash is missing or differs from the reference
+ * hash in the claimed task. Each ZIP is verified before it is moved into place, so a crash cannot
+ * leave a partial bundle that looks current.</p>
  */
 @Component
 public class TestcaseCache {
 
     private static final Logger log = LoggerFactory.getLogger(TestcaseCache.class);
 
-    private static final String BUNDLE_FILE = "bundle.zip";
-    private static final String HASH_FILE = "bundle.sha256";
+    private static final String BUNDLE_SUFFIX = ".zip";
+    private static final String HASH_SUFFIX = ".sha256";
 
     private final AgentProperties properties;
     private final JudgeAgentClient client;
-    private final JsonMapper json;
     private final Path root;
     private final boolean cacheUsable;
     private final ConcurrentHashMap<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
     private final Object evictionLock = new Object();
 
-    public TestcaseCache(AgentProperties properties, JudgeAgentClient client, JsonMapper json) {
+    public TestcaseCache(AgentProperties properties, JudgeAgentClient client) {
         this.properties = properties;
         this.client = client;
-        this.json = json;
         String configured = properties.getTestcaseCache().getDirectory();
         this.root = Path.of(configured == null || configured.isBlank()
                 ? "./cache/testcases" : configured).toAbsolutePath().normalize();
@@ -72,57 +68,69 @@ public class TestcaseCache {
     }
 
     /**
-     * Returns the test cases from the cache or downloads them when the bundle is missing or stale.
-     *
-     * @param task claimed task whose bundle should be loaded
-     * @return the test cases stored in the bundle
-     * @throws Exception when the bundle cannot be downloaded, verified or parsed
+     * Returns every test case referenced by the task, using the local cache where possible.
      */
-    public List<JudgeTestCase> loadOrFetch(JudgeTask task) throws Exception {
-        String expected = normalizeHash(task.bundleSha256());
+    public List<AgentTestcase> loadOrFetch(JudgeTask task) throws Exception {
+        if (task.testcaseRefs().isEmpty()) {
+            throw new IllegalStateException("任务没有测试数据");
+        }
         if (!cacheUsable
                 || !properties.getTestcaseCache().isEnabled()
-                || task.problemId() == null
-                || !isValidHash(expected)) {
-            return client.fetchTestcases(task.taskId(), task.claimToken());
+                || task.problemId() == null) {
+            return fetchUncached(task);
         }
 
         Path problemDir = root.resolve(Long.toString(task.problemId()));
-        Path bundle = problemDir.resolve(BUNDLE_FILE);
-        Path hashFile = problemDir.resolve(HASH_FILE);
         ReentrantLock lock = locks.computeIfAbsent(task.problemId(), id -> new ReentrantLock());
         lock.lock();
         try {
-            if (Files.isRegularFile(bundle) && hashMatches(hashFile, expected)) {
-                try {
-                    List<JudgeTestCase> cached = TestcaseZipReader.read(bundle, json);
-                    touch(bundle);
-                    log.debug("测试数据缓存命中 problemId={} sha256={}", task.problemId(), prefix(expected));
-                    return cached;
-                } catch (IOException ex) {
-                    log.warn("测试数据缓存无法解析，重新下载 problemId={}: {}",
-                            task.problemId(), ex.getMessage());
-                    deleteRecursively(problemDir);
-                }
+            List<AgentTestcase> result = new ArrayList<>(task.testcaseRefs().size());
+            for (JudgeTestcaseRef ref : task.testcaseRefs()) {
+                result.add(loadOrFetchOne(task, ref, problemDir));
             }
-            downloadAndStore(task, problemDir, bundle, hashFile, expected);
-            return TestcaseZipReader.read(bundle, json);
+            return result;
         } finally {
             lock.unlock();
         }
     }
 
-    private void downloadAndStore(JudgeTask task, Path problemDir, Path bundle, Path hashFile,
-                                  String expected) throws Exception {
+    private AgentTestcase loadOrFetchOne(JudgeTask task, JudgeTestcaseRef ref, Path problemDir)
+            throws Exception {
+        String expected = normalizeHash(ref.sha256());
+        Path bundle = problemDir.resolve(ref.id() + BUNDLE_SUFFIX);
+        Path hashFile = problemDir.resolve(ref.id() + HASH_SUFFIX);
+        if (isValidHash(expected)
+                && Files.isRegularFile(bundle)
+                && hashMatches(hashFile, expected)) {
+            try {
+                AgentTestcase cached = TestcaseZipReader.read(bundle, ref.id(), ref.ordinal(), expected);
+                touch(bundle);
+                log.debug("测试数据缓存命中 problemId={} testcaseId={} sha256={}",
+                        task.problemId(), ref.id(), prefix(expected));
+                return cached;
+            } catch (IOException ex) {
+                log.warn("测试数据缓存无法解析，重新下载 problemId={} testcaseId={}: {}",
+                        task.problemId(), ref.id(), ex.getMessage());
+                deleteQuietly(bundle);
+                deleteQuietly(hashFile);
+            }
+        }
+
+        downloadAndStore(task, ref, problemDir, bundle, hashFile, expected);
+        return TestcaseZipReader.read(bundle, ref.id(), ref.ordinal(), expected);
+    }
+
+    private void downloadAndStore(JudgeTask task, JudgeTestcaseRef ref, Path problemDir,
+                                  Path bundle, Path hashFile, String expected) throws Exception {
         createDirectory(problemDir);
         Path tempBundle = Files.createTempFile(problemDir, "bundle-", ".tmp");
         Path tempHash = null;
         try {
             setPermissions(tempBundle, "rw-------");
-            client.downloadTestcaseBundle(task.taskId(), task.claimToken(), tempBundle);
+            client.downloadTestcase(task.taskId(), task.claimToken(), ref.id(), expected, tempBundle);
             String actual = sha256(tempBundle);
             if (!expected.equals(actual)) {
-                throw new IllegalStateException("测试数据 bundle 哈希不一致: expected="
+                throw new TestcaseChangedException("测试数据 bundle 哈希不一致: expected="
                         + prefix(expected) + " actual=" + prefix(actual));
             }
             moveAtomically(tempBundle, bundle);
@@ -131,7 +139,8 @@ public class TestcaseCache {
             Files.writeString(tempHash, expected + System.lineSeparator(), StandardCharsets.UTF_8);
             moveAtomically(tempHash, hashFile);
             touch(bundle);
-            log.info("测试数据已缓存 problemId={} sha256={}", task.problemId(), prefix(expected));
+            log.info("测试数据已缓存 problemId={} testcaseId={} sha256={}",
+                    task.problemId(), ref.id(), prefix(expected));
             evictIfNeeded(problemDir);
         } finally {
             Files.deleteIfExists(tempBundle);
@@ -139,6 +148,26 @@ public class TestcaseCache {
                 Files.deleteIfExists(tempHash);
             }
         }
+    }
+
+    private List<AgentTestcase> fetchUncached(JudgeTask task) throws Exception {
+        List<AgentTestcase> result = new ArrayList<>(task.testcaseRefs().size());
+        for (JudgeTestcaseRef ref : task.testcaseRefs()) {
+            Path temp = Files.createTempFile("ioj-testcase-", ".zip");
+            try {
+                String expected = normalizeHash(ref.sha256());
+                client.downloadTestcase(task.taskId(), task.claimToken(), ref.id(), expected, temp);
+                String actual = sha256(temp);
+                if (!expected.equals(actual)) {
+                    throw new TestcaseChangedException("测试数据 bundle 哈希不一致: expected="
+                            + prefix(expected) + " actual=" + prefix(actual));
+                }
+                result.add(TestcaseZipReader.read(temp, ref.id(), ref.ordinal(), expected));
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        }
+        return result;
     }
 
     private void evictIfNeeded(Path keepDirectory) {
@@ -149,19 +178,22 @@ public class TestcaseCache {
         synchronized (evictionLock) {
             List<CacheEntry> entries = new ArrayList<>();
             long total = 0;
-            try (Stream<Path> children = Files.list(root)) {
-                for (Path dir : children.toList()) {
-                    if (!Files.isDirectory(dir)) {
+            try (Stream<Path> problemDirs = Files.list(root)) {
+                for (Path problemDir : problemDirs.filter(Files::isDirectory).toList()) {
+                    if (problemDir.equals(keepDirectory)) {
                         continue;
                     }
-                    Path bundle = dir.resolve(BUNDLE_FILE);
-                    if (!Files.isRegularFile(bundle)) {
-                        continue;
+                    try (Stream<Path> files = Files.list(problemDir)) {
+                        for (Path file : files.filter(Files::isRegularFile).toList()) {
+                            if (!file.getFileName().toString().endsWith(BUNDLE_SUFFIX)) {
+                                continue;
+                            }
+                            long size = Files.size(file);
+                            long modified = Files.getLastModifiedTime(file).toMillis();
+                            entries.add(new CacheEntry(file, size, modified));
+                            total += size;
+                        }
                     }
-                    long size = Files.size(bundle);
-                    long modified = Files.getLastModifiedTime(bundle).toMillis();
-                    entries.add(new CacheEntry(dir, size, modified));
-                    total += size;
                 }
             } catch (IOException ex) {
                 log.warn("读取测试数据缓存目录失败: {}", ex.getMessage());
@@ -175,34 +207,18 @@ public class TestcaseCache {
                 if (total <= maxBytes) {
                     break;
                 }
-                if (entry.directory().equals(keepDirectory)) {
-                    continue;
-                }
-                Long problemId = parseProblemId(entry.directory());
-                if (problemId == null) {
-                    continue;
-                }
-                ReentrantLock lock = locks.computeIfAbsent(problemId, id -> new ReentrantLock());
-                if (!lock.tryLock()) {
-                    continue;
-                }
+                Path bundle = entry.bundle();
+                Path hash = bundle.resolveSibling(bundle.getFileName().toString()
+                        .replace(BUNDLE_SUFFIX, HASH_SUFFIX));
                 try {
-                    if (deleteRecursively(entry.directory())) {
-                        total -= entry.size();
-                        log.info("淘汰测试数据缓存 problemId={} bytes={}", problemId, entry.size());
-                    }
-                } finally {
-                    lock.unlock();
+                    Files.deleteIfExists(bundle);
+                    Files.deleteIfExists(hash);
+                    total -= entry.size();
+                    log.info("淘汰测试数据缓存 file={} bytes={}", bundle, entry.size());
+                } catch (IOException ex) {
+                    log.warn("淘汰测试数据缓存失败 file={}: {}", bundle, ex.getMessage());
                 }
             }
-        }
-    }
-
-    private static Long parseProblemId(Path directory) {
-        try {
-            return Long.valueOf(directory.getFileName().toString());
-        } catch (NumberFormatException ex) {
-            return null;
         }
     }
 
@@ -288,21 +304,14 @@ public class TestcaseCache {
         }
     }
 
-    private static boolean deleteRecursively(Path directory) {
-        try (Stream<Path> paths = Files.walk(directory)) {
-            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                    // Best effort cleanup; the next eviction can retry.
-                }
-            });
-            return true;
-        } catch (IOException ex) {
-            return false;
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+            // Best effort; the next cache check can retry.
         }
     }
 
-    private record CacheEntry(Path directory, long size, long modified) {
+    private record CacheEntry(Path bundle, long size, long modified) {
     }
 }

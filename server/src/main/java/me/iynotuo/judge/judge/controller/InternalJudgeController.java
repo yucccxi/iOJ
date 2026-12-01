@@ -6,7 +6,6 @@ import me.iynotuo.judge.judge.service.JudgeBootstrapService;
 import me.iynotuo.judge.judge.service.JudgeNodeService;
 import me.iynotuo.judge.judge.service.JudgeResultService;
 import me.iynotuo.judge.judge.service.JudgeTaskService;
-import me.iynotuo.judge.judge.service.JudgeTestcaseBundleWriter;
 import me.iynotuo.judge.protocol.JudgeBootstrapConfig;
 import me.iynotuo.judge.protocol.JudgeHeartbeatRequest;
 import me.iynotuo.judge.protocol.JudgeHeartbeatResponse;
@@ -17,8 +16,8 @@ import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
 import me.iynotuo.judge.protocol.JudgeTaskClaimRequest;
 import me.iynotuo.judge.protocol.JudgeTaskClaimResponse;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import me.iynotuo.judge.security.JudgePrincipal;
+import me.iynotuo.judge.testcase.TestcaseBundle;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -45,18 +44,15 @@ public class InternalJudgeController {
     private final JudgeResultService judgeResultService;
     private final JudgeNodeService judgeNodeService;
     private final JudgeBootstrapService judgeBootstrapService;
-    private final JudgeTestcaseBundleWriter testcaseBundleWriter;
 
     public InternalJudgeController(JudgeTaskService judgeTaskService,
                                    JudgeResultService judgeResultService,
                                    JudgeNodeService judgeNodeService,
-                                   JudgeBootstrapService judgeBootstrapService,
-                                   JudgeTestcaseBundleWriter testcaseBundleWriter) {
+                                   JudgeBootstrapService judgeBootstrapService) {
         this.judgeTaskService = judgeTaskService;
         this.judgeResultService = judgeResultService;
         this.judgeNodeService = judgeNodeService;
         this.judgeBootstrapService = judgeBootstrapService;
-        this.testcaseBundleWriter = testcaseBundleWriter;
     }
 
     @GetMapping("/config")
@@ -84,16 +80,21 @@ public class InternalJudgeController {
         return ApiResponse.ok(judgeTaskService.heartbeat(submissionId, request.claimToken()));
     }
 
-    @GetMapping("/tasks/{submissionId}/testcases")
-    public void testcases(@PathVariable Long submissionId,
-                          @RequestParam("claimToken") String claimToken,
-                          HttpServletResponse response) throws IOException {
-        List<JudgeTestCase> testcases = judgeTaskService.testcases(submissionId, claimToken);
-        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        response.setContentType("application/zip");
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
-                "attachment; filename=\"testcases-" + submissionId + ".zip\"");
-        testcaseBundleWriter.write(response.getOutputStream(), testcases);
+    @GetMapping("/tasks/{submissionId}/testcases/{testcaseId}")
+    public void testcase(@PathVariable Long submissionId,
+                         @PathVariable Long testcaseId,
+                         @RequestParam("claimToken") String claimToken,
+                         @RequestParam("sha256") String sha256,
+                         HttpServletResponse response) throws IOException {
+        TestcaseBundle bundle = judgeTaskService.testcaseBundle(submissionId, claimToken, testcaseId, sha256);
+        try (bundle) {
+            response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+            response.setContentType("application/zip");
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                    "attachment; filename=\"testcase-" + testcaseId + ".zip\"");
+            response.setContentLengthLong(bundle.size());
+            bundle.stream().transferTo(response.getOutputStream());
+        }
     }
 
     @PostMapping("/tasks/{submissionId}/result")

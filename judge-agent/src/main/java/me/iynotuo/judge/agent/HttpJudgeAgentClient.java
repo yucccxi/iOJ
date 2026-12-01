@@ -11,7 +11,6 @@ import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTask;
 import me.iynotuo.judge.protocol.JudgeTaskClaimRequest;
 import me.iynotuo.judge.protocol.JudgeTaskClaimResponse;
-import me.iynotuo.judge.protocol.JudgeTestCase;
 import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.ProtocolVersion;
 import org.slf4j.Logger;
@@ -74,11 +73,13 @@ public class HttpJudgeAgentClient implements JudgeAgentClient {
     }
 
     @Override
-    public List<JudgeTestCase> fetchTestcases(Long taskId, String claimToken) {
+    public void downloadTestcase(Long taskId, String claimToken, long testcaseId, String sha256, Path target)
+            throws TestcaseChangedException {
         if (properties.getKey() == null || properties.getKey().isBlank()) {
             throw new IllegalStateException("ioj.agent.key 未配置，无法访问主服务器");
         }
-        String path = "/internal/judge/tasks/" + taskId + "/testcases?claimToken=" + claimToken;
+        String path = "/internal/judge/tasks/" + taskId + "/testcases/" + testcaseId
+                + "?claimToken=" + claimToken + "&sha256=" + sha256;
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
                     .timeout(Duration.ofSeconds(Math.max(1, properties.getRequestTimeoutSeconds())))
@@ -89,39 +90,9 @@ public class HttpJudgeAgentClient implements JudgeAgentClient {
             HttpResponse<InputStream> response = httpClient.send(request,
                     HttpResponse.BodyHandlers.ofInputStream());
             try (InputStream body = response.body()) {
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    throw new AgentClientException("HTTP " + response.statusCode() + ": "
-                            + new String(body.readAllBytes(), StandardCharsets.UTF_8));
+                if (response.statusCode() == 409) {
+                    throw new TestcaseChangedException("测试用例已更新，需要重新领取任务");
                 }
-                String contentType = response.headers().firstValue("Content-Type").orElse("");
-                if (!contentType.toLowerCase(Locale.ROOT).contains("zip")) {
-                    throw new AgentClientException("主服务器未返回 ZIP 测试数据: Content-Type=" + contentType);
-                }
-                return TestcaseZipReader.read(body, json);
-            }
-        } catch (AgentClientException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new AgentClientException("下载测试数据失败: " + ex.getMessage(), ex);
-        }
-    }
-
-    @Override
-    public void downloadTestcaseBundle(Long taskId, String claimToken, Path target) {
-        if (properties.getKey() == null || properties.getKey().isBlank()) {
-            throw new IllegalStateException("ioj.agent.key 未配置，无法访问主服务器");
-        }
-        String path = "/internal/judge/tasks/" + taskId + "/testcases?claimToken=" + claimToken;
-        try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                    .timeout(Duration.ofSeconds(Math.max(1, properties.getRequestTimeoutSeconds())))
-                    .header("Authorization", "Bearer " + properties.getKey().trim())
-                    .header("Accept", "application/zip")
-                    .GET()
-                    .build();
-            HttpResponse<InputStream> response = httpClient.send(request,
-                    HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream body = response.body()) {
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
                     throw new AgentClientException("HTTP " + response.statusCode() + ": "
                             + new String(body.readAllBytes(), StandardCharsets.UTF_8));
@@ -132,7 +103,7 @@ public class HttpJudgeAgentClient implements JudgeAgentClient {
                 }
                 Files.copy(body, target, StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (AgentClientException ex) {
+        } catch (TestcaseChangedException | AgentClientException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new AgentClientException("下载测试数据失败: " + ex.getMessage(), ex);
