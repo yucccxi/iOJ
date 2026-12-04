@@ -1,6 +1,13 @@
 import { queryOptions } from "@tanstack/react-query";
 import { get } from "@/api/client";
-import type { CatalogItem, Difficulty, Page, Scope, Tag } from "@/api/types";
+import type {
+  CatalogItem,
+  Difficulty,
+  Language,
+  Page,
+  Scope,
+  Tag,
+} from "@/api/types";
 
 export const catalogSorts = [
   "DEFAULT",
@@ -67,6 +74,12 @@ export const tagsQuery = queryOptions({
 export const scopesQuery = queryOptions({
   queryKey: ["meta", "scopes"],
   queryFn: ({ signal }) => get<Scope[]>("/meta/scopes", {}, signal),
+  staleTime: 5 * 60_000,
+});
+
+export const languagesQuery = queryOptions({
+  queryKey: ["meta", "languages"],
+  queryFn: ({ signal }) => get<Language[]>("/meta/languages", {}, signal),
   staleTime: 5 * 60_000,
 });
 

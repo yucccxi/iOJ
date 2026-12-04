@@ -42,3 +42,74 @@ export type CatalogItem = {
   tags: TagRef[];
   createdAt: string;
 };
+
+export type Sample = {
+  /** Starts at 1. */
+  ordinal: number;
+  input: string;
+  output: string;
+  explanation: string | null;
+};
+
+export type ProblemStatus = "DRAFT" | "PENDING_REVIEW" | "PUBLISHED" | "HIDDEN";
+
+/** `GET /problems/{id}`; only problems uploaded here have one. */
+export type ProblemDetail = {
+  id: number;
+  title: string;
+  difficulty: Difficulty;
+  rating: number;
+  /** Markdown with KaTeX; sanitize before rendering. */
+  description: string;
+  inputFormat: string | null;
+  outputFormat: string | null;
+  hint: string | null;
+  scopeId: number;
+  scopeName: string;
+  timeLimitMs: number;
+  memoryLimitMb: number;
+  status: ProblemStatus;
+  authorId: number;
+  authorNickname: string;
+  tags: TagRef[];
+  samples: Sample[];
+  submitCount: number;
+  acceptedCount: number;
+  /** Also false when signed out, so it can't tell "not attempted". */
+  solved: boolean;
+  createdAt: string;
+  updatedAt: string;
+  hasChecker: boolean;
+};
+
+export const submissionStatuses = [
+  "PENDING",
+  "JUDGING",
+  "ACCEPTED",
+  "WRONG_ANSWER",
+  "TIME_LIMIT_EXCEEDED",
+  "MEMORY_LIMIT_EXCEEDED",
+  "OUTPUT_LIMIT_EXCEEDED",
+  "RUNTIME_ERROR",
+  "COMPILATION_ERROR",
+  "CHECKER_ERROR",
+  "SYSTEM_ERROR",
+] as const;
+export type SubmissionStatus = (typeof submissionStatuses)[number];
+
+/** A row of `GET /submissions`; the list never carries code or per-case results. */
+export type SubmissionSummary = {
+  id: number;
+  problemId: number;
+  problemTitle: string;
+  userId: number;
+  userNickname: string;
+  /** A `Language.code`. */
+  language: string;
+  status: SubmissionStatus;
+  timeUsedMs: number | null;
+  memoryUsedKb: number | null;
+  createdAt: string;
+};
+
+export type Language = { code: string; displayName: string };
