@@ -1,12 +1,17 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { SquarePlus } from "lucide-react";
 import AccountMenu from "@/components/AccountMenu";
 import SectionSwitcher from "@/components/SectionSwitcher";
 import { useCopy } from "@/i18n";
+import { localProblemCode } from "@/lib/problem";
 import logoUrl from "@/assets/logo.svg";
 
 export default function Header() {
   const copy = useCopy();
+  const problemId = useParams({
+    strict: false,
+    select: (params) => params.problemId,
+  });
   return (
     <header className="flex h-11 items-center justify-between">
       <nav aria-label="breadcrumb" className="flex items-center gap-2.5">
@@ -21,6 +26,17 @@ export default function Header() {
           /
         </span>
         <SectionSwitcher />
+        {/* null is an invalid id, which the page shows as not found. */}
+        {typeof problemId === "number" && (
+          <>
+            <span aria-hidden="true" className="text-body text-fg-subtle">
+              /
+            </span>
+            <span aria-current="page" className="text-field text-fg-muted">
+              {localProblemCode(problemId)}
+            </span>
+          </>
+        )}
       </nav>
 
       <div className="flex items-center gap-3">

@@ -12,7 +12,12 @@ export function isLocal(item: CatalogItem) {
  * because the source column already names the platform.
  */
 export function problemCode(item: CatalogItem) {
-  if (isLocal(item)) return `IOJ${item.id}`;
+  if (isLocal(item)) return localProblemCode(item.id);
   if (!item.code) return "—";
   return item.code.replace(/^[A-Z]+_/, "").replaceAll("_", " ");
+}
+
+/** Display ID of a problem uploaded here. */
+export function localProblemCode(id: number) {
+  return `IOJ${id}`;
 }

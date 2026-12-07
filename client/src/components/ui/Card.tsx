@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import Layer from "@/components/ui/Layer";
 
 type CardProps = {
   title: string;
@@ -18,10 +19,9 @@ export default function Card({
   children,
 }: CardProps) {
   return (
-    <section
-      className={`flex flex-col gap-card-gap rounded-layer bg-layer px-card-x
-        pt-card-y-text pb-card-y-edge shadow-layer ring-1 ring-line-glass
-        ring-inset glass:backdrop-blur-layer ${className}`}
+    <Layer
+      className={`flex flex-col gap-card-gap px-card-x pt-card-y-text
+        pb-card-y-edge ${className}`}
     >
       <header className="relative flex items-center justify-between gap-4">
         <h2 className="text-card text-fg">{title}</h2>
@@ -33,6 +33,6 @@ export default function Card({
         )}
       </header>
       {children}
-    </section>
+    </Layer>
   );
 }

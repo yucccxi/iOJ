@@ -21,6 +21,8 @@ declare module "@tanstack/react-router" {
   interface StaticDataRouteOption {
     /** Swaps the full header for the logo-only one used on sign-in and sign-up. */
     minimalHeader?: boolean;
+    /** Narrows the header and page from 1300px to 1200px, for reading pages such as a problem statement. */
+    narrowLayout?: boolean;
   }
 }
 

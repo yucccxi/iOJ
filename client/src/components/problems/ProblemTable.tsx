@@ -48,7 +48,7 @@ function TitleCell({ item }: { item: CatalogItem }) {
   return (
     <Link
       to="/problems/$problemId"
-      params={{ problemId: String(item.id) }}
+      params={{ problemId: item.id }}
       className={`block ${stretchedLink}`}
     >
       {item.title}
