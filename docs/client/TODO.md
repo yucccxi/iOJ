@@ -9,11 +9,11 @@
 
 > 只留最近三项；更早的工程基建、设计系统与部署记录见 `git log`。
 
-- **全局导航栏（[`Header.tsx`](../../client/src/components/Header.tsx), [`SectionSwitcher.tsx`](../../client/src/components/SectionSwitcher.tsx)）**：阶梯 `i` 站点 Logo、基于 `Popover` 的栏目切换菜单（首页/题库/讨论/提交记录/关于）、「贡献题目」入口、账号菜单入口。
 - **题库页 `/problems/`（[`src/routes/problems/index.tsx`](../../client/src/routes/problems/index.tsx)）**：
   - 搜索框（300ms 防抖、`/` 快捷键聚焦）、来源筛选（`SourceFilter`）、难度筛选（`DifficultyFilter`，含 `UNKNOWN`）、标签筛选（`TagFilter`，草稿模式 + 搜索 + 任一/全部匹配 + 重置/应用）、排序菜单（`SortMenu`，含单来源 `RATING` 限制联动）。
   - 题目表格（`ProblemTable`，整行点击、`IOJ{id}` 与外部题号格式化、单行自适应标签、难度徽章 + 平台彩色 Rating Tooltip、通过率进度条 + 等宽计数 Tooltip、来源平台图标/作者头像）与分页器（`Pagination`）。
   - 右侧统计栏：难度分布卡（`DifficultyCard`）、热门标签卡（`PopularTagsCard`）、本站贡献卡（`ContributorsCard`）。
+- **题目详情页 `/problems/$problemId`（[`$problemId.tsx`](../../client/src/routes/problems/$problemId.tsx)）**：面包屑第三段显示 `IOJ{id}`；左栏题面（`description` 里的 `#`/`##` 标题拆成独立小节，不以标题开头时补「题目描述」）、输入输出格式、样例（复制）、提示，Markdown + KaTeX + `highlight.js` 代码块；右栏题目信息（时间与内存限制、通过率，悬停进度条看通过数/提交数；提交/题解按钮为占位）、标签（可隐藏，存 `ioj-hide-tags`）、我的最近 5 条提交（评测中每秒轮询）；不存在、未发布、加载失败与加载中各有状态。
 - **登录与注册（[`login.tsx`](../../client/src/routes/login.tsx)、[`register.tsx`](../../client/src/routes/register.tsx)）**：精简顶栏（Logo + 浏览题库）+ 居中 400px 卡片；登录含图形验证码、「7 天内自动登录」（不勾选只存 `sessionStorage`）；注册两步（邮箱 + 图形验证码 + 邮箱验证码 → 用户名、密码强度、确认密码、协议勾选），覆盖 `Sign Up · States` 11 种状态；注册成功即保存返回的 token（存 `localStorage`）并跳回主页 `/`，处于已登录态。GitHub 登录、忘记密码、协议链接为 UI 占位。
 
 ---
@@ -22,6 +22,7 @@
 
 - [x] **生产环境 API 契约测试（2026-11-07）**：对照 [`docs/api/`](../api/README.md) 完成公开接口 103 例 + 登录态 141 例，并专项验证自定义判题器、测试点 100/101 上限与单条 4 MiB 上限。
   - **发现**：`POST /problems` 非法难度/不存在标签返回 `1000`（文档写 `1001`）；未登录时未知路径/错误方法先返回 `401`（带 token 才是 `404/405`）；Python 语法错误落为 `RUNTIME_ERROR`。
+  - **补充（2026-12-02）**：`GET /problems/{id}` 未评分题的 `rating` 实际返回 `0`，文档写 `-1`（前端目前不展示 rating，待和后端对齐）。
   - **环境**：生产为人工审核，新题状态是 `PENDING_REVIEW`；旧 token 因缺少 `tv` 声明已失效，需重新登录。
   - **报告**：[`2026-11-07-api-contract-test.md`](../../client/.review/2026-11-07-api-contract-test.md)（本地，gitignored）。
 
@@ -54,11 +55,12 @@
   - [ ] 个人主页、修改昵称、修改密码（`/profile`、`/settings` 目前是占位页）
   - [ ] 登出所有设备
 - [ ] **题目与提交**
-  - [ ] 题目详情、样例与题面渲染（`/problems/$problemId`）：
-    - 面包屑第三段显示题号（如 `IOJ1`）。
-    - 左栏：题面渲染（`marked` + `marked-katex-extension` + `dompurify`）、并排输入输出样例框与复制按钮、代码提交。
-    - 右栏：题目信息卡片、操作卡片、题目标签卡片（带眼睛图标显隐切换）、最近 5 条我的提交卡片。
-  - [ ] 代码编辑器与提交表单
+  - [x] 题目详情、样例与题面渲染（`/problems/$problemId`）
+  - [ ] 题目详情页剩余实测：标签隐藏（线上暂无带标签的本站题）、「我的提交」三种状态（等提交功能）；三主题、窄屏、公式、高亮、复制和错误态已验证
+  - [ ] 代码编辑器与提交表单：等 Figma 出稿；详情页「提交答案」目前置灰，接入后复用 [`CodeBlock`](../../client/src/components/ui/CodeBlock.tsx) / [`highlightCode`](../../client/src/lib/highlight.ts)
+  - [ ] 题解与讨论：没有接口，详情页「查看题解」置灰
+  - [ ] 登录后跳回原页：详情页「我的提交」的登录链接只跳 `/login`，登录页需要支持 `redirect` 参数
+  - [ ] 「查看全部提交记录」带上 `problemId` 与当前用户筛选（等提交记录页做好）
   - [ ] 提交列表、提交详情、逐测试点结果轮询：
     - 提交记录页（`/submissions`）：用户/题号/评测状态筛选栏 + 提交列表表格（题号与题名采用 Baseline 对齐）。
     - 提交后对 `PENDING` / `JUDGING` 状态使用 TanStack Query `refetchInterval` 轮询 `GET /api/v1/submissions/{id}`。
@@ -77,6 +79,7 @@
   - [x] 运行时切换 zh-CN / en，`en` 词典用 `satisfies Widen<typeof zh>` 保证 key 一致
   - [ ] 存量硬编码文案迁移（见[第 6 节](#6-i18n-存量迁移backlog)）
 - [ ] **前端质量**
+  - [ ] **接入 `openapi-typescript`**：用仓库根的 [`openapi/ioj-api-v1.json`](../../openapi/ioj-api-v1.json)（OpenAPI 3.1，后端 `OpenApiSpecificationTest` 保持同步）生成接口类型，替换 `src/api/` 里手写的请求与响应类型。只生成类型，`client.ts` 请求层和 Query hooks 保持手写。之后字段以生成的类型为准，`docs/api/` 只保留错误码与业务语义，这一点需要先和后端商量。
   - [ ] 组件与路由测试
   - [ ] 关键流程端到端测试
   - [ ] 错误态、空态与可访问性检查
