@@ -52,6 +52,7 @@
   --color-status-re: #d1407e;
   --color-status-ce: #8e7cc3;
   --color-status-pending: #a3a3a3;
+  --color-status-on: #ffffff;
 
   --color-difficulty-easy: #00af9b;
   --color-difficulty-easy-bg: #00af9b1f;
@@ -284,5 +285,97 @@
     transition:
       background-color 0s 600000s,
       color 0s 600000s;
+  }
+}
+
+@layer components {
+  /* HTML rendered from statement Markdown (src/lib/markdown.ts). Its top-level elements are
+     flex items spaced by the gap on .markdown, so only nested spacing is set here. */
+  .markdown {
+    @apply text-body break-words text-fg;
+
+    & strong {
+      @apply font-bold;
+    }
+    & a {
+      @apply text-accent-strong hover:underline;
+    }
+    & :not(pre) > code {
+      @apply font-mono text-code-inline text-accent-strong;
+    }
+    & :is(h1, h2, h3, h4, h5, h6) {
+      @apply text-body font-bold;
+    }
+    & :is(ol, ul) {
+      @apply flex flex-col gap-1.5 pl-6.5;
+    }
+    & ol {
+      @apply list-decimal;
+    }
+    & ul {
+      @apply list-disc;
+    }
+    & li::marker {
+      @apply text-fg-subtle;
+    }
+    & ol > li::marker {
+      @apply font-medium text-accent-strong;
+    }
+    & li > * + * {
+      @apply mt-1.5;
+    }
+    & blockquote {
+      @apply border-l-3 border-accent bg-accent-subtle px-4 py-2.5
+        text-fg-muted;
+    }
+    & blockquote > * + * {
+      @apply mt-2;
+    }
+    & pre {
+      @apply overflow-x-auto rounded-tile bg-code px-4 py-3.5 font-mono
+        text-code-block;
+    }
+    & img {
+      @apply max-w-full rounded-tile;
+    }
+    & hr {
+      @apply border-line;
+    }
+    & table {
+      @apply w-full border-collapse text-field;
+    }
+    & :is(th, td) {
+      @apply border border-line px-3 py-1.5 text-left;
+    }
+    & th {
+      @apply bg-layer-inner font-medium;
+    }
+    /* KaTeX defaults to 1.21em, which is 18px on 15px body text. */
+    & .katex {
+      font-size: var(--text-math);
+    }
+    & .katex-display {
+      @apply m-0 overflow-x-auto overflow-y-hidden;
+    }
+  }
+
+  /* highlight.js token classes, mapped onto the theme's four code colors. */
+  .hljs-keyword,
+  .hljs-built_in,
+  .hljs-type,
+  .hljs-literal,
+  .hljs-meta,
+  .hljs-meta * {
+    @apply text-code-keyword;
+  }
+  .hljs-number {
+    @apply text-code-number;
+  }
+  .hljs-string,
+  .hljs-char {
+    @apply text-code-string;
+  }
+  .hljs-comment {
+    @apply text-code-comment;
   }
 }
