@@ -4,7 +4,10 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { ApiError } from "@/api/client";
 import { problemErrorCodes, problemQuery } from "@/api/problems";
+import ProblemInfoCard from "@/components/problem/ProblemInfoCard";
 import ProblemStatement from "@/components/problem/ProblemStatement";
+import ProblemTagsCard from "@/components/problem/ProblemTagsCard";
+import RecentSubmissionsCard from "@/components/problem/RecentSubmissionsCard";
 import Layer from "@/components/ui/Layer";
 import { useCopy } from "@/i18n";
 
@@ -74,6 +77,16 @@ function ProblemDetail({ id }: { id: number }) {
   return (
     <div className="flex items-start gap-5 max-lg:flex-col">
       <ProblemStatement problem={problem} />
+      <aside
+        className="flex w-82.5 shrink-0 flex-col gap-grid-gap max-lg:w-full"
+      >
+        <ProblemInfoCard problem={problem} />
+        <ProblemTagsCard tags={problem.tags} />
+        <RecentSubmissionsCard
+          problemId={problem.id}
+          timeLimitMs={problem.timeLimitMs}
+        />
+      </aside>
     </div>
   );
 }
