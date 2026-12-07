@@ -27,3 +27,4 @@ dist-ssr
 .review/
 
 .tanstack
+.claude
