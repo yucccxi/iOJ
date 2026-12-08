@@ -38,6 +38,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("test")
 class DistributedJudgeIntegrationTest extends ApiTestSupport {
 
+    private static final List<String> ALL_LANGUAGES = List.of("JAVA", "CPP", "C", "PYTHON3");
+
     @Autowired
     private UserMapper userMapper;
 
@@ -86,18 +88,26 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
                 "nodeId", "judge-1",
                 "hostname", "judge-test",
                 "version", "0.0.1",
-                "languages", List.of("JAVA"),
+                "languages", ALL_LANGUAGES,
                 "maxConcurrency", 1,
                 "runningTasks", 0,
                 "isolateVersion", "test"));
         assertThat(heartbeat.path("code").asInt()).isZero();
         assertThat(heartbeat.path("data").path("offlineSeconds").asInt()).isPositive();
 
+        // Every agent must declare every language configured on the server.
+        HttpResponse<String> missingLanguage = exchange(
+                request("/internal/judge/tasks/claim")
+                        .POST(body(Map.of("nodeId", "judge-1", "maxTasks", 1,
+                                "languages", List.of("JAVA"), "protocolVersion", ProtocolVersion.CURRENT))),
+                judgeKey);
+        assertThat(missingLanguage.statusCode()).isEqualTo(409);
+
         // Claim one task. The response must include the code, a fencing token and testcase refs.
         JsonNode claim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
                 "nodeId", "judge-1",
                 "maxTasks", 1,
-                "languages", List.of("JAVA"),
+                "languages", ALL_LANGUAGES,
                 "protocolVersion", ProtocolVersion.CURRENT));
         assertThat(claim.path("code").asInt()).isZero();
         JsonNode tasks = claim.path("data").path("tasks");
@@ -207,7 +217,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         // A stale claim token is rejected.
         long secondSubmission = submitAcceptedJava(adminToken, problemId);
         JsonNode secondClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
-                "nodeId", "judge-1", "maxTasks", 1, "languages", List.of("JAVA"), "protocolVersion", ProtocolVersion.CURRENT));
+                "nodeId", "judge-1", "maxTasks", 1, "languages", ALL_LANGUAGES, "protocolVersion", ProtocolVersion.CURRENT));
         String secondToken = secondClaim.path("data").path("tasks").get(0).path("claimToken").asString();
         Map<String, Object> staleResult = Map.of(
                 "claimToken", secondToken + "-stale",
@@ -230,13 +240,60 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         // Expired leases are requeued, not left in JUDGING forever.
         long thirdSubmission = submitAcceptedJava(adminToken, problemId);
         JsonNode thirdClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
-                "nodeId", "judge-1", "maxTasks", 1, "languages", List.of("JAVA"), "protocolVersion", ProtocolVersion.CURRENT));
+                "nodeId", "judge-1", "maxTasks", 1, "languages", ALL_LANGUAGES, "protocolVersion", ProtocolVersion.CURRENT));
         assertThat(thirdClaim.path("data").path("tasks").size()).isEqualTo(1);
         jdbcTemplate.update("UPDATE submissions SET lease_expires_at = ? WHERE id = ?",
                 LocalDateTime.now().minusSeconds(5), thirdSubmission);
         judgeLeaseReaper.reap();
         assertThat(get("/api/v1/submissions/" + thirdSubmission, adminToken)
                 .path("data").path("status").asString()).isEqualTo("PENDING");
+
+        // Requeued ids must be back in the in-memory queue and claimable again.
+        JsonNode thirdReclaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
+                "nodeId", "judge-1", "maxTasks", 1, "languages", ALL_LANGUAGES,
+                "protocolVersion", ProtocolVersion.CURRENT));
+        assertThat(thirdReclaim.path("data").path("tasks").size()).isEqualTo(1);
+        assertThat(thirdReclaim.path("data").path("tasks").get(0).path("submissionId").asLong())
+                .isEqualTo(thirdSubmission);
+    }
+
+    @Test
+    void releasedTaskCanBeClaimedAgain() throws Exception {
+        String adminToken = createAdmin("releaseadmin");
+        long problemId = createProblemWithOneCase(adminToken);
+        long submissionId = submitCpp(adminToken, problemId);
+
+        JsonNode createdKey = post("/api/v1/admin/judge-keys", adminToken, Map.of("name", "release-key"));
+        String judgeKey = createdKey.path("data").path("key").asString();
+        post("/internal/judge/nodes/heartbeat", judgeKey, Map.of(
+                "nodeId", "release-node",
+                "hostname", "judge-test",
+                "version", "0.0.1",
+                "languages", ALL_LANGUAGES,
+                "maxConcurrency", 1,
+                "runningTasks", 0,
+                "isolateVersion", "test"));
+
+        JsonNode firstClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
+                "nodeId", "release-node", "maxTasks", 1, "languages", ALL_LANGUAGES,
+                "protocolVersion", ProtocolVersion.CURRENT));
+        assertThat(firstClaim.path("data").path("tasks").size()).isEqualTo(1);
+        String claimToken = firstClaim.path("data").path("tasks").get(0).path("claimToken").asString();
+        assertThat(firstClaim.path("data").path("tasks").get(0).path("submissionId").asLong())
+                .isEqualTo(submissionId);
+
+        JsonNode released = post("/internal/judge/tasks/" + submissionId + "/release", judgeKey,
+                Map.of("claimToken", claimToken, "reason", "test release"));
+        assertThat(released.path("code").asInt()).isZero();
+
+        JsonNode secondClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
+                "nodeId", "release-node", "maxTasks", 1, "languages", ALL_LANGUAGES,
+                "protocolVersion", ProtocolVersion.CURRENT));
+        assertThat(secondClaim.path("data").path("tasks").size()).isEqualTo(1);
+        assertThat(secondClaim.path("data").path("tasks").get(0).path("submissionId").asLong())
+                .isEqualTo(submissionId);
+        assertThat(secondClaim.path("data").path("tasks").get(0).path("claimToken").asString())
+                .isNotEqualTo(claimToken);
     }
 
     @Test
@@ -251,7 +308,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
                 "nodeId", "replace-node",
                 "hostname", "judge-test",
                 "version", "0.0.1",
-                "languages", List.of("CPP"),
+                "languages", ALL_LANGUAGES,
                 "maxConcurrency", 1,
                 "runningTasks", 0,
                 "isolateVersion", "test"));
@@ -259,7 +316,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         JsonNode firstClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
                 "nodeId", "replace-node",
                 "maxTasks", 1,
-                "languages", List.of("CPP"),
+                "languages", ALL_LANGUAGES,
                 "protocolVersion", ProtocolVersion.CURRENT));
         assertThat(firstClaim.path("data").path("tasks").size()).isEqualTo(1);
         JsonNode firstTask = firstClaim.path("data").path("tasks").get(0);
@@ -277,7 +334,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         JsonNode secondClaim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
                 "nodeId", "replace-node",
                 "maxTasks", 1,
-                "languages", List.of("CPP"),
+                "languages", ALL_LANGUAGES,
                 "protocolVersion", ProtocolVersion.CURRENT));
         assertThat(secondClaim.path("data").path("tasks").size()).isEqualTo(1);
         JsonNode secondTask = secondClaim.path("data").path("tasks").get(0);
@@ -316,7 +373,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
                 "nodeId", "stale-node",
                 "hostname", "judge-test",
                 "version", "0.0.1",
-                "languages", List.of("JAVA"),
+                "languages", ALL_LANGUAGES,
                 "maxConcurrency", 1,
                 "runningTasks", 0,
                 "isolateVersion", "test"));
@@ -348,7 +405,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
                 "nodeId", "lease-node",
                 "hostname", "judge-test",
                 "version", "0.0.1",
-                "languages", List.of("CPP"),
+                "languages", ALL_LANGUAGES,
                 "maxConcurrency", 1,
                 "runningTasks", 0,
                 "isolateVersion", "test"));
@@ -356,7 +413,7 @@ class DistributedJudgeIntegrationTest extends ApiTestSupport {
         JsonNode claim = post("/internal/judge/tasks/claim", judgeKey, Map.of(
                 "nodeId", "lease-node",
                 "maxTasks", 1,
-                "languages", List.of("CPP"),
+                "languages", ALL_LANGUAGES,
                 "protocolVersion", ProtocolVersion.CURRENT));
         assertThat(claim.path("data").path("tasks").size()).isEqualTo(1);
         assertThat(claim.path("data").path("tasks").get(0).path("submissionId").asLong())

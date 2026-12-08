@@ -17,12 +17,14 @@ import me.iynotuo.judge.submission.dto.SubmissionSummaryVO;
 import me.iynotuo.judge.submission.dto.SubmitRequest;
 import me.iynotuo.judge.submission.entity.Submission;
 import me.iynotuo.judge.submission.entity.SubmissionCase;
+import me.iynotuo.judge.submission.event.SubmissionPendingEvent;
 import me.iynotuo.judge.submission.mapper.SubmissionCaseMapper;
 import me.iynotuo.judge.submission.mapper.SubmissionCriteria;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
 import me.iynotuo.judge.submission.mapper.SubmissionSummaryRow;
 import me.iynotuo.judge.user.entity.User;
 import me.iynotuo.judge.user.mapper.UserMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,6 +45,7 @@ public class SubmissionService {
     private final UserMapper userMapper;
     private final ServerJudgeProperties judgeProperties;
     private final SubmissionProperties submissionProperties;
+    private final ApplicationEventPublisher eventPublisher;
 
     public SubmissionService(SubmissionMapper submissionMapper,
                              SubmissionCaseMapper submissionCaseMapper,
@@ -50,7 +53,8 @@ public class SubmissionService {
                              TestcaseRepository testcaseRepository,
                              UserMapper userMapper,
                              ServerJudgeProperties judgeProperties,
-                             SubmissionProperties submissionProperties) {
+                             SubmissionProperties submissionProperties,
+                             ApplicationEventPublisher eventPublisher) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
         this.problemMapper = problemMapper;
@@ -58,6 +62,7 @@ public class SubmissionService {
         this.userMapper = userMapper;
         this.judgeProperties = judgeProperties;
         this.submissionProperties = submissionProperties;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
@@ -99,6 +104,9 @@ public class SubmissionService {
             throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
         }
         submissionMapper.insert(submission);
+        // The listener runs in the BEFORE_COMMIT phase. This must not be moved after commit: the
+        // claim queue is the only candidate source and there is no periodic reconciliation.
+        eventPublisher.publishEvent(new SubmissionPendingEvent(submission.getId()));
         return getDetail(submission.getId(), current);
     }
 

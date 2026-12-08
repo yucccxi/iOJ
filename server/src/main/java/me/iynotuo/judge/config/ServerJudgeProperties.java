@@ -121,6 +121,12 @@ public class ServerJudgeProperties {
          * Upper bound on tasks returned by one claim request.
          */
         private int maxClaimBatch = 10;
+
+        /**
+         * How many submissions one startup-recovery page reads. Recovery runs before claims are
+         * accepted, so a large backlog is processed in bounded batches instead of one huge query.
+         */
+        private int recoveryBatchSize = 500;
     }
 
     /**

@@ -1,6 +1,5 @@
 package me.iynotuo.judge.submission.mapper;
 
-import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import me.iynotuo.judge.submission.entity.Submission;
 import org.apache.ibatis.annotations.Mapper;
@@ -30,12 +29,6 @@ public interface SubmissionMapper {
     long countPage(SubmissionCriteria criteria);
 
     int countAccepted(@Param("userId") Long userId, @Param("problemId") Long problemId);
-
-    /**
-     * Locks the oldest pending submission for one of the given languages. A null or empty list means
-     * "any language".
-     */
-    Long lockNextPendingIdForLanguages(@Param("languages") List<Language> languages);
 
     /**
      * Marks a submission as claimed by a remote judge agent.
@@ -85,6 +78,28 @@ public interface SubmissionMapper {
      * Returns submissions whose judge lease has expired.
      */
     List<ExpiredLeaseRow> findExpiredLeases(@Param("now") LocalDateTime now);
+
+    /**
+     * Returns one page of submissions whose judge lease has expired, used by startup recovery.
+     */
+    List<ExpiredLeaseRow> findExpiredLeasesAfter(@Param("now") LocalDateTime now,
+                                                 @Param("afterId") Long afterId,
+                                                 @Param("limit") int limit);
+
+    /**
+     * Returns one page of PENDING submissions, used to rebuild the in-memory dispatch queue.
+     */
+    List<PendingSubmissionRow> findPendingIds(@Param("afterId") Long afterId,
+                                              @Param("limit") int limit);
+
+    /**
+     * Fails a PENDING row that somehow exceeded the retry budget. Startup recovery treats this as
+     * corrupt state and stops it instead of allowing claims beyond {@code maxAttempts}.
+     */
+    int failPendingOverAttempts(@Param("id") Long id,
+                                @Param("now") LocalDateTime now,
+                                @Param("maxAttempts") int maxAttempts,
+                                @Param("message") String message);
 
     /**
      * Requeues one expired claim that still has retry budget.

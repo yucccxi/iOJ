@@ -14,6 +14,7 @@ import me.iynotuo.judge.security.LoginUser;
 import me.iynotuo.judge.testcase.TestcaseRepository;
 import me.iynotuo.judge.submission.dto.SubmitRequest;
 import me.iynotuo.judge.submission.entity.Submission;
+import me.iynotuo.judge.submission.event.SubmissionPendingEvent;
 import me.iynotuo.judge.submission.mapper.SubmissionCaseMapper;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
 import me.iynotuo.judge.user.entity.User;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -54,6 +56,9 @@ class SubmissionServiceTest {
     @Mock
     private UserMapper userMapper;
 
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
+
     private SubmissionService service;
     private LoginUser user;
     private SubmitRequest request;
@@ -64,7 +69,7 @@ class SubmissionServiceTest {
         ServerJudgeProperties judgeProperties = new ServerJudgeProperties();
         judgeProperties.getLanguages().put(Language.JAVA, new ServerJudgeProperties.LanguageConfig());
         service = new SubmissionService(submissionMapper, submissionCaseMapper, problemMapper,
-                testcaseRepository, userMapper, judgeProperties, new SubmissionProperties());
+                testcaseRepository, userMapper, judgeProperties, new SubmissionProperties(), eventPublisher);
 
         user = new LoginUser(7L, "alice", "Alice", UserRole.USER);
         request = new SubmitRequest(1L, Language.JAVA, "code");
@@ -96,9 +101,10 @@ class SubmissionServiceTest {
 
         service.submit(user, request);
 
-        InOrder order = inOrder(problemMapper, submissionMapper);
+        InOrder order = inOrder(problemMapper, submissionMapper, eventPublisher);
         order.verify(problemMapper).increaseSubmitCount(1L);
         order.verify(submissionMapper).insert(any(Submission.class));
+        order.verify(eventPublisher).publishEvent(new SubmissionPendingEvent(2L));
     }
 
     @Test

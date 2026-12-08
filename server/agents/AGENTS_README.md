@@ -25,7 +25,7 @@ api 文档在 iOJ/docs/api/frontend。如果需要的话你可以用 openapi，�
 
 **完成任务的标准**是我跟你明确说明你已经完成任务。
 
-**完成任务**后都需要给文档更新建议以及 commit message。文档更新建议和 commit message **覆盖**到 ./agent-maintained/ok.md
+**完成任务**后都需要给文档更新建议以及 commit message。文档更新建议和 commit message **覆盖**到 agent-maintained/ok.md
 
 ### 3. 后端代码阅读
 

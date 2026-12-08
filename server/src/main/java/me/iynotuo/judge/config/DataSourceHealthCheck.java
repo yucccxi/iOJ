@@ -5,6 +5,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +23,7 @@ import java.sql.SQLException;
  * {@code CannotCreateTransactionException: Could not open JDBC Connection for transaction}.</p>
  */
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE)
 @ConditionalOnProperty(prefix = "ioj.datasource-check", name = "enabled",
         havingValue = "true", matchIfMissing = true)
 public class DataSourceHealthCheck implements ApplicationRunner {

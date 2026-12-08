@@ -66,21 +66,6 @@
         WHERE user_id = #{userId} AND problem_id = #{problemId} AND status = 'ACCEPTED'
     </select>
 
-    <select id="lockNextPendingIdForLanguages" resultType="java.lang.Long">
-        SELECT id
-        FROM submissions
-        WHERE status = 'PENDING'
-        <if test="languages != null and languages.size() > 0">
-            AND language IN
-            <foreach collection="languages" item="language" open="(" separator="," close=")">
-                #{language}
-            </foreach>
-        </if>
-        ORDER BY id
-        LIMIT 1
-        FOR UPDATE
-    </select>
-
     <update id="markClaimed">
         UPDATE submissions
         SET status = 'JUDGING',
@@ -148,7 +133,26 @@
         SELECT id, attempt_count
         FROM submissions
         WHERE status = 'JUDGING'
-          AND lease_expires_at &lt;= #{now}
+          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
+    </select>
+
+    <select id="findExpiredLeasesAfter" resultType="me.iynotuo.judge.submission.mapper.ExpiredLeaseRow">
+        SELECT id, attempt_count
+        FROM submissions
+        WHERE status = 'JUDGING'
+          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
+          AND id &gt; #{afterId}
+        ORDER BY id
+        LIMIT #{limit}
+    </select>
+
+    <select id="findPendingIds" resultType="me.iynotuo.judge.submission.mapper.PendingSubmissionRow">
+        SELECT id, attempt_count
+        FROM submissions
+        WHERE status = 'PENDING'
+          AND id &gt; #{afterId}
+        ORDER BY id
+        LIMIT #{limit}
     </select>
 
     <update id="requeueExpiredLease">
@@ -161,7 +165,7 @@
             lease_expires_at = NULL
         WHERE id = #{id}
           AND status = 'JUDGING'
-          AND lease_expires_at &lt;= #{now}
+          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
           AND attempt_count &lt; #{maxAttempts}
     </update>
 
@@ -177,7 +181,22 @@
             lease_expires_at = NULL
         WHERE id = #{id}
           AND status = 'JUDGING'
-          AND lease_expires_at &lt;= #{now}
+          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
+          AND attempt_count &gt;= #{maxAttempts}
+    </update>
+
+    <update id="failPendingOverAttempts">
+        UPDATE submissions
+        SET status = 'SYSTEM_ERROR',
+            judge_message = #{message},
+            judged_at = #{now},
+            judge_key_id = NULL,
+            judge_node_id = NULL,
+            claim_token = NULL,
+            claimed_at = NULL,
+            lease_expires_at = NULL
+        WHERE id = #{id}
+          AND status = 'PENDING'
           AND attempt_count &gt;= #{maxAttempts}
     </update>
 
