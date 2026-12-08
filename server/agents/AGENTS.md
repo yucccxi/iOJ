@@ -38,13 +38,18 @@ api 文档在 `docs/api/frontend`。如果需要的话你可以用 openapi，在
 
 ### 4. 文档编写/检查
 
-你有两个模式，一个是**检查模式**，另一个是**编写模式**。 
+文档编写/检查只针对后端维护的文档：
+
+- 包含：`docs/api/`、`docs/server/`，以及 `docs/README.md` 中与这些文档相关的索引。
+- 不包含：`docs/spec/`（文档规范）和 `docs/client/`（前端文档）；规范只作为依据，不在修改范围内。
+
+你有两个模式，一个是**检查模式**，另一个是**编写模式**。
 
 #### 检查模式
 
-在检查模式中，你需要检查 `docs` 内的文档，依据：
+在检查模式中，你需要检查后端维护的文档（范围见本节开头），依据：
 
-1. [文档规范](../../docs/spec/README.md)
+1. [通用文档规范](../../docs/spec/README.md) 和 [后端文档规范](../../docs/spec/server/README.md)
 2. 后端代码，包括 `server`，`judge-*`
 3. **我指定的**内容
 
@@ -65,13 +70,13 @@ api 文档在 `docs/api/frontend`。如果需要的话你可以用 openapi，在
 
 #### 编写模式
 
-在编写模式中，你需要编写 `docs` 内的文档，依据：
+在编写模式中，你需要编写后端维护的文档（范围见本节开头），依据：
 
-1. [文档规范](../../docs/spec/README.md)
+1. [通用文档规范](../../docs/spec/README.md) 和 [后端文档规范](../../docs/spec/server/README.md)
 2. 后端代码，包括 `server`，`judge-*`
 3. **我指定的**内容（一般为 `server/agents/agent-maintained/docs-check` 内的文档）
 
-在文档编写模式中，你只允许修改 `docs` 目录的文件。
+在文档编写模式中，你只允许修改后端维护的文档（`docs/api/`、`docs/server/`，以及 `docs/README.md` 中与这些文档相关的索引）。
 
 ### 5. 代码检查/测试
 
