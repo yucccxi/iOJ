@@ -44,7 +44,7 @@ pnpm lint                                 # eslint .
 pnpm format                               # prettier --write .（类名排序 + 80 列折行）
 pnpm format:check                         # prettier --check .
 
-# 交付前机械门禁自检（详见 docs/client/RULES.md#1-mechanically-checkable-gates交付前门禁自检）
+# 交付前机械门禁自检（详见 docs/client/RULES.md#1-交付前门禁）
 pnpm exec tsc -b && pnpm lint && pnpm format:check
 ```
 
@@ -53,8 +53,9 @@ pnpm exec tsc -b && pnpm lint && pnpm format:check
 ## Core invariants
 
 - **Direct hosted backend testing**: `client/.env.development` 已代理至 `https://oj.iynotuo.me/`；测试前端或验证 API 时直接请求线上 `https://oj.iynotuo.me/api/v1`，**严禁在本地安装或拉起 MySQL / JDK / Spring Boot**。
-- **`pnpm` only & locked versions**: 禁用 `npm`/`yarn`/`bun`；锁死 `typescript@~6.0.3` 与 `katex@~0.18.10`；TS 编译与 ESLint 约束见[细则](../docs/client/RULES.md#2-package-manager-typescript-eslint--formatting)。
-- **Tailwind v4 & Prettier**: 禁止拼接动态类名与 `-[...px]` 任意像素值，统一用 `--spacing` 倍数与 `index.css` 的语义 token；提交前跑 `pnpm format`（[细则](../docs/client/RULES.md#2-package-manager-typescript-eslint--formatting)）。
-- **Glass-only blur & inset Card ring**: 毛玻璃必须加 `glass:` 前缀；`Card` 用 `ring-inset` 替代 `border` 防 1px 偏移（[细则](../docs/client/RULES.md#3-design-system--ui-invariantssrcindexcss)）。
-- **API envelope & `scope` model**: 只看 `body.code === 0` 判成功；多值查询拆为重复键 `a=1&a=2`；来源、题号、分页与 RATING 排序的前端规则见[细则](../docs/client/RULES.md#4-api--state-boundariesdocssharedapi)。
-- **Locale-owned copy**: 新增或改动的用户可见文案从 `src/i18n/` 取，组件不写中文字面量（含 `title` / `aria-label` / `placeholder`），见[细则](../docs/client/RULES.md#5-ui-copy--i18n)。
+- **`pnpm` only & locked versions**: 禁用 `npm`/`yarn`/`bun`；锁死 `typescript@~6.0.3` 与 `katex@~0.18.10`；TS 编译与 ESLint 约束见[细则](../docs/client/RULES.md#2-工具链与代码写法)。
+- **Tailwind v4 & Prettier**: 禁止拼接动态类名与 `-[...px]` 任意像素值，统一用 `--spacing` 倍数与 `index.css` 的语义 token；提交前跑 `pnpm format`（[细则](../docs/client/RULES.md#2-工具链与代码写法)）。
+- **Glass-only blur & inset Card ring**: 毛玻璃必须加 `glass:` 前缀；`Card` 用 `ring-inset` 替代 `border` 防 1px 偏移（[细则](../docs/client/RULES.md#3-设计系统与界面)）。
+- **API envelope & `scope` model**: 只看 `body.code === 0` 判成功；多值查询拆为重复键 `a=1&a=2`；来源、题号、分页与 RATING 排序的前端规则见[细则](../docs/client/RULES.md#4-接口与状态)。
+- **Locale-owned copy**: 新增或改动的用户可见文案从 `src/i18n/` 取，组件不写中文字面量（含 `title` / `aria-label` / `placeholder`），见[细则](../docs/client/RULES.md#5-文案与-i18n)。
+- **Small features skip Figma**: 小功能（如提交视图、开关、表单面板）直接用现有组件写代码，不先问要不要出设计稿；只有整页新页面或视觉改版才提 Figma。

@@ -95,7 +95,7 @@
 
 ## 6. i18n 存量迁移（Backlog）
 
-> 规则见 [`RULES.md` 第 5 节](./RULES.md#5-ui-copy--i18n)：新增或改动的文案直接走 `src/i18n/`，下列文件随各自的下一次改动逐个销账，不要求一次全量替换。共 60 处。
+> 规则见 [`RULES.md` 第 5 节](./RULES.md#5-文案与-i18n)：新增或改动的文案直接走 `src/i18n/`，下列文件随各自的下一次改动逐个销账，不要求一次全量替换。共 60 处。
 > Header、SectionSwitcher、账号菜单与 TagFilter 已接入 `useCopy`；以下 12 个文件仍是硬编码。
 
 - [ ] [`SortMenu.tsx`](../../client/src/components/problems/SortMenu.tsx#L7) — 13 处：排序项、升序/降序、禁用提示
