@@ -153,7 +153,7 @@ ioj:
   - 不用 `GROUP_CONCAT`、`JSON_*`、窗口函数等 MySQL 专有/较新的函数（SQL 里用得少，尽量用标准 SQL）；
   - 唯一约束用 `CONSTRAINT xxx UNIQUE (...)`。
 - 改表时同步更新 `schema.sql` 与 `02-database.md`。
-- 判题抢占用了 `FOR UPDATE`（H2 支持）。**不得**在 mapper 里写 `SKIP LOCKED`，否则集成测试会失败；多主服务器再考虑方言或 Testcontainers。
+- 判题 claim 使用内存队列 + `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS，不再使用 `PENDING` 范围的 `SELECT ... FOR UPDATE`，也无须 `SKIP LOCKED`。H2 仍可运行现有测试；MySQL 默认隔离级别下的并发回归由 `MySqlClaimConcurrencyIntegrationTest` 通过 Testcontainers 覆盖。
 - Mapper 的 SQL 也要照顾 MySQL：`CAST(NULL AS BIGINT)` 在 H2 能过、**MySQL 会直接语法错误**（生产环境 500，而集成测试全绿）。需要占位空列时写 `NULL AS column_alias`，或 `CAST(NULL AS SIGNED)`；字符/整数类型可以正常用 `CAST(NULL AS CHAR(n))` / `CAST(NULL AS INTEGER)`。
 
 ## 6. 测试
@@ -165,6 +165,10 @@ ioj:
 # 只跑 server 的接口流程
 ./mvnw -pl server -am test -Dtest=ApiFlowIntegrationTest \
   -Dsurefire.failIfNoSpecifiedTests=false
+
+# 并发 claim 的 MySQL 回归（需要 Docker；无 Docker 会自动跳过）
+./mvnw -pl server -am test -Dtest=MySqlClaimConcurrencyIntegrationTest \
+  -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
 现有测试：
@@ -175,6 +179,9 @@ ioj:
 | `JwtTokenProviderTest` | 签发/解析、token 版本、篡改、换密钥、过期、弱密钥拒绝 |
 | `JudgeProtocolTest` | 位于 `judge-protocol`：`JudgeTask` / `JudgeResult` / bootstrap JSON round-trip、空列表归一化和协议版本 |
 | `JudgeLeaseReaperTest` | 位于 `server`：过期租约重排队与达到 `max-attempts` 后失败 |
+| `PendingSubmissionQueueTest` | 位于 `server`：内存队列有序、去重、并发消费者不重复取 id |
+| `PendingSubmissionRecoveryTest` | 位于 `server`：启动时恢复过期租约并重建 PENDING 队列 |
+| `MySqlClaimConcurrencyIntegrationTest` | 位于 `server`：真实 MySQL/Testcontainers 下多 Agent 并发 claim 无死锁、无重复；无 Docker 自动跳过 |
 | `SubmissionServiceTest` | 位于 `server`：提交计数、题目消失时不插入提交 |
 | `OutputComparatorTest` / `IsolateMetaTest` / `ProgramAnswerCheckerTest` / `IsolateSandboxCommandTest` | 位于 `judge-core`：输出比对、Isolate meta、判题器退出码映射、isolate 命令行 |
 | `AgentTaskMapperTest` | 位于 `judge-agent`：协议任务 → JudgeContext、JudgeOutcome → JudgeResult |
@@ -199,6 +206,13 @@ ioj:
 | `CaptchaRateLimitIntegrationTest` | 单 IP 申请图形验证码的分钟窗口限流 |
 
 server 已移除本地判题测试和本地 worker：`./mvnw -pl server -am test` 只验证 Web/数据库/远程协议，不需要本机安装 `javac`、`g++` 或 Isolate。执行链路的自动化覆盖集中在 `judge-core` 的 Isolate 单元测试（`IsolateSandboxCommandTest`、`IsolateMetaTest`、`ProgramAnswerCheckerTest`）和 `judge-agent` 测试（claim → 执行 → 回报，使用 fake engine）；仓库不包含依赖真实 Isolate 的端到端自动化测试，真实沙箱验证见 [06-isolate.md](06-isolate.md) §7、§8。
+
+### 6.1 调度队列边界
+
+- 当前只支持单个主服务器实例；多实例会让启动恢复和 reaper 互相干扰。
+- 启动恢复只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，等 reaper 在租约到期后处理。
+- 运行时直接执行 SQL 插入 `PENDING` 不会自动进入内存队列，必须重启 server 触发启动恢复；当前没有定期对账。
+- 队列允许存在陈旧 id；claim 的 `markClaimed` 条件更新会在数据库侧丢弃它们。
 
 集成测试的关键配置（`src/test/resources/application-test.yaml`）：
 

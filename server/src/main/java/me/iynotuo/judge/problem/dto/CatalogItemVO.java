@@ -26,8 +26,8 @@ import java.util.List;
  */
 public record CatalogItemVO(Long id, String title, @Schema(nullable = true) String code, Difficulty difficulty,
                             @Schema(nullable = true) LocalDateTime time, Integer rating,
-                            @Schema(nullable = true) Long scopeId,
-                            @Schema(nullable = true) String scopeName,
+                            Long scopeId,
+                            String scopeName,
                             @Schema(nullable = true) String url,
                             Integer submitCount, Integer acceptedCount, @Schema(nullable = true) Long authorId,
                             @Schema(nullable = true) String authorNickname,

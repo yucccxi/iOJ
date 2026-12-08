@@ -74,6 +74,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_JUDGE_REAPER_INTERVAL_MS` | integer | 否 | `30000` | 过期租约回收间隔 |
 | `IOJ_JUDGE_NODE_OFFLINE_SECONDS` | integer | 否 | `90` | 节点心跳超时后标记离线 |
 | `IOJ_JUDGE_MAX_CLAIM_BATCH` | integer | 否 | `10` | 单次 claim 最多返回任务数（服务端上限；Agent 默认申请 `1`） |
+| `IOJ_JUDGE_RECOVERY_BATCH_SIZE` | integer | 否 | `500` | 启动恢复扫描过期租约和 PENDING 提交的批大小 |
 | `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | 主服务器是否在 bootstrap 中声明 checker 可用并下发 checker 探针命令；**不控制远程 Agent 是否执行 checker** |
 | `IOJ_MAIL_HOST` / `IOJ_MAIL_PORT` | string / integer | 启用邮箱验证时是 | `smtp.localhost.invalid` / `25` | SMTP 服务器；默认值来自受跟踪配置，生产环境必须覆盖 |
 | `IOJ_MAIL_USERNAME` / `IOJ_MAIL_PASSWORD` | string | 视 SMTP 服务而定 | 空 | SMTP 认证信息 |
@@ -394,9 +395,12 @@ flowchart LR
 注意：
 
 - 主服务器只负责任务调度和结果落库，不加载 Isolate，也不执行用户代码。
+- **主服务器必须单实例运行**：不能同时启动多个 claim/reaper/启动恢复实例；多实例会让启动恢复抢占彼此的 in-flight claim。
 - Agent 不需要对外开放端口，只需要能出站访问主服务器的内部 API。
 - 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
 - 任务租约过期由主服务器的 `JudgeLeaseReaper` 回收；Agent 重启不会重置其他 Agent 的任务。
+- 重启时启动恢复只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，最多等待一个租约周期后由 reaper 处理。
+- 运行时直接执行 SQL 插入 `PENDING` 不会进入内存待判队列，必须重启 server 触发启动恢复；当前没有定期对账。
 - 一个 key 对应一个 `nodeId`；更换 key 或 nodeId 时先停旧 Agent，再启用新 key。
 
 ## 7. 备份与恢复

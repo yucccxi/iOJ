@@ -325,14 +325,15 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | HTTP | 错误码 | 触发条件 |
 | --- | --- | --- |
 | 400 | `1000` | `nodeId` 为空；请求体不是合法 JSON |
-| 409 | `1005` | `nodeId` 已绑定其他 key |
+| 409 | `1005` | `nodeId` 已绑定其他 key；`languages` 未覆盖服务器当前全部语言 |
 | 401 | `1002` | key 无效 |
 | 403 | `1003` | 非 JUDGE 身份 |
 
 **行为说明**
 
-- 只领取 `status=PENDING` 的提交，按 id 升序；每条领取成功后变为 `JUDGING`，写入 `judge_key_id`、`judge_node_id`、`claim_token`、`claimed_at`、`lease_expires_at`，并递增 `attempt_count`。
+- 候选 id 来自内存待判队列，按 id 升序；每条通过 `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS 更新领取，成功后变为 `JUDGING`，写入 `judge_key_id`、`judge_node_id`、`claim_token`、`claimed_at`、`lease_expires_at`，并递增 `attempt_count`。CAS 影响 0 行的陈旧 id 会被丢弃。
 - 服务端把 `maxTasks` 截断到 `ioj.judge.dispatch.max-claim-batch`（默认 10）且至少 1；Agent 侧还必须受自身并发限制。
+- `languages` 必须覆盖主服务器当前配置的全部语言；缺少时返回 `409`，消息中包含缺失语言。字段不变，OpenAPI schema 无需调整。
 - 所有任务都通过 `testcaseRefs` 下发测试用例引用，不再返回整题 `testcases`、`testcaseBundleUrl` 或 `bundleSha256`。
 - `testcaseRefs` 至少有一项；每项包含 `id`、`ordinal`、`sha256` 和 `size`，Agent 按 `problemId + testcaseId` 缓存并校验。
 - 领取时如果题目、语言或测试数据已不可用，该提交会被标记为 `SYSTEM_ERROR`，不会返回给 Agent，循环继续尝试下一条。

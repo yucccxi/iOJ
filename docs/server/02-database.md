@@ -352,7 +352,7 @@ Agent 通过心跳注册自己，主服务器只把匹配语言的任务分配�
 | `idx_external_problem_tags_tag (tag_id)` | 外部题按标签筛选 |
 | `idx_submissions_problem (problem_id, id)` | 题目下的提交列表 |
 | `idx_submissions_user (user_id, id)` | 用户的提交记录 |
-| `idx_submissions_status (status, id)` | 判题 Agent 领取 `WHERE status='PENDING' ORDER BY id LIMIT 1` |
+| `idx_submissions_status (status, id)` | 按状态筛选提交、启动恢复扫描 `PENDING`；不再用于 claim 的范围锁定读 |
 | `idx_submissions_lease (status, lease_expires_at)` | 回收过期租约 |
 | `idx_submissions_judge_key (judge_key_id, status)` | 按节点/key 排查任务 |
 | `idx_judge_keys_prefix (key_prefix)` | 管理后台按前缀展示/排查 |
@@ -362,18 +362,12 @@ Agent 通过心跳注册自己，主服务器只把匹配语言的任务分配�
 | `idx_captcha_ip_created (client_ip, created_at)` | 按 IP 统计最近一分钟/一小时的图形验证码申请量 |
 | `idx_captcha_expires (expires_at)` | 定时清理过期图形验证码 |
 
-判题领取 SQL（MySQL 8，单主服务器）：
+判题领取使用“内存待判队列 + CAS”，不再从数据库范围扫描 `PENDING`：
+
+1. `PendingSubmissionQueue` 保存候选提交 id，按 id 升序提供 `pollFirst()`。
+2. `JudgeTaskClaimer.claimOne` 在单任务短事务中执行条件更新：
 
 ```sql
-START TRANSACTION;
-
-SELECT id
-FROM submissions
-WHERE status = 'PENDING'
-ORDER BY id
-LIMIT 1
-FOR UPDATE;
-
 UPDATE submissions
 SET status = 'JUDGING',
     judge_key_id = ?,
@@ -382,23 +376,33 @@ SET status = 'JUDGING',
     claimed_at = NOW(),
     lease_expires_at = NOW() + INTERVAL 300 SECOND,
     attempt_count = attempt_count + 1
-WHERE id = ?;
-
-COMMIT;
+WHERE id = ?
+  AND status = 'PENDING';
 ```
 
-多主服务器时把 `FOR UPDATE` 改成 `FOR UPDATE SKIP LOCKED`；H2 不支持 `SKIP LOCKED`，测试库仍使用 `FOR UPDATE`。
+3. 更新影响 0 行说明 id 已被其他 claim 领取、已回滚或不是 `PENDING`，队列直接丢弃该陈旧 id。
+4. 更新成功后提交事务，再在事务外调用 `buildTask` 读取题目和 testcase manifest，避免持有提交行锁做文件 I/O。
+
+队列是唯一候选来源，数据库仍是持久化事实来源；每次 claim 都由上述 CAS 兜底。
 
 ## 6. 事务与一致性
 
 - 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成。
 - testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；不参与数据库事务。
-- 提交：插入 `submissions` 与 `problems.submit_count + 1` 同一事务；这里允许计数多 1（提交成功但事务回滚的概率极低），计数仅用于展示。
-- 领取任务：`SELECT ... FOR UPDATE` + `UPDATE submissions SET status='JUDGING', claim_token=..., lease_expires_at=...` 在同一个短事务里完成。
+- 提交：插入 `submissions` 与 `problems.submit_count + 1` 同一事务；提交、release 和租约回收都会在事务提交前发布 `SubmissionPendingEvent`，由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
+- 领取任务：每个候选 id 在 `JudgeTaskClaimer` 的独立短事务中执行 `markClaimed ... WHERE id=? AND status='PENDING'`；`buildTask` 在该事务提交后执行，不在事务内读取 testcase 文件。
+- 启动恢复：`PendingSubmissionRecovery` 先处理 `lease_expires_at <= now` 的 `JUDGING`（未过期任务留给 reaper），再扫描 `PENDING` 重建队列；达到 `max-attempts` 的任务直接标记 `SYSTEM_ERROR`。队列标记 ready 之前 claim 返回空列表。
 - 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号 → 通过时 `accepted_count + 1`，同一事务。
-- 租约回收：过期任务先改回 `PENDING`；超过最大尝试次数改判 `SYSTEM_ERROR`。所有时间使用服务器时间。
+- 租约回收：过期任务先改回 `PENDING` 并重新入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。所有时间使用服务器时间。
 - 删除题目：外键 `ON DELETE CASCADE` 清理样例、标签关联与提交记录；testcase 目录由 `TestcaseRepository.deleteProblem` 在数据库删除后清理，失败时保留孤儿目录供后续处理。
 - 注册时验证码与建号的关系：`verify` 只读校验，`users` 插入与 `markConsumed` 在**同一个事务**里，所以插库失败时验证码仍可用、成功时不可能被重放；而“输错次数 +1”走 `REQUIRES_NEW`（`EmailCodeAttemptRecorder`），否则它会随注册事务的回滚一起丢失，尝试次数上限就永远触发不了。
+
+### 6.1 单实例与队列边界
+
+- 当前设计假设**单个主服务器实例**。多实例启动恢复会重置彼此的 in-flight claim；多实例部署需要 leader lock 和共享队列，当前未实现。
+- 队列只由提交、release、租约回收和启动恢复填充；**运行时直接执行 SQL 插入 `PENDING` 不会被自动发现**，必须重启触发启动恢复。
+- 不做定期对账；队列可能包含回滚或并发 claim 留下的陈旧 id，claim 的 `status='PENDING'` CAS 会丢弃它们。
+- 未过期 `JUDGING` 不会在启动恢复时被抢占，最多等待一个租约周期后由 reaper 处理。
 
 ## 7. 容量估算（俱乐部规模）
 

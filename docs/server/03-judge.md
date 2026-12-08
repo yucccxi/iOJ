@@ -101,7 +101,7 @@ server/judge/
 | --- | --- |
 | `GET /internal/judge/config` | Agent 启动时拉取语言、探测命令、checker 引导开关和协议版本；不下发 checker 运行时限/内存 |
 | `POST /internal/judge/nodes/heartbeat` | 节点注册/心跳，上报语言、并发、版本 |
-| `POST /internal/judge/tasks/claim` | 领取 1~N 个 PENDING 任务 |
+| `POST /internal/judge/tasks/claim` | 从内存待判队列取候选，CAS 领取 1~N 个 PENDING 任务 |
 | `GET /internal/judge/tasks/{id}/testcases/{testcaseId}?claimToken=...&sha256=...` | 下载单个测试用例 ZIP（`<random>.in` / `<random>.out`） |
 | `POST /internal/judge/tasks/{id}/heartbeat` | 续租；返回 `cancel=true` 表示任务已被重领/重测 |
 | `POST /internal/judge/tasks/{id}/result` | 回报终态结果 |
@@ -115,6 +115,8 @@ judge_key_id / judge_node_id / claim_token / claimed_at / lease_expires_at / att
 
 - `claim_token` 是 fencing token；结果写入时同时校验 token 和 `JUDGING` 状态。
 - 主服务器没有本地判题回退：Agent 不在线或没有可用 Agent 时，提交保持 `PENDING`，不会在 server 上执行。
+- claim 候选只来自内存 `PendingSubmissionQueue`；`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定归属，影响 0 行的陈旧 id 会被丢弃。
+- claim 请求的 `languages` 必须覆盖主服务器当前 `ioj.judge.languages` 的全部 key；缺少任意语言返回 `409` 并提示缺失项。Agent 启动探测正常时不会触发该错误。
 - Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `5`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会先发心跳或 claim。
 - 当前内部协议版本为 `5`。`JudgeTask` 包含 `problemId` 和 `testcaseRefs`，每个引用是 `JudgeTestcaseRef`：`id`、`ordinal`、`sha256`、`size`；不再有整题 `bundleSha256` 或 `testcaseBundleUrl`。
 - 每个 testcase 单独打包成一个 ZIP，文件名由服务端文件仓库随机生成，ZIP 内只有 `<random>.in` 和 `<random>.out` 两个条目；每个 ZIP 单独计算 SHA-256。
@@ -123,7 +125,8 @@ judge_key_id / judge_node_id / claim_token / claimed_at / lease_expires_at / att
 - 任务租约由主服务器 `ioj.judge.dispatch.lease-seconds` 决定；Agent 任务心跳间隔为租约的 `1/3`。
 - 租约边界采用半开区间：`lease_expires_at > now` 时仍有效，`lease_expires_at <= now` 时回收器可以处理；心跳在等号时返回 `cancel=true`。
 - 节点离线阈值由主服务器 `ioj.judge.dispatch.node-offline-seconds` 决定；Agent 启动后立即发一次节点心跳，之后按该值的 `1/3` 调度；拿到响应前先使用本地默认间隔。
-- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING`；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。
+- 主服务器启动时 `PendingSubmissionRecovery` 只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，等 reaper 在租约到期后处理，随后扫描 `PENDING` 重建内存队列。
+- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。
 - 同一 token 的重复结果幂等；旧 token 的迟到结果返回 `409`，不会覆盖新结果。
 - `accepted_count` 只在条件更新真正把提交写成 `ACCEPTED` 时 +1。
 

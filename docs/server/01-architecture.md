@@ -124,9 +124,14 @@ sequenceDiagram
 
     Agent->>API: POST /internal/judge/tasks/claim
     API->>TS: claim(keyId, nodeId, languages)
-    TS->>DB: SELECT id ... PENDING LIMIT 1 FOR UPDATE
-    TS->>DB: UPDATE submissions SET JUDGING, claim_token, lease_expires_at
-    TS-->>Agent: JudgeTask + testcaseRefs + languageConfig
+    TS->>TS: pendingQueue.pollFirst()
+    TS->>DB: UPDATE submissions SET JUDGING, claim_token, lease_expires_at WHERE id=? AND status='PENDING'
+    alt CAS 更新 1 行
+        TS->>TS: buildTask（事务外）
+        TS-->>Agent: JudgeTask + testcaseRefs + languageConfig
+    else CAS 更新 0 行
+        TS->>TS: 丢弃陈旧候选 id
+    end
     loop 每个 testcaseRef
         Agent->>Agent: 比对本地缓存 testcaseId.sha256
         opt 缓存未命中或哈希不一致
@@ -142,11 +147,13 @@ sequenceDiagram
     RS->>DB: ACCEPTED 时 accepted_count + 1
 ```
 
-- **租约抢占**：agent 领取任务时写入 `claim_token` 和 `lease_expires_at`，只有持有当前 token 的 agent 能续租或回报结果。
+- **队列 + CAS 领取**：claim 候选来自内存 `PendingSubmissionQueue`，`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定最终归属；陈旧 id 影响 0 行后丢弃。
+- **启动恢复**：启动时只处理租约已过期的 `JUDGING`，再扫描 `PENDING` 重建队列；未过期任务留给 reaper，队列 ready 前 claim 返回空。
+- **单实例前提**：主服务器只能运行一个 claim/reaper/启动恢复实例；多实例需要 leader lock 和共享队列，当前未实现。
 - **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `5`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会先发心跳或 claim。
-- **短事务**：领取和结果落库都是短事务；判题过程不持有数据库连接。
+- **短事务**：每个 claim 的 `markClaimed` 和结果落库都是短事务；`buildTask` 在 claim 事务外读取 testcase manifest，判题过程不持有数据库连接。
 - **测试数据缓存**：Agent 按 `problemId + testcaseId` 缓存单个测试用例 ZIP，用 `testcaseRefs[].sha256` 判断是否失效；主服务器不主动推送缓存失效通知。
-- **过期回收**：`JudgeLeaseReaper` 把过期租约重新变回 `PENDING`；超过最大尝试次数后判 `SYSTEM_ERROR`。
+- **过期回收**：`JudgeLeaseReaper` 把过期租约重新变回 `PENDING` 并入队；达到 `max-attempts` 后判 `SYSTEM_ERROR`。
 - **幂等**：同一 `claim_token` 的重复结果返回成功但不重复写；不同 token 的迟到结果返回 `409`。
 - **fail-fast**：某个测试点失败后不再执行后续测试点，节省机器资源。
 - **主服务器不执行用户代码**：server 不包含本地判题引擎或 worker，只接收 claim/result 并落库。
@@ -192,7 +199,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 主服务器与判题 Agent 分离 | 判题峰值不抢 Web/数据库 CPU；判题机可横向扩展 | 多一个进程和内部网络；需要 key、租约和结果幂等 |
 | 判题 Agent 主动拉取 | 判题机可以位于 NAT/内网，不需要入站端口 | 空闲时有轮询开销；当前用退避控制，量大再改长轮询 |
-| 数据库当任务队列 | 少一个组件，天然持久化、可观测 | 吞吐上限低（每秒几十次抢占）；量大了换 MQ |
+| 数据库持久化 + 内存待判队列 | 少一个组件，数据库仍是事实来源，队列负责顺序与去重 | 仅支持单主服务器；重启需要启动恢复，量大多实例需共享队列/MQ |
 | 测试数据存本地文件仓库 | 不占数据库、单题 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
 | 提交异步、前端轮询 | 无需 WebSocket | 前端每隔 500 ms~1 s 查一次详情即可 |

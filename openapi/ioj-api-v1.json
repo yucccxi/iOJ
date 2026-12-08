@@ -2920,11 +2920,11 @@
             "format" : "int32"
           },
           "scopeId" : {
-            "type" : [ "integer", "null" ],
+            "type" : "integer",
             "format" : "int64"
           },
           "scopeName" : {
-            "type" : [ "string", "null" ]
+            "type" : "string"
           },
           "submitCount" : {
             "type" : "integer",
@@ -3336,11 +3336,11 @@
             }
           },
           "scopeId" : {
-            "type" : [ "integer", "null" ],
+            "type" : "integer",
             "format" : "int64"
           },
           "scopeName" : {
-            "type" : [ "string", "null" ]
+            "type" : "string"
           },
           "solved" : {
             "type" : "boolean"

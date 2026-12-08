@@ -165,6 +165,9 @@ curl -s -X POST http://localhost:8080/api/v1/admin/judge-keys \
 | `ApiFlowIntegrationTest` | 注册（返回 token 并写入 `last_login_at`）→登录→建题→传测试点→提交→验证 `PENDING`→字段裁剪；不执行本地判题 |
 | `OpenApiSpecificationTest` | OpenAPI schema 与 `openapi/ioj-api-v1.json` 一致；注册响应为 `ApiResponseRegisterResponse` |
 | `DistributedJudgeIntegrationTest` | key、节点心跳、claim、`testcaseRefs`、单测试用例 ZIP、任务心跳、结果回报、幂等、旧 token 拒绝、租约回收 |
+| `MySqlClaimConcurrencyIntegrationTest` | 真实 MySQL/Testcontainers 下多 Agent 并发 claim 无死锁、无重复；无 Docker 自动跳过 |
+| `PendingSubmissionQueueTest` | 内存待判队列有序、去重、并发消费者不重复取 id |
+| `PendingSubmissionRecoveryTest` | 启动恢复过期租约并重建 PENDING 队列 |
 | `FileSystemTestcaseRepositoryTest` | manifest、随机 bundle、单测试用例 ZIP、替换/删除、并发读写和题目目录清理 |
 | `AdminModerationIntegrationTest` | 测试点增删改查、题目上下架、用户搜索与封禁 |
 | `AdminMetaIntegrationTest` | 标签/scope 字典、重复处理、使用量、`LOCAL` 保护、删除保护 |
@@ -190,7 +193,8 @@ curl -s -X POST http://localhost:8080/api/v1/admin/judge-keys \
 
 - 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
 - Agent 启动时拉取语言与探测命令，校验全部工具链后开始 claim；缺少任意语言会拒绝启动。
-- 任务通过 `claim_token` + `lease_expires_at` 租约归属；心跳续租，过期由 `JudgeLeaseReaper` 回收，超过最大尝试次数判 `SYSTEM_ERROR`。
+- 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；任务通过 `claim_token` + `lease_expires_at` 租约归属，心跳续租，过期由 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
+- 当前只支持单个主服务器实例；启动恢复只处理已过期租约，运行时直接 SQL 插入 `PENDING` 不会自动入队。
 - testcase 存在 server 本地文件仓库；claim 响应下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
 - 默认输出比对忽略行尾空格/Tab 与文末空行；题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定。

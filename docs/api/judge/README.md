@@ -65,6 +65,7 @@ Agent 不连接 MySQL，也不持有用户 JWT；它只需要出站访问主服�
 
 - **认证**：`Authorization: Bearer <judge-key>`。key 只在创建时返回一次，数据库只存 SHA-256 哈希。
 - **协议版本**：当前 `5`；v2 起测试数据 bundle 必须是 ZIP（旧 JSON bundle 已移除），v3 增加 `JudgeTask.problemId` 和 `bundleSha256`，v4 删除恒为空的 `testcases` 和冗余的 `testcaseBundleUrl`，v5 改为 `testcaseRefs`，Agent 按 `problemId + testcaseId` 逐个下载并校验每个测试用例的 SHA-256。
+- **语言覆盖**：claim 请求的 `languages` 必须覆盖主服务器当前配置的全部语言；缺少时返回 `409` 并在消息中列出缺失语言。该行为不改变请求/响应字段，OpenAPI schema 无需变更。
 - **任务租约**：claim 返回 `claimToken` 与 `leaseSeconds`；Agent 用心跳续租，过期后主服务器重新排队。
 - **幂等**：同一 `claimToken` 重复回报结果返回成功但不重复写；旧 token 的迟到结果返回 `409`。
 - **失败即停**：引擎在第一个失败测试点停止，`cases` 可能少于测试点总数。
