@@ -112,4 +112,24 @@ export type SubmissionSummary = {
   createdAt: string;
 };
 
+/** Judging stops at the first failed case, so a failed submission can list fewer cases than the problem has. */
+export type SubmissionCase = {
+  /** Starts at 1. */
+  ordinal: number;
+  status: SubmissionStatus;
+  timeUsedMs: number | null;
+  memoryUsedKb: number | null;
+  /** Wording differs between judge engines; display it as is, don't parse it. */
+  message: string | null;
+};
+
+/** `GET /submissions/{id}` and the `POST /submissions` response; other viewers get null code and messages and no cases. */
+export type SubmissionDetail = SubmissionSummary & {
+  code: string | null;
+  compileMessage: string | null;
+  judgeMessage: string | null;
+  judgedAt: string | null;
+  cases: SubmissionCase[];
+};
+
 export type Language = { code: string; displayName: string };
