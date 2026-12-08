@@ -295,7 +295,7 @@
   /* HTML rendered from statement Markdown (src/lib/markdown.ts). Its top-level elements are
      flex items spaced by the gap on .markdown, so only nested spacing is set here. */
   .markdown {
-    @apply text-body break-words text-fg;
+    @apply text-body wrap-break-word text-fg;
 
     & strong {
       @apply font-bold;
