@@ -36,6 +36,8 @@ jobs:
           cache-dependency-path: client/pnpm-lock.yaml
 
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
       - run: pnpm build
 
       - name: Set up SSH
