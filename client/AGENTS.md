@@ -16,6 +16,7 @@ iOJ 前端：React 19 + Vite + TypeScript `~6.0.3` + Tailwind CSS v4 + TanStack 
 ```
 client/
   .review/              本地审查汇报，已 gitignore
+  .githooks/            提交前格式化暂存文件
   src/api/              请求封装、类型、TanStack Query 定义
   src/components/       通用 UI 与题库业务组件
   src/i18n/             UI 文案字典（当前只有 zh）
@@ -34,7 +35,8 @@ docs/
 ## Commands (`cd client`)
 
 ```sh
-# 默认且唯一包管理器为 pnpm（非交互式 shell 若找不到 pnpm，用 ~/Library/pnpm/bin/pnpm）
+# 默认且唯一包管理器为 pnpm（经 nvm 安装；非交互式 shell 若找不到 pnpm，先 source ~/.nvm/nvm.sh）
+pnpm install                              # 同时把 git 的 core.hooksPath 指向 client/.githooks（prepare 脚本）
 pnpm dev                                  # 用户常驻占用 5173，AI 勿抢占；host: true，局域网可访问
 pnpm exec vite --port 5199 --strictPort   # AI 临时自测专用端口（同样对局域网开放），测完立即 pkill -f "vite --port 5199"
 pnpm exec tsc -b                          # 快速增量类型检查（改代码必跑；Vite dev 与 eslint 不查 TS 类型）
@@ -54,7 +56,7 @@ pnpm exec tsc -b && pnpm lint && pnpm format:check
 
 - **Direct hosted backend testing**: `client/.env.development` 已代理至 `https://oj.iynotuo.me/`；测试前端或验证 API 时直接请求线上 `https://oj.iynotuo.me/api/v1`，**严禁在本地安装或拉起 MySQL / JDK / Spring Boot**。
 - **`pnpm` only & locked versions**: 禁用 `npm`/`yarn`/`bun`；锁死 `typescript@~6.0.3` 与 `katex@~0.18.10`；TS 编译与 ESLint 约束见[细则](../docs/client/RULES.md#2-工具链与代码写法)。
-- **Tailwind v4 & Prettier**: 禁止拼接动态类名与 `-[...px]` 任意像素值，统一用 `--spacing` 倍数与 `index.css` 的语义 token；提交前跑 `pnpm format`（[细则](../docs/client/RULES.md#2-工具链与代码写法)）。
+- **Tailwind v4 & Prettier**: 禁止拼接动态类名与 `-[...px]` 任意像素值，统一用 `--spacing` 倍数与 `index.css` 的语义 token；提交时 pre-commit hook 自动格式化暂存文件（[细则](../docs/client/RULES.md#2-工具链与代码写法)）。
 - **Glass-only blur & inset Card ring**: 毛玻璃必须加 `glass:` 前缀；`Card` 用 `ring-inset` 替代 `border` 防 1px 偏移（[细则](../docs/client/RULES.md#3-设计系统与界面)）。
 - **API envelope & `scope` model**: 只看 `body.code === 0` 判成功；多值查询拆为重复键 `a=1&a=2`；来源、题号、分页与 RATING 排序的前端规则见[细则](../docs/client/RULES.md#4-接口与状态)。
 - **Locale-owned copy**: 新增或改动的用户可见文案从 `src/i18n/` 取，组件不写中文字面量（含 `title` / `aria-label` / `placeholder`），见[细则](../docs/client/RULES.md#5-文案与-i18n)。
