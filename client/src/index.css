@@ -22,6 +22,7 @@
   --color-input: var(--color-surface);
   --color-code: #f7f8fa;
   --color-hover: #f2f3f5;
+  --color-popover-inset: var(--color-hover);
   --color-selected: #9cacee38;
 
   --color-fg: #262626;
@@ -189,6 +190,8 @@
   --color-input: var(--color-code);
   --color-code: #1f1f1f;
   --color-hover: #ffffff12;
+  /* --color-hover composited over --color-surface; a translucent panel fill shows the rows beneath it. */
+  --color-popover-inset: #3f3f3f;
   --color-selected: #9cacee3d;
 
   --color-fg: #e6e6e6;

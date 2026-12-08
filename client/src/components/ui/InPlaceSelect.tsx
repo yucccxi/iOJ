@@ -75,8 +75,8 @@ export default function InPlaceSelect<T extends string>({
           role="group"
           aria-label={label}
           className="absolute inset-x-0 top-0 z-20 flex flex-col overflow-hidden
-            rounded-control border border-line-popover bg-hover shadow-popover
-            glass:backdrop-blur-layer"
+            rounded-control border border-line-popover bg-popover-inset
+            shadow-popover glass:backdrop-blur-layer"
         >
           {options.map((option) => {
             const selected = option.value === value;

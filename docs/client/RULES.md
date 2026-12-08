@@ -81,6 +81,9 @@ pnpm build                                           # 完整构建
   - `@theme static` 定义默认浅色变量（`static` 防止没被直接引用的变量在构建时被裁掉），`:root[data-theme="dark"]` 和 `:root[data-theme="glass"]` 覆盖同名变量。
 - **Theme store**：主题只经 [`theme.ts`](../../client/src/lib/theme.ts) 读写，存在 `localStorage` 的 `ioj-theme`；`default` 主题会移除 `<html>` 的 `data-theme`。
   - [`index.html`](../../client/index.html) 的内联脚本在打包脚本之前应用主题，键名和取值要和 `theme.ts` 一致；`<body>` 带 `bg-canvas`，深色主题不闪白。
+- **Don't borrow state tokens as fills**：`--color-hover` 只用于 `hover:` 状态；浮层里的底色用 `--color-popover-inset`（[`InPlaceSelect`](../../client/src/components/ui/InPlaceSelect.tsx) 展开面板）。
+  - hover 要叠在 layer 和 surface 两种底色上，所以深色主题里是半透明；浮层底色是半透明的话，会透出下面的行。
+  - 深色主题的 `--color-popover-inset` 是把 hover 叠在 `--color-surface` 上算出的不透明色；浅色和 Glass 主题直接引用 hover（Glass 面板有毛玻璃，半透明也不会透出下面的内容）。
 - **Glass-only blur**：毛玻璃只写 `glass:backdrop-blur-layer`，不写无前缀的 `backdrop-blur-layer`。
   - 哪怕是 `blur(0px)`，`backdrop-filter` 也会让 Chrome 建合成层，窗口缩窄、侧栏下移时可能不重绘，显示成空白。
 
