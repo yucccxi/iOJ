@@ -44,5 +44,7 @@
 
 ## 相关文档
 
-- [后端技术文档规范](06-server.md)
+- [通用文档规范](README.md)
+- [后端文档规范](server/README.md)
+- [前端文档规范](client/README.md)
 - [文档总索引](../README.md)

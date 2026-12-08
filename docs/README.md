@@ -6,42 +6,15 @@
 
 ```text
 docs/
-├── README.md                 # 本文档索引
-├── api/
-│   ├── README.md             # API 通用约定（认证、响应、分页、错误码、权限）
-│   ├── frontend/             # 面向前端 / 外部调用方的 HTTP API
-│   │   ├── README.md
-│   │   ├── 01-auth.md
-│   │   ├── 02-catalog.md
-│   │   ├── 03-problems.md
-│   │   ├── 04-submissions.md
-│   │   ├── 05-admin.md
-│   │   └── 06-reference.md
-│   └── judge/                # 面向判题 Agent 的内部 HTTP API
-│       ├── README.md
-│       └── 01-internal-api.md
-├── server/                   # 后端技术文档
-│   ├── README.md
-│   ├── 01-architecture.md
-│   ├── 02-database.md
-│   ├── 03-judge.md
-│   ├── 04-deployment.md
-│   ├── 05-development.md
-│   ├── 06-isolate.md
-│   ├── 07-judge-agent.md
-│   ├── 08-special-judge.md
-│   └── 09-catalog-sync.md
-└── spec/                     # 文档规范
-    ├── README.md
-    ├── 01-directory.md
-    ├── 02-files.md
-    ├── 03-structure.md
-    ├── 04-writing.md
-    ├── 05-api.md
-    ├── 06-server.md
-    ├── 07-maintenance.md
-    └── 08-templates.md
+├── README.md
+├── api/       # HTTP API 契约
+├── client/    # 前端文档（前端维护）
+├── server/    # 后端技术文档
+├── spec/      # 文档规范
+└── assets/    # 图片等附件（按需）
 ```
+
+本索引只展示本层目录；具体文档及其读者、内容见下方分类索引。
 
 ## 2. API 文档
 
@@ -91,15 +64,17 @@ docs/
 
 | 文档 | 读者 | 内容 |
 | --- | --- | --- |
-| [spec/README.md](spec/README.md) | 文档编写者、评审者 | 规范索引、适用范围、阅读顺序、维护要求 |
+| [spec/README.md](spec/README.md) | 文档编写者、评审者 | 规范索引（通用、后端、前端）、分层规则、阅读顺序、维护要求 |
 | [spec/01-directory.md](spec/01-directory.md) | 文档编写者 | 目录结构、各目录写什么、文档边界、入口与索引、文档依据 |
 | [spec/02-files.md](spec/02-files.md) | 文档编写者 | 文件名、编号、拆分粒度、图片附件命名 |
 | [spec/03-structure.md](spec/03-structure.md) | 文档编写者 | 标题层级、编号、返回链接、相关文档 |
 | [spec/04-writing.md](spec/04-writing.md) | 文档编写者 | 语言风格、结构化表达、代码块、表格与单位、链接与安全 |
-| [spec/05-api.md](spec/05-api.md) | 前后端开发、接口评审者 | 文件划分、单个接口必写内容、通用约定、内部接口额外要求 |
-| [spec/06-server.md](spec/06-server.md) | 后端开发、运维 | 主题划分、每篇技术文档的要求 |
-| [spec/07-maintenance.md](spec/07-maintenance.md) | 文档编写者、评审者 | 变更同步规则、提交前评审清单 |
-| [spec/08-templates.md](spec/08-templates.md) | 文档编写者 | 接口文档、技术文档、排障条目模板 |
+| [spec/05-api.md](spec/05-api.md) | 前后端开发、接口评审者 | 文件划分、单个接口必写内容、通用约定、内部接口额外要求、接口模板 |
+| [spec/06-maintenance.md](spec/06-maintenance.md) | 文档编写者、评审者 | 变更同步规则、提交前评审清单 |
+| [spec/server/README.md](spec/server/README.md) | 后端开发、运维 | 后端规范索引、适用范围、与通用规范的关系 |
+| [spec/server/01-technical-docs.md](spec/server/01-technical-docs.md) | 后端开发、运维 | 后端技术文档主题划分、每篇文档的要求 |
+| [spec/server/02-templates.md](spec/server/02-templates.md) | 后端开发、运维 | 技术文档模板、排障条目模板 |
+| [spec/client/README.md](spec/client/README.md) | 前端开发 | 前端规范入口（由前端维护，内容待补充） |
 
 ## 5. 阅读路径
 
@@ -110,7 +85,7 @@ docs/
 | 判题机运维 | [部署与运维](server/04-deployment.md) → [Isolate 沙箱运维](server/06-isolate.md) → [判题 Agent 部署与运维](server/07-judge-agent.md) → [内部判题 API](api/judge/README.md) |
 | 出题者 | [自定义判题器](server/08-special-judge.md) → [题目与测试数据 API](api/frontend/03-problems.md) |
 | 外部题库维护 | [外部题库同步](server/09-catalog-sync.md) → [数据库设计](server/02-database.md) |
-| 文档编写与评审 | [文档规范](spec/README.md) → 按章节阅读；提交前用 [维护与评审](spec/07-maintenance.md) 的清单自查 |
+| 文档编写与评审 | [通用文档规范](spec/README.md) → 按章节阅读；后端再读 [后端文档规范](spec/server/README.md)，前端再读 [前端文档规范](spec/client/README.md)；提交前用 [维护与评审](spec/06-maintenance.md) 的清单自查 |
 
 ## 6. 维护约定
 
@@ -119,5 +94,5 @@ docs/
 - 配置项、默认值或环境变量变化时，更新 [部署与运维](server/04-deployment.md) 的环境变量总表；其他文档只链接，不复制默认值。
 - 核心流程、状态机或协议变化时，更新 [判题设计](server/03-judge.md) 与 [内部判题 API](api/judge/01-internal-api.md)。
 - 新增、重命名或删除文档时，在同一次修改中更新本索引和所有相对链接。
-- 文档规范变化时，同步更新 `docs/spec/` 各章节、[文档规范索引](spec/README.md) 与本索引，并检查现有文档是否与新规范冲突。
+- 文档规范变化时，同步更新 `docs/spec/` 各章节（含 `server/`、`client/` 子目录）、[文档规范索引](spec/README.md) 与本索引，并检查现有文档是否与新规范冲突。
 - 文档中不得出现真实密码、令牌、密钥、连接凭据、用户邮箱或个人信息；示例统一使用 `<token>`、`<password>`、`<host>` 等占位符。
