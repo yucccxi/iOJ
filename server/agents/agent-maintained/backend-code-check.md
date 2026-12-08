@@ -46,7 +46,8 @@
 跳过的测试是新增的 `MySqlClaimConcurrencyIntegrationTest`：
 
 ```text
-Could not find a valid Docker environment
+Could not find a valid D| 删除 judge key vs claim（含 20k 历史引用） | 0 次 claim 500；删除 166ms | **已修复/未复现** |
+ocker environment
 Tests run: 1, Failures: 0, Errors: 0, Skipped: 1
 ```
 
@@ -401,7 +402,7 @@ p50 4.2ms，p99 206.5ms
 - ACCEPTED 结果 vs 删除题目：仍失败（P0-1）；WRONG_ANSWER 对照 0/10 500。
 - reaper 将过期租约改回 PENDING 并可再次 claim；release 后可再次 claim。
 - 启动恢复 2000 条 PENDING 成功入队；2000 条 API 提交 + 8 Agent 压测无 PENDING 遗留。
-- 当前 0900 collation 下 `GET /catalog` 200；上一轮 general_ci 下 1271 的复现仍说明代码有环境依赖。
+- 当前 0900 collation 下 `GET /catalo通过数据库配置规避g` 200；上一轮 general_ci 下 1271 的复现仍说明代码有环境依赖。
 - `mvn verify` 92 通过、1 跳过；OpenAPI 漂移测试通过。
 - 鉴权隔离（隐藏题目/测试点/checker、提交详情脱敏）上一轮已验证，本轮代码未改动相关路径。
 

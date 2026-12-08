@@ -1,110 +1,156 @@
 # 任务完成记录
 
-- 任务：修复并发 claim 在 REPEATABLE READ 下的死锁，并用内存待判队列作为 claim 的唯一候选来源。
+- 任务：修复 ACCEPTED 结果回报与删除题目之间的 ABBA 行锁死锁。
 - 完成日期：2026-12-08
-- 范围：`server`；`judge-agent` / `judge-protocol` 未改协议。
-- 结论：已实现并通过 H2 全量测试、真实 MySQL 8.4.11 并发验证。
+- 方案：把 `problems.accepted_count` 从结果事务中移出，改为结果提交后由 `AFTER_COMMIT` 监听器单独更新。
+- 结论：已实现并通过全量测试、真实 MySQL 8.4.11 20 轮并发验证。
+
+## 根因回顾
+
+结果回报事务的加锁顺序：
+
+```text
+submission（findByIdForUpdate）
+→ submission_cases（replace）
+→ problem（accepted_count + 1）
+```
+
+删除题目事务的加锁顺序：
+
+```text
+problem（DELETE FROM problems）
+→ submissions（ON DELETE CASCADE）
+→ submission_cases（ON DELETE CASCADE）
+```
+
+两个事务分别是 `submission → problem` 和 `problem → submissions`，形成 ABBA 死锁。  
+只有 ACCEPTED 结果会更新 `accepted_count`，所以 WRONG_ANSWER 对照不会触发该死锁。
 
 ## 实现摘要
 
-- 新增 `PendingSubmissionQueue`（`ConcurrentSkipListSet<Long>` + `ready` 门禁）。
-- 新增 `SubmissionPendingEvent` / `PendingSubmissionListener`，使用 `BEFORE_COMMIT` 入队。
-- 提交、Agent release、租约回收三条路径在事务 commit 前入队。
-- `JudgeTaskService#claim` 只从内存队列取候选，不再查询 DB 候选。
-- 新增 `JudgeTaskClaimer#claimOne`：单任务事务，使用 `markClaimed ... WHERE id=? AND status='PENDING'` CAS，移除 PENDING 范围 `SELECT ... FOR UPDATE`。
-- 新增 `JudgeTaskRequeuer`：reaper 每行独立事务，requeue 成功后在 commit 前入队；超过 `maxAttempts` 标记 `SYSTEM_ERROR`。
-- 新增 `PendingSubmissionRecovery`：启动时只恢复租约已过期的 `JUDGING`；未过期任务交给 reaper；恢复完成后 `markReady()`。
-- claim 入口校验 `request.languages()` 覆盖服务器全部语言，缺失返回 409。
-- `buildTask` 移到事务外；`failClaim`、`touch` 改为 best-effort。
-- 对 `PessimisticLockingFailureException` 做有限退避重试，耗尽后重新入队并返回部分/空结果，不返回 500。
-- 新增 `recovery-batch-size`（`IOJ_JUDGE_RECOVERY_BATCH_SIZE`，默认 500）。
+- `JudgeResultService`
+  - 移除 `ProblemMapper` 依赖；
+  - ACCEPTED 结果不再在结果事务内更新 `accepted_count`；
+  - 发布 `SubmissionAcceptedEvent(submissionId, problemId)`；
+  - 事件只在结果实际写入、状态为 ACCEPTED、非重复回报时发布。
+- 新增 `SubmissionAcceptedEvent`。
+- 新增 `AcceptedCountUpdater`
+  - `@Transactional(propagation = REQUIRES_NEW)`；
+  - 单条 `UPDATE problems SET accepted_count = accepted_count + 1 WHERE id = ?`；
+  - 题目已删除时影响 0 行。
+- 新增 `SubmissionAcceptedListener`
+  - `@TransactionalEventListener(phase = AFTER_COMMIT)`；
+  - 此时结果事务已提交，submission/cases 锁已释放；
+  - 捕获计数更新异常，避免把已提交成功的结果回报变成 500。
+- 新增 `MySqlResultDeleteIntegrationTest`
+  - 20 轮并发 ACCEPTED 结果回报 + 删除题目；
+  - 结果回报允许 200/404/409，不允许 500；
+  - 删除题目要求 200；
+  - 无 Docker 时自动跳过。
+- `ProblemService.delete` 未改动；同步级联删除的长事务问题仍留作后续软删除/异步清理优化。
 
 ## 验证
 
-- `./mvnw test`：`judge-protocol` 5、`judge-core` 20、`judge-agent` 18、`server` 50，全部通过。
-- `MySqlClaimConcurrencyIntegrationTest` 使用 Testcontainers；无 Docker 时自动跳过，有 Docker 时执行 8 节点 / 2000 PENDING 回归。
-- 真实 MySQL 8.4.11（默认 REPEATABLE READ）手工验证：
-  - 启动恢复入队 2000；
-  - 8 节点、`maxTasks=10`、4 种语言；
-  - 6.23 秒领取 2000 条，0 错误，0 `DeadlockLoserDataAccessException`；
-  - 2000 条均为 `JUDGING` 且 `attempt_count=1`。
-- 启动恢复边界验证：过期 + `attempt_count=1` → PENDING 并入队；过期 + `attempt_count=3` → SYSTEM_ERROR；未过期 JUDGING 保持不动。
-- 真实 MySQL 上通过 API 提交后能立即 claim，验证 `BEFORE_COMMIT` 事件路径。
+### 全量测试
+
+```bash
+./mvnw test
+```
+
+- `judge-protocol`：5
+- `judge-core`：20
+- `judge-agent`：18
+- `server`：51
+- 0 失败；两个需要 Docker 的 MySQL Testcontainers 用例在本机跳过。
+
+### 真实 MySQL 8.4.11 手工验证
+
+20 轮 ACCEPTED 结果回报与删除题目并发：
+
+```text
+result: 18 × 200, 2 × 404, 0 × 500
+delete: 20 × 200
+DeadlockLoserDataAccessException: 0
+```
+
+不删除题目的计数验证：
+
+```text
+result 200
+acceptedCount = 1
+submitCount = 1
+```
+
+说明 `AFTER_COMMIT` 计数更新正常。
+
+## 行为与边界
+
+- `accepted_count` 是冗余展示字段，现在为最终一致：
+  - 结果提交后、监听器执行前可能暂时少 1；
+  - 进程在 commit 后崩溃可能少加一次；
+  - 计数更新失败只记日志，不影响判题结果回报。
+- `AcceptedCountUpdater` 使用 `REQUIRES_NEW`，避免 AFTER_COMMIT 阶段加入已经提交的事务；高并发下可能短暂多占一个连接，但异常已被监听器捕获。
+- `ProblemService.delete` 仍会同步级联删除 submissions/submission_cases；大量 submission 时仍有长事务和锁范围问题，建议后续改为软删除/异步清理。
+- 本方案只修复 ACCEPTED 结果 vs 删除题目，不改变 claim、租约和结果幂等协议。
 
 ## 文档更新建议
 
 ### `docs/server/02-database.md`
 
-- 更新“判题领取 SQL”章节：
-  - 删除 `SELECT ... FOR UPDATE` 和“多主服务器改用 SKIP LOCKED”的旧描述；
-  - 说明 claim 候选来自 `PendingSubmissionQueue`；
-  - 说明实际领取是 `markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新（CAS）。
-- 更新“事务与一致性”：
-  - claim 为单任务短事务，`buildTask` 在事务外；
-  - 提交、release、租约回收在 commit 前入队；
-  - 启动恢复只处理租约已过期的 `JUDGING`，未过期交给 reaper；
-  - 超过 `maxAttempts` 的过期任务标记 `SYSTEM_ERROR`。
-- 补充边界：
-  - 单主服务器前提；
-  - 运行时直接 SQL 写入 PENDING 不会被自动发现，需要重启恢复；
-  - 不做定期对账；
-  - 队列可能含陈旧 id，由 CAS 丢弃。
-- 索引说明可保留 `idx_submissions_status` / `idx_submissions_lease`；不再需要 claim 范围锁定读。
+- 更新“事务与一致性”中判题落库的描述：
+  - 原：“条件更新 submission → upsert cases → 通过时 accepted_count + 1，同一事务”；
+  - 新：结果事务只负责 submission + submission_cases；`accepted_count` 在结果提交后由 AFTER_COMMIT 监听器单独更新。
+- 说明 `accepted_count` 是冗余展示计数，允许最终一致：
+  - 提交后短暂少 1 可接受；
+  - 进程崩溃或计数更新失败可能少加；
+  - 题目已删除时更新 0 行。
+- 说明该设计用于避免“结果持有 submission 锁等待 problem 锁”与“删除题目持有 problem 锁级联删除 submission”形成的 ABBA 死锁。
+- 保留“提交时 submit_count + 1 与插入 submission 同事务”的原有说明（该路径锁顺序为 problem → submission，与删除题目一致）。
 
-### `docs/server/05-development.md`
+### `docs/server/01-architecture.md`
 
-- 更新第 5 节“数据库脚本规则”中“判题抢占用了 FOR UPDATE，不得写 SKIP LOCKED”的说明：
-  - claim 已改为内存队列 + CAS，不再使用 PENDING 范围 `FOR UPDATE`；
-  - H2 仍可运行现有测试；
-  - MySQL 并发回归通过 Testcontainers。
-- 更新第 6 节测试：
-  - 增加 `MySqlClaimConcurrencyIntegrationTest` 的运行方式和“无 Docker 自动跳过”说明；
-  - 增加 `PendingSubmissionQueueTest`、`PendingSubmissionRecoveryTest`。
-- 补充单主服务器、启动恢复和直接 SQL 限制。
+- 更新结果回报流程图：
+  - 结果事务：锁 submission → 更新结果 → upsert cases → commit；
+  - commit 后：AFTER_COMMIT 监听器更新 problem.accepted_count；
+  - 不再把 accepted_count 画进结果事务。
+- 补充删除题目与结果回报的锁顺序说明，明确 accepted_count 已移出结果事务。
+
+### `docs/server/03-judge.md`
+
+- 在“结果回报 / 判题落库”部分说明：
+  - 结果幂等、claimToken 校验不变；
+  - ACCEPTED 计数改为提交后更新；
+  - 计数失败不影响结果回报；
+  - 删除题目与结果回报并发时，结果可能返回 200/404/409，但不应返回 500。
 
 ### `docs/server/README.md`
 
 - 测试覆盖表新增：
-  - `MySqlClaimConcurrencyIntegrationTest`；
-  - `PendingSubmissionQueueTest`；
-  - `PendingSubmissionRecoveryTest`。
-- 调度说明更新为“内存待判队列 + CAS 领取”，并注明单主服务器前提。
+  - `MySqlResultDeleteIntegrationTest`：ACCEPTED 结果回报 vs 删除题目，20 轮并发回归。
+- 可在 MySQL 测试说明中注明：无 Docker 时 Testcontainers 用例自动跳过，真实 MySQL 手工验证结果记录在 `agent-maintained/backend-code-check.md` 或本文件。
 
-### `docs/server/01-architecture.md`
+### `docs/server/05-development.md`
 
-- 更新 claim 时序图：
-  - Agent claim → 内存队列取候选 → `markClaimed` CAS → 返回任务；
-  - 不再画 DB 范围 `SELECT ... FOR UPDATE`。
-- 补充启动恢复和单实例约束。
-
-### `docs/server/03-judge.md`
-
-- 更新 claim/lease 说明：
-  - 候选来源为内存队列；
-  - 启动只恢复过期租约；
-  - 所有 Agent 必须声明服务器全部语言，否则 claim 返回 409。
-- 保持协议版本 5 不变；请求/响应字段未变。
-
-### `docs/server/04-deployment.md`
-
-- 明确主服务器必须单实例运行：不能同时启动多个 claim/reaper/启动恢复实例。
-- 增加 `IOJ_JUDGE_RECOVERY_BATCH_SIZE`（默认 500）。
-- 说明重启恢复只处理过期租约，未过期任务最多等待一个租约周期。
-- 说明运行时直接 SQL 插入 PENDING 不受队列保证，需要重启触发恢复。
+- 增加 MySQL 回归测试命令：
+  ```bash
+  ./mvnw -pl server -am test -Dtest=MySqlResultDeleteIntegrationTest \
+    -Dsurefire.failIfNoSpecifiedTests=false
+  ```
+- 说明该测试需要 Docker；H2 无法复现 InnoDB ABBA 行锁死锁。
+- 补充“结果回报 vs 删除题目”属于锁顺序问题，RC 隔离级别不能解决。
 
 ### `docs/api/judge/README.md`
 
-- 补充 claim 的 409 行为：`languages` 未覆盖服务器当前配置的全部语言时拒绝领取，并提示缺失语言。
-- 说明该行为不改变 claim 请求/响应字段，OpenAPI schema 无需变更。
+- 本次不改变 claim/result 请求与响应字段，也无需修改 OpenAPI schema。
+- 如需说明错误语义，可补充：ACCEPTED 结果在题目被并发删除时可能返回 200/404/409，不应返回 500；计数更新失败不影响结果成功。
 
 ## Commit Message
 
 ```text
-fix(server): 用内存待判队列和 CAS 修复并发 claim 死锁
+fix(server): 修复 ACCEPTED 结果回报与删除题目死锁
 
-- 新增 PendingSubmissionQueue，提交/释放/租约回收在 commit 前入队
-- claim 改为单任务 CAS，移除 PENDING 范围 FOR UPDATE
-- 启动恢复只处理过期租约，超过 maxAttempts 标记 SYSTEM_ERROR
-- claim 校验 Agent 支持服务器全部语言
-- 增加 8 节点 MySQL 并发 claim 回归测试
+- 将 problems.accepted_count 移出结果事务，改为 AFTER_COMMIT 独立事务更新
+- 避免结果事务持有 submission/cases 锁时等待 problem 锁
+- 计数更新失败只记录日志，不影响已提交的判题结果
+- 新增 MySQL 20 轮 ACCEPTED 结果 vs 删除题目并发回归测试
 ```

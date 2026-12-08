@@ -2,16 +2,17 @@ package me.iynotuo.judge.judge.service;
 
 import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
-import me.iynotuo.judge.problem.mapper.ProblemMapper;
 import me.iynotuo.judge.protocol.JudgeCaseResult;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import me.iynotuo.judge.submission.entity.Submission;
 import me.iynotuo.judge.submission.entity.SubmissionCase;
+import me.iynotuo.judge.submission.event.SubmissionAcceptedEvent;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
 import me.iynotuo.judge.submission.service.SubmissionCaseWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +29,10 @@ import java.util.Set;
  * <p>The write is fenced by the claim token and the JUDGING state, so a result from a requeued or
  * re-claimed task is rejected instead of overwriting newer data. A lease that merely expired is
  * still accepted until {@code JudgeLeaseReaper} clears the claim.</p>
+ *
+ * <p>The redundant {@code problems.accepted_count} is updated by an {@code AFTER_COMMIT} listener,
+ * not by this transaction. That keeps the result's submission/case locks from being held while
+ * waiting for the problem row that a concurrent problem deletion has locked.</p>
  */
 @Service
 public class JudgeResultService {
@@ -38,14 +43,14 @@ public class JudgeResultService {
 
     private final SubmissionMapper submissionMapper;
     private final SubmissionCaseWriter submissionCaseWriter;
-    private final ProblemMapper problemMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
     public JudgeResultService(SubmissionMapper submissionMapper,
                               SubmissionCaseWriter submissionCaseWriter,
-                              ProblemMapper problemMapper) {
+                              ApplicationEventPublisher eventPublisher) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseWriter = submissionCaseWriter;
-        this.problemMapper = problemMapper;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
@@ -102,7 +107,10 @@ public class JudgeResultService {
         }
         submissionCaseWriter.replace(submissionId, rows);
         if (status.isAccepted()) {
-            problemMapper.increaseAcceptedCount(submission.getProblemId());
+            // AFTER_COMMIT listener updates the redundant counter. Keeping it out of this
+            // transaction avoids waiting on the problem row while holding the submission row,
+            // which deadlocked with problem deletion's problem -> submissions cascade order.
+            eventPublisher.publishEvent(new SubmissionAcceptedEvent(submissionId, submission.getProblemId()));
         }
         log.info("远程判题完成 submissionId={} status={} keyId={} nodeId={}",
                 submissionId, status, keyId, submission.getJudgeNodeId());

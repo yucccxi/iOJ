@@ -6,6 +6,8 @@ target/
 
 src/main/resources/application-deployment.yml
 
+agents/agent-maintained
+
 ### STS ###
 .apt_generated
 .classpath
