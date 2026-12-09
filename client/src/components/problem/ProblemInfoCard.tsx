@@ -1,4 +1,4 @@
-import { BookOpen, Send } from "lucide-react";
+import { ArrowLeft, BookOpen, Send } from "lucide-react";
 import type { ProblemDetail } from "@/api/types";
 import AcceptanceCounts from "@/components/ui/AcceptanceCounts";
 import Button from "@/components/ui/Button";
@@ -7,15 +7,39 @@ import DifficultyBadge from "@/components/ui/DifficultyBadge";
 import Tooltip from "@/components/ui/Tooltip";
 import { useCopy } from "@/i18n";
 import { acceptanceRate, formatRate, formatSeconds } from "@/lib/format";
+import type { ProblemView } from "@/lib/problem";
 
-/** Limits, acceptance and the two actions; the buttons wait on the code editor and solutions pages. */
+type ProblemInfoCardProps = {
+  problem: ProblemDetail;
+  view: ProblemView;
+  onViewChange: (view: ProblemView) => void;
+};
+
+/** Limits, acceptance, the button that swaps the statement for the submit form, and the solutions placeholder. */
 export default function ProblemInfoCard({
   problem,
-}: {
-  problem: ProblemDetail;
-}) {
+  view,
+  onViewChange,
+}: ProblemInfoCardProps) {
   const copy = useCopy();
   const rate = acceptanceRate(problem.acceptedCount, problem.submitCount);
+  // On the submit form its own submit button is the primary one, so going back steps down to secondary.
+  const toggle = (
+    {
+      statement: {
+        next: "submit",
+        variant: "primary",
+        Icon: Send,
+        label: copy.problem.submit,
+      },
+      submit: {
+        next: "statement",
+        variant: "secondary",
+        Icon: ArrowLeft,
+        label: copy.problem.backToProblem,
+      },
+    } as const satisfies Record<ProblemView, unknown>
+  )[view];
   const rows = [
     {
       label: copy.problem.timeLimit,
@@ -72,9 +96,13 @@ export default function ProblemInfoCard({
         </Tooltip>
       </div>
       <div className="grid grid-cols-2 gap-2.5">
-        <Button size="lg" disabled title={copy.problem.comingSoon}>
-          <Send size={18} />
-          {copy.problem.submit}
+        <Button
+          size="lg"
+          variant={toggle.variant}
+          onClick={() => onViewChange(toggle.next)}
+        >
+          <toggle.Icon size={18} />
+          {toggle.label}
         </Button>
         <Button
           size="lg"

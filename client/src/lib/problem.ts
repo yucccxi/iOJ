@@ -1,6 +1,10 @@
 import { LOCAL_SCOPE } from "@/api/catalog";
 import type { CatalogItem } from "@/api/types";
 
+/** What the problem page's main panel shows; `submit` puts the submit form in place of the statement. */
+export const problemViews = ["statement", "submit"] as const;
+export type ProblemView = (typeof problemViews)[number];
+
 /** Uploaded here rather than linked from another platform. */
 export function isLocal(item: CatalogItem) {
   return item.scopeName === LOCAL_SCOPE;

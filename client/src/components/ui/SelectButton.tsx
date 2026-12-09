@@ -7,7 +7,7 @@ type SelectButtonProps = ComponentProps<"button"> & {
   active?: boolean;
 };
 
-/** Trigger button of a filter dropdown. */
+/** Trigger button of a dropdown, such as a filter or the submit form's language. */
 export default function SelectButton({
   label,
   active = false,

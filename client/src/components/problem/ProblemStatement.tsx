@@ -1,12 +1,12 @@
 import { useMemo, type ReactNode } from "react";
 import type { ProblemDetail } from "@/api/types";
+import ProblemHeading from "@/components/problem/ProblemHeading";
 import SampleBox from "@/components/problem/SampleBox";
 import SectionTitle from "@/components/problem/SectionTitle";
 import Layer from "@/components/ui/Layer";
 import Markdown from "@/components/ui/Markdown";
 import { useCopy } from "@/i18n";
 import { parseMarkdown, parseMarkdownSections } from "@/lib/markdown";
-import { localProblemCode } from "@/lib/problem";
 
 function optionalBlocks(source: string | null) {
   return source?.trim() ? parseMarkdown(source) : null;
@@ -27,12 +27,10 @@ function Section({
   );
 }
 
+type ProblemStatementProps = { problem: ProblemDetail };
+
 /** Title, statement sections and samples; optional fields without content are left out. */
-export default function ProblemStatement({
-  problem,
-}: {
-  problem: ProblemDetail;
-}) {
+export default function ProblemStatement({ problem }: ProblemStatementProps) {
   const copy = useCopy();
   const parsed = useMemo(
     () => ({
@@ -48,22 +46,8 @@ export default function ProblemStatement({
   );
 
   return (
-    <Layer
-      as="article"
-      className="flex min-w-0 flex-1 flex-col gap-9 px-10 py-8 max-lg:w-full"
-    >
-      <header className="flex flex-col gap-2.5">
-        <h1 className="text-display text-fg">
-          <span className="mr-3 text-accent-muted">
-            {localProblemCode(problem.id)}
-          </span>
-          {problem.title}
-        </h1>
-        <p className="text-meta text-fg-subtle">
-          {copy.problem.uploader(problem.authorNickname)}
-        </p>
-        <div className="h-px bg-line" />
-      </header>
+    <Layer as="article" className="flex flex-col gap-9 px-10 py-8">
+      <ProblemHeading problem={problem} />
 
       {/* The statement's own # and ## headings become sections; text before them is the description. */}
       {parsed.description.map((section, i) => (

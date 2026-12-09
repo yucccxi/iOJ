@@ -39,3 +39,22 @@ function subscribe(listener: () => void): () => void {
 export function useHideTags(): boolean {
   return useSyncExternalStore(subscribe, getHideTags, getHideTags);
 }
+
+const CODE_LANGUAGE_KEY = "ioj-code-language";
+
+/** The `Language.code` last picked on the submit form; the server may have turned it off since. */
+export function getCodeLanguage(): string | null {
+  try {
+    return localStorage.getItem(CODE_LANGUAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setCodeLanguage(code: string): void {
+  try {
+    localStorage.setItem(CODE_LANGUAGE_KEY, code);
+  } catch {
+    // Storage can be unavailable in private or restricted contexts.
+  }
+}
