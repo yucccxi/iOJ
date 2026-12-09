@@ -53,8 +53,8 @@ pnpm build                                           # 完整构建
   - 圆角用 `rounded-control`、`rounded-layer`、`rounded-popover`、`rounded-tile`、`rounded-sm`、`rounded-md`。
 - **Complete class names**：不拼接类名（如 `` `text-rating-${c}` ``），写完整字面量，见 [`rating.ts`](../../client/src/lib/rating.ts)。
 - **One class per property**：同一个元素上不要同时出现两个设置同一属性的类（如两个 `px-*`、`hidden` 和 `flex`），哪个生效没有保证。
-  - 要覆盖时换一个更具体的属性（`pl-*` / `pr-*` 排在 `px-*` 之后，能稳定盖过它），或用变体（`max-lg:static` 盖 `sticky`）。
-  - 隐藏一个带 `flex` 的元素用 HTML `hidden` 属性：preflight 给 `[hidden]` 写了 `display: none !important`（如 [`Layer.tsx`](../../client/src/components/ui/Layer.tsx) 的 `hidden` prop）。
+  - 要覆盖时换一个更具体的属性（`pl-*` / `pr-*` 排在 `px-*` 之后，能稳定盖过它），或用变体（`max-lg:w-full` 盖 `w-82.5`，变体类排在基础类之后）。
+  - 无条件隐藏一个带 `flex` 的元素用 HTML `hidden` 属性：preflight 给 `[hidden]` 写了 `display: none !important`。
 
 ### 格式化与图标
 
@@ -75,10 +75,9 @@ pnpm build                                           # 完整构建
   - 阅读为主的页面在路由上设 `staticData: { narrowLayout: true }`，容器连同顶栏收到 1200px（`max-w-300`），卡片边缘和 logo 始终对齐。
   - 题目详情页：题面自适应约 850、侧栏 330、两栏间距 20。
   - 宽度切换有 0.3 秒过渡，开启「减少动态效果」时不播放。
-- **Auto-hide header**：路由设 `staticData: { autoHideHeader: true }` 后（目前只有题目详情页），顶栏向下滚时隐藏、向上滚时出现。
-  - 实现：顶栏外层 `sticky`，`top` 在 `top-0` 和 `-top-16` 之间切换。隐藏时顶栏还在文档流里，所以会跟着页面自然滚走。
-  - 键盘焦点在顶栏里时保持显示（`has-focus-visible`，不用 `focus-within`，否则鼠标点过按钮后顶栏收不回去）。
-  - 数值耦合：`16` = 外层的 `pt-5` + `h-11`；详情页侧栏 `sticky top-22`，`22` = `pt-5` + `h-11` + `main` 的 `pt-6`，等于侧栏初始位置，所以固定时不动。改这几处高度或间距要同步改这两个值。
+- **Problem page scrolling**：题目详情页整页滚动，顶栏和侧栏都跟着页面滚走。
+  - 右下角放 [`ScrollToTopButton`](../../client/src/components/ui/ScrollToTopButton.tsx)：滚过一屏后出现，开「减少动态效果」时直接跳回顶部。
+  - 试过但放弃的做法：侧栏 `sticky`（切换视图时路由滚回顶部，侧栏跟着跳位，鼠标下的按钮就换了）；自动隐藏顶栏 + 题面顶边吸顶（用页面底色遮挡，在 Glass 半透明卡片和投影下会露出直角）；题面卡片内部滚动（鼠标在侧栏上滚动时题面不动，切换视图后的位置恢复也要分宽窄屏两套）。
 
 ### 主题
 
@@ -175,7 +174,7 @@ pnpm build                                           # 完整构建
 ### 提交
 
 - **Submit view**：`/problems/$problemId?view=submit` 把题面换成提交表单；默认的 `statement` 不写进地址。
-  - 两个视图同时挂载、用 `hidden` 切换，草稿和解析过的题面都保留。
+  - 两个视图同时挂载，各包一层带 `hidden` 属性的 `div` 切换，草稿和解析过的题面都保留。
   - 路由每次导航都会在自己的 `onRendered` 监听里滚回顶部，而且在页面的 effect 之后执行；所以题面的阅读位置由页面订阅 `onBeforeNavigate` 保存、`onRendered` 恢复（后订阅的后执行）。
 - **No double submit**：后端不防重复提交，请求进行中提交按钮必须禁用（[`submissions.ts`](../../client/src/api/submissions.ts)）。
   - 成功后 invalidate `["submissions"]`，「我的提交」重新拉取并轮询新提交。
