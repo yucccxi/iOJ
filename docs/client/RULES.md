@@ -17,6 +17,11 @@ pnpm build                                           # 完整构建
 
 - Vite 开发服务和 ESLint 都不检查 TS 类型，所以 `tsc -b` 不能省（增量检查，很快）。
 - 新增或重命名了 `src/routes/` 下的文件，先跑一次 `pnpm exec vite build` 生成 `src/routeTree.gen.ts`，否则 `tsc -b` 会报错。
+- **Pre-commit formatting**：提交时 [`.githooks/pre-commit`](../../client/.githooks/pre-commit) 调 lint-staged，对暂存的 `client/` 文件跑 `prettier --write` 并重新暂存。
+  - 只处理暂存内容；同一文件里未暂存的改动会先藏起来，提交后放回。
+  - 格式化改到的行和未暂存的改动挨着时，补丁放不回去，lint-staged 会还原现场并中止提交；先 `pnpm format` 再暂存即可。
+  - hook 靠 `pnpm install` 的 `prepare` 脚本设置 `core.hooksPath`，新克隆的仓库装一次依赖才生效。
+- **CI gate**：push 到 `main` 后 [`deploy-client.yml`](../../.github/workflows/deploy-client.yml) 依次跑 `lint`、`format:check`、`build`，任一失败就不部署。
 
 ---
 
