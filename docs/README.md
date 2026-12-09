@@ -69,11 +69,11 @@ docs/
 | [spec/02-files.md](spec/02-files.md) | 文档编写者 | 文件名、编号、拆分粒度、图片附件命名 |
 | [spec/03-structure.md](spec/03-structure.md) | 文档编写者 | 标题层级、编号、返回链接、相关文档 |
 | [spec/04-writing.md](spec/04-writing.md) | 文档编写者 | 语言风格、结构化表达、代码块、表格与单位、链接与安全 |
-| [spec/05-api.md](spec/05-api.md) | 前后端开发、接口评审者 | 文件划分、单个接口必写内容、通用约定、内部接口额外要求、接口模板 |
-| [spec/06-maintenance.md](spec/06-maintenance.md) | 文档编写者、评审者 | 变更同步规则、提交前评审清单 |
+| [spec/05-maintenance.md](spec/05-maintenance.md) | 文档编写者、评审者 | 变更同步规则、提交前评审清单 |
 | [spec/server/README.md](spec/server/README.md) | 后端开发、运维 | 后端规范索引、适用范围、与通用规范的关系 |
-| [spec/server/01-technical-docs.md](spec/server/01-technical-docs.md) | 后端开发、运维 | 后端技术文档主题划分、每篇文档的要求 |
-| [spec/server/02-templates.md](spec/server/02-templates.md) | 后端开发、运维 | 技术文档模板、排障条目模板 |
+| [spec/server/01-api-docs.md](spec/server/01-api-docs.md) | 后端开发、接口评审者 | API 文档文件划分、单接口必写内容、通用约定、内部接口、接口模板 |
+| [spec/server/02-technical-docs.md](spec/server/02-technical-docs.md) | 后端开发、运维 | 后端技术文档主题划分、每篇文档的要求 |
+| [spec/server/03-templates.md](spec/server/03-templates.md) | 后端开发、运维 | 技术文档模板、排障条目模板 |
 | [spec/client/README.md](spec/client/README.md) | 前端开发 | 前端规范入口（由前端维护，内容待补充） |
 
 ## 5. 阅读路径
@@ -85,7 +85,7 @@ docs/
 | 判题机运维 | [部署与运维](server/04-deployment.md) → [Isolate 沙箱运维](server/06-isolate.md) → [判题 Agent 部署与运维](server/07-judge-agent.md) → [内部判题 API](api/judge/README.md) |
 | 出题者 | [自定义判题器](server/08-special-judge.md) → [题目与测试数据 API](api/frontend/03-problems.md) |
 | 外部题库维护 | [外部题库同步](server/09-catalog-sync.md) → [数据库设计](server/02-database.md) |
-| 文档编写与评审 | [通用文档规范](spec/README.md) → 按章节阅读；后端再读 [后端文档规范](spec/server/README.md)，前端再读 [前端文档规范](spec/client/README.md)；提交前用 [维护与评审](spec/06-maintenance.md) 的清单自查 |
+| 文档编写与评审 | [通用文档规范](spec/README.md) → 按章节阅读；后端再读 [后端文档规范](spec/server/README.md)，前端再读 [前端文档规范](spec/client/README.md)；提交前用 [维护与评审](spec/05-maintenance.md) 的清单自查 |
 
 ## 6. 维护约定
 

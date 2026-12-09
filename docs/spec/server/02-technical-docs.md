@@ -1,6 +1,6 @@
 # 后端技术文档规范
 
-本文说明 `docs/server/` 的主题划分和每篇技术文档的写作要求，读者为后端开发与运维人员。通用规范见 [通用文档规范](../README.md)，模板见 [后端模板](02-templates.md)。
+本文说明 `docs/server/` 的主题划分和每篇技术文档的写作要求，读者为后端开发与运维人员。通用规范见 [通用文档规范](../README.md)，模板见 [后端模板](03-templates.md)。
 
 > 返回目录：[后端文档规范](README.md)
 
@@ -36,6 +36,6 @@
 ## 相关文档
 
 - [后端文档规范](README.md)
-- [后端模板](02-templates.md)
-- [API 文档规范](../05-api.md)
-- [维护与评审](../06-maintenance.md)
+- [后端模板](03-templates.md)
+- [API 文档规范](01-api-docs.md)
+- [维护与评审](../05-maintenance.md)

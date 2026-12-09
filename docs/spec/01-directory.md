@@ -22,8 +22,9 @@ docs/
 │   ├── ...
 │   ├── server/               # 后端专用规范
 │   │   ├── README.md
-│   │   ├── 01-technical-docs.md
-│   │   └── 02-templates.md
+│   │   ├── 01-api-docs.md
+│   │   ├── 02-technical-docs.md
+│   │   └── 03-templates.md
 │   └── client/               # 前端专用规范（前端维护）
 │       └── README.md
 └── assets/                   # 文档使用的图片等附件（按需）
@@ -42,8 +43,8 @@ docs/
 | `docs/api/README.md` | API 通用约定：认证、统一响应、分页、错误码、版本策略 | 单个接口的参数与响应 |
 | `docs/api/*` | HTTP API 契约，按调用方或业务领域组织 | 内部实现、数据表结构、密钥 |
 | `docs/server/` | 架构、数据模型、核心流程、部署、开发、排障 | 重复的 API 字段表 |
-| `docs/spec/` | 通用文档规范：目录、命名、结构、写法、API 文档与评审要求 | 具体项目的接口字段、实现细节 |
-| `docs/spec/server/` | 后端专用规范：后端技术文档主题、写作要求与模板 | 通用规则、前端专用规则 |
+| `docs/spec/` | 通用文档规范：目录、命名、结构、写法与评审要求 | 具体项目的接口字段、实现细节 |
+| `docs/spec/server/` | 后端专用规范：API 文档、后端技术文档主题、写作要求与模板 | 通用规则、前端专用规则 |
 | `docs/spec/client/` | 前端专用规范（由前端负责人维护） | 通用规则、后端专用规则 |
 | `docs/assets/` | 图片、截图等附件 | 正文文档 |
 

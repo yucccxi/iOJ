@@ -51,4 +51,4 @@
 ## 相关文档
 
 - [文档结构](03-structure.md)
-- [API 文档规范](05-api.md)
+- [API 文档规范](server/01-api-docs.md)
