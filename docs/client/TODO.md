@@ -13,7 +13,7 @@
   - 搜索框（300ms 防抖、`/` 快捷键聚焦）、来源筛选（`SourceFilter`）、难度筛选（`DifficultyFilter`，含 `UNKNOWN`）、标签筛选（`TagFilter`，草稿模式 + 搜索 + 任一/全部匹配 + 重置/应用）、排序菜单（`SortMenu`，含单来源 `RATING` 限制联动）。
   - 题目表格（`ProblemTable`，整行点击、`IOJ{id}` 与外部题号格式化、单行自适应标签、难度徽章 + 平台彩色 Rating Tooltip、通过率进度条 + 等宽计数 Tooltip、来源平台图标/作者头像）与分页器（`Pagination`）。
   - 右侧统计栏：难度分布卡（`DifficultyCard`）、热门标签卡（`PopularTagsCard`）、本站贡献卡（`ContributorsCard`）。
-- **题目详情页 `/problems/$problemId`（[`$problemId.tsx`](../../client/src/routes/problems/$problemId.tsx)）**：面包屑第三段显示 `IOJ{id}`；左栏题面（`description` 里的 `#`/`##` 标题拆成独立小节，不以标题开头时补「题目描述」）、输入输出格式、样例（复制）、提示，Markdown + KaTeX + `highlight.js` 代码块；右栏题目信息（时间与内存限制、通过率，悬停进度条看通过数/提交数；提交/题解按钮为占位）、标签（可隐藏，存 `ioj-hide-tags`）、我的最近 5 条提交（评测中每秒轮询）；不存在、未发布、加载失败与加载中各有状态。
+- **题目详情页 `/problems/$problemId`（[`$problemId.tsx`](../../client/src/routes/problems/$problemId.tsx)）**：面包屑第三段显示 `IOJ{id}`；左栏题面（`description` 里的 `#`/`##` 标题拆成独立小节，不以标题开头时补「题目描述」）、输入输出格式、样例（复制）、提示，Markdown + KaTeX + `highlight.js` 代码块；右栏题目信息（时间与内存限制、通过率，悬停进度条看通过数/提交数；题解按钮为占位）、标签（可隐藏，存 `ioj-hide-tags`）、我的最近 5 条提交（评测中每秒轮询）；不存在、未发布、加载失败与加载中各有状态。「提交答案」把题面换成提交表单（`?view=submit`，语言下拉记住上次选择、纯文本代码框，结果看「我的提交」），侧栏按钮变为「返回题目」并回到原来的阅读位置；整页滚动，右下角有回到顶部按钮。
 - **登录与注册（[`login.tsx`](../../client/src/routes/login.tsx)、[`register.tsx`](../../client/src/routes/register.tsx)）**：精简顶栏（Logo + 浏览题库）+ 居中 400px 卡片；登录含图形验证码、「7 天内自动登录」（不勾选只存 `sessionStorage`）；注册两步（邮箱 + 图形验证码 + 邮箱验证码 → 用户名、密码强度、确认密码、协议勾选），覆盖 `Sign Up · States` 11 种状态；注册成功即保存返回的 token（存 `localStorage`）并跳回主页 `/`，处于已登录态。GitHub 登录、忘记密码、协议链接为 UI 占位。
 
 ---
@@ -56,8 +56,9 @@
   - [ ] 登出所有设备
 - [ ] **题目与提交**
   - [x] 题目详情、样例与题面渲染（`/problems/$problemId`）
-  - [ ] 题目详情页剩余实测：标签隐藏（线上暂无带标签的本站题）、「我的提交」三种状态（等提交功能）；三主题、窄屏、公式、高亮、复制和错误态已验证
-  - [ ] 代码编辑器与提交表单：等 Figma 出稿；详情页「提交答案」目前置灰，接入后复用 [`CodeBlock`](../../client/src/components/ui/CodeBlock.tsx) / [`highlightCode`](../../client/src/lib/highlight.ts)
+  - [ ] 题目详情页剩余实测：标签隐藏（线上暂无带标签的本站题）、「我的提交」三种状态、提交视图与回到顶部按钮（见 `client/.review/2026-12-08-problem-submit-view.md`）；三主题、窄屏、公式、高亮、复制和错误态已验证
+  - [x] 提交表单：详情页 `?view=submit`，语言下拉 + 纯文本代码框；带高亮的编辑器暂不做，需要时再评估依赖
+  - [ ] 提交结果详情：编译错误信息和逐测试点结果目前看不到，等提交详情页（`GET /submissions/{id}`，`SubmissionDetail` 类型已写好）
   - [ ] 题解与讨论：没有接口，详情页「查看题解」置灰
   - [ ] 登录后跳回原页：详情页「我的提交」的登录链接只跳 `/login`，登录页需要支持 `redirect` 参数
   - [ ] 「查看全部提交记录」带上 `problemId` 与当前用户筛选（等提交记录页做好）
