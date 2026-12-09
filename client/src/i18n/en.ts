@@ -13,6 +13,7 @@ export const en = {
     contribute: "Contribute",
     login: "Sign in",
     browseProblems: "Browse problems",
+    backToTop: "Back to top",
   },
   account: {
     menuLabel: "Account menu",

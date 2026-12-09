@@ -10,6 +10,7 @@ export const zh = {
     contribute: "贡献题目",
     login: "登录",
     browseProblems: "浏览题库",
+    backToTop: "回到顶部",
   },
   account: {
     menuLabel: "账号菜单",
