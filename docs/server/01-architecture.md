@@ -100,15 +100,16 @@ sequenceDiagram
     F->>C: 放行
     C->>S: submit(LoginUser, SubmitRequest)
     S->>M: 校验题目可见性 / 语言 / 代码长度 / 测试点数量
-    S->>M: INSERT submissions(status='PENDING')
     S->>M: UPDATE problems SET submit_count = submit_count + 1
-    S-->>U: 200 { id, status: "PENDING" }
+    S->>M: INSERT submissions(status='PENDING')
+    S-->>U: 200 SubmissionDetailVO（id、status=PENDING 等）
 ```
 
 关键点：
 
 - **每次请求都查一次 users 表**（`JwtAuthenticationFilter`）。代价是一次主键查询，收益是封禁、改角色、改密/登出所有设备立即生效；旧 token 通过 `users.token_version` 比对失效，不需要额外黑名单表。
 - JWT 中仍然带 `username`/`role` 便于日志排查，但**权限判定以数据库为准**。
+- 提交先更新 `problems.submit_count`，再插入 `submissions`；反过来会在外键校验的共享锁上升级锁，导致并发提交死锁。
 - 请求线程永远不执行用户代码。
 
 ## 5. 判题流程（分布式异步）
@@ -144,7 +145,7 @@ sequenceDiagram
     Agent->>API: POST /tasks/{id}/result
     API->>RS: apply(claimToken, JudgeResult)
     RS->>DB: 条件更新 submissions + submission_cases
-    RS->>DB: ACCEPTED 时 accepted_count + 1
+    Note over RS,DB: 结果事务提交后，ACCEPTED 结果由 AFTER_COMMIT 监听器在独立事务中 accepted_count + 1
 ```
 
 - **队列 + CAS 领取**：claim 候选来自内存 `PendingSubmissionQueue`，`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定最终归属；陈旧 id 影响 0 行后丢弃。
@@ -200,7 +201,7 @@ sequenceDiagram
 | 主服务器与判题 Agent 分离 | 判题峰值不抢 Web/数据库 CPU；判题机可横向扩展 | 多一个进程和内部网络；需要 key、租约和结果幂等 |
 | 判题 Agent 主动拉取 | 判题机可以位于 NAT/内网，不需要入站端口 | 空闲时有轮询开销；当前用退避控制，量大再改长轮询 |
 | 数据库持久化 + 内存待判队列 | 少一个组件，数据库仍是事实来源，队列负责顺序与去重 | 仅支持单主服务器；重启需要启动恢复，量大多实例需共享队列/MQ |
-| 测试数据存本地文件仓库 | 不占数据库、单题 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
+| 测试数据存本地文件仓库 | 不占数据库、单测试用例 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
-| 提交异步、前端轮询 | 无需 WebSocket | 前端每隔 500 ms~1 s 查一次详情即可 |
+| 提交异步、前端轮询 | 无需 WebSocket | 前端每隔 800-1000 ms 查一次详情即可 |
 | 输出比对忽略行尾空格与文末空行 | 减少"格式错误"类无效 WA | 需要严格/自定义判定的题，作者上传 C++ 判题器（Special Judge，见 03-judge.md §9） |

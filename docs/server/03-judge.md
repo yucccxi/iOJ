@@ -392,7 +392,7 @@ ioj:
       enabled: true                    # Agent 本地实际执行开关；false 时带 checker 的题返回 CHECKER_ERROR
       time-limit-ms: 2000              # 单次判题器运行的 CPU 时间
       memory-limit-mb: 512             # 单次判题器运行的内存
-      compile-timeout-ms: 30000        # 判题器编译的墙钟超时
+      compile-timeout-ms: 30000        # 判题器编译的 CPU 上限；墙钟 = CPU 秒向上取整 + 3
       compile-memory-mb: 512           # 判题器编译的内存
       source-file: checker.cpp         # 源码写入的文件名
       compile-command: g++ -O2 -std=c++17 -pipe -o checker checker.cpp

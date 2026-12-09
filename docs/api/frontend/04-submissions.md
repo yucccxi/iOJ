@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- |
 | `problemId` | integer | 是 | — | 题目 id |
 | `language` | string | 是 | — | 语言代码，必须取自 `GET /meta/languages` 的 `code` |
-| `code` | string | 是 | — | 源代码，不得为空白；长度上限由 `ioj.submission.max-code-length` 配置，默认 65536 字符 |
+| `code` | string | 是 | — | 源代码，不得为空白；长度上限由 `ioj.submission.max-code-length` 配置，默认 65536（按 Java `String.length()` 统计，即 UTF-16 code unit） |
 
 ```json
 {
@@ -231,8 +231,8 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data.problemId` / `problemTitle` | integer / string | 题目 id / 标题；题目删除后标题为“已删除的题目” |
-| `data.userId` / `userNickname` | integer / string | 提交者 id / 当前昵称；用户注销后显示“已注销用户” |
+| `data.problemId` / `problemTitle` | integer / string | 题目 id / 标题；题目删除时提交记录按外键级联删除 |
+| `data.userId` / `userNickname` | integer / string | 提交者 id / 当前昵称；当前没有用户注销接口 |
 | `data.language` | string | 提交语言 |
 | `data.code` | string / null | 源代码；无权限时为 `null` |
 | `data.status` / `statusText` | string | 总状态 / 中文文案，见第 4 节 |

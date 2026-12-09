@@ -43,7 +43,7 @@ sequenceDiagram
     S-->>A: offlineSeconds
     loop 有空闲并发时
         A->>S: POST /internal/judge/tasks/claim
-        S->>DB: SELECT ... FOR UPDATE + 标记 JUDGING + 写租约
+        S->>DB: 内存队列取候选 + UPDATE ... WHERE id=? AND status='PENDING'（CAS）
         S-->>A: tasks[]（含 problemId / testcaseRefs）
         A->>A: 逐个比对 testcaseId.sha256 与 ref.sha256
         opt 缓存缺失或哈希不一致

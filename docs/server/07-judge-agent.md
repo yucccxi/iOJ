@@ -170,7 +170,7 @@ Agent 从 claim 响应中拿到 `problemId` 和 `testcaseRefs`；每个引用包
 - 对 `testcaseRefs` 逐个比较 `{testcaseId}.sha256`：只有缺失、不一致或 ZIP 无法解析时才下载该测试用例。同一 Agent 内按 `problemId` 串行，避免同一题并发下载。
 - 下载先写同目录临时文件，校验 SHA-256 通过后原子替换 `{testcaseId}.zip`，再写 `{testcaseId}.sha256`；崩溃不会留下“看起来完整”的半截缓存。
 - 下载接口返回 `409`（测试用例已被替换或任务已失效）或本地 SHA-256 不一致时，Agent 放弃当前任务并调用 release，等待重新 claim；不会把新内容当旧任务继续判题。
-- 每次命中或写入都会刷新 `{testcaseId}.zip` 的 mtime；总大小超过 `max-bytes` 时按 mtime 从旧到新淘汰其他题目的测试用例文件，当前题保留。`max-bytes` 为 `0` 或负数表示不限制。
+- 每次命中或写入都会刷新 `{testcaseId}.zip` 的 mtime；其他题目的缓存总量超过 `max-bytes` 时按 mtime 从旧到新淘汰，当前题不参与本次统计并保留。因此缓存总占用可能暂时超过 `max-bytes`（至少包含当前题目的 ZIP）；只缓存一道很大的题时甚至不会触发淘汰。`max-bytes` 为 `0` 或负数表示不限制。
 - 缓存命中时直接读取本地 ZIP，未命中时才下载；`problemId` 为空、缓存关闭或目录不可用时逐个下载到临时文件，不落盘。
 - 缓存目录和题目子目录按 POSIX 权限 `0700` 创建，ZIP、hash 文件及临时文件为 `0600`；不支持 POSIX 权限的文件系统沿用默认值。
 - 仓库开发时不要把缓存目录放在工作区内；请通过 `IOJ_TESTCASE_CACHE_DIR` 指向仓库外的持久化目录，并确保缓存内容不进入版本控制。

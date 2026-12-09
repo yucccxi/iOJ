@@ -171,8 +171,8 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | `hostname` | string / null | 否 | `null` | 主机名，供运维查看 |
 | `version` | string / null | 否 | `null` | Agent 版本 |
 | `languages` | string[] | 否 | `[]` | Agent 能判的语言，元素为 `Language` 枚举名 |
-| `maxConcurrency` | integer | 是 | — | 最大并发；小于 1 会被纠正为 1 |
-| `runningTasks` | integer | 是 | — | 当前运行任务数；小于 0 会被纠正为 0 |
+| `maxConcurrency` | integer | 否 | `0` | 最大并发；缺省或小于 1 时按 1 处理 |
+| `runningTasks` | integer | 否 | `0` | 当前运行任务数；缺省或小于 0 时按 0 处理 |
 | `isolateVersion` | string / null | 否 | `null` | Agent 上报的 Isolate 版本；当前 Agent 默认上报 `null` |
 
 ```json
@@ -233,7 +233,7 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | --- | --- | --- | --- | --- |
 | `nodeId` | string | 是 | — | Agent 节点 id；不存在时自动注册 |
 | `maxTasks` | integer | 否 | `1` | 期望领取数量；服务端再按 `ioj.judge.dispatch.max-claim-batch` 截断 |
-| `languages` | string[] | 否 | `[]` | 可判语言；空数组表示不按语言过滤 |
+| `languages` | string[] | 否 | `[]` | 可判语言；必须覆盖服务器当前全部语言，空数组等价于缺少全部语言并返回 `409` |
 | `protocolVersion` | integer | 否 | `5` | 协议版本，用于诊断 |
 
 ```json

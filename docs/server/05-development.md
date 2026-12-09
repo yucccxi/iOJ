@@ -182,6 +182,7 @@ ioj:
 | `PendingSubmissionQueueTest` | 位于 `server`：内存队列有序、去重、并发消费者不重复取 id |
 | `PendingSubmissionRecoveryTest` | 位于 `server`：启动时恢复过期租约并重建 PENDING 队列 |
 | `MySqlClaimConcurrencyIntegrationTest` | 位于 `server`：真实 MySQL/Testcontainers 下多 Agent 并发 claim 无死锁、无重复；无 Docker 自动跳过 |
+| `MySqlResultDeleteIntegrationTest` | 位于 `server`：真实 MySQL/Testcontainers 下 ACCEPTED 结果回报与题目删除并发，确认不出现 500 死锁（允许 200/404/409）；无 Docker 自动跳过 |
 | `SubmissionServiceTest` | 位于 `server`：提交计数、题目消失时不插入提交 |
 | `OutputComparatorTest` / `IsolateMetaTest` / `ProgramAnswerCheckerTest` / `IsolateSandboxCommandTest` | 位于 `judge-core`：输出比对、Isolate meta、判题器退出码映射、isolate 命令行 |
 | `AgentTaskMapperTest` | 位于 `judge-agent`：协议任务 → JudgeContext、JudgeOutcome → JudgeResult |

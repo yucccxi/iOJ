@@ -389,10 +389,10 @@ WHERE id = ?
 
 - 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成。
 - testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；不参与数据库事务。
-- 提交：插入 `submissions` 与 `problems.submit_count + 1` 同一事务；提交、release 和租约回收都会在事务提交前发布 `SubmissionPendingEvent`，由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
+- 提交：先更新 `problems.submit_count`，再插入 `submissions`，两者同一事务；提交、release 和租约回收都会在事务提交前发布 `SubmissionPendingEvent`，由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
 - 领取任务：每个候选 id 在 `JudgeTaskClaimer` 的独立短事务中执行 `markClaimed ... WHERE id=? AND status='PENDING'`；`buildTask` 在该事务提交后执行，不在事务内读取 testcase 文件。
 - 启动恢复：`PendingSubmissionRecovery` 先处理 `lease_expires_at <= now` 的 `JUDGING`（未过期任务留给 reaper），再扫描 `PENDING` 重建队列；达到 `max-attempts` 的任务直接标记 `SYSTEM_ERROR`。队列标记 ready 之前 claim 返回空列表。
-- 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号 → 通过时 `accepted_count + 1`，同一事务。
+- 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号；结果事务提交后，`SubmissionAcceptedListener` 通过 `AcceptedCountUpdater` 在独立事务中把 `accepted_count + 1`，失败只记录日志。
 - 租约回收：过期任务先改回 `PENDING` 并重新入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。所有时间使用服务器时间。
 - 删除题目：外键 `ON DELETE CASCADE` 清理样例、标签关联与提交记录；testcase 目录由 `TestcaseRepository.deleteProblem` 在数据库删除后清理，失败时保留孤儿目录供后续处理。
 - 注册时验证码与建号的关系：`verify` 只读校验，`users` 插入与 `markConsumed` 在**同一个事务**里，所以插库失败时验证码仍可用、成功时不可能被重放；而“输错次数 +1”走 `REQUIRES_NEW`（`EmailCodeAttemptRecorder`），否则它会随注册事务的回滚一起丢失，尝试次数上限就永远触发不了。

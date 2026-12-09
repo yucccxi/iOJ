@@ -135,7 +135,7 @@ Agent 的 YAML 顶层判题参数是 `ioj.judge.max-output-bytes`、`ioj.judge.m
 | 主服务器 | `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | 决定 bootstrap 中的 `checkerEnabled` 是否置位和是否下发探针命令；**不阻止远程 Agent 执行 checker** |
 | Agent | `ioj.judge.checker.enabled`（YAML） | boolean | 否 | `true` | Agent 实际是否执行题目自带的 checker |
 | Agent | `ioj.judge.checker.time-limit-ms` / `memory-limit-mb` | integer | 否 | `2000` / `512` | Agent 执行 checker 时的 CPU / 内存限制 |
-| Agent | `ioj.judge.checker.compile-timeout-ms` / `compile-memory-mb` | integer | 否 | `30000` / `512` | Agent 编译 checker 时的墙钟 / 内存限制 |
+| Agent | `ioj.judge.checker.compile-timeout-ms` / `compile-memory-mb` | integer | 否 | `30000` / `512` | Agent 编译 checker 时的 CPU / 内存限制；墙钟为 CPU 秒向上取整 + 3 |
 | Agent | `ioj.judge.checker.source-file` / `compile-command` / `message-limit-bytes` | string / integer | 否 | `checker.cpp` / `g++ -O2 -std=c++17 -pipe -o checker checker.cpp` / `1024` | Agent 编译 checker 的文件名、命令和消息上限 |
 
 > 结论：远程判题的 checker 开关和限制以 **Agent 本地 YAML** 为准。只改主服务器的 `IOJ_JUDGE_CHECKER_ENABLED` 不会阻止或限制远程 Agent 执行 checker；必须同时配置每台 Agent。
@@ -490,7 +490,7 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
-| `.github/workflows/deploy-server.yml` | `main` 分支上 `server/`、`judge-protocol/`、`judge-core/`、父 POM 或工作流自身变化 | SSH 到部署机，拉取对应 commit，执行 `./mvnw -B -pl server -am clean verify`，替换 jar 并重启 `ioj.service` |
+| `.github/workflows/deploy-server.yml` | `main` 分支上 `server/`、`judge-protocol/`、`judge-core/`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**` 或工作流自身变化 | SSH 到部署机，拉取对应 commit，执行 `./mvnw -B -pl server -am clean verify`，替换 jar 并重启 `ioj.service` |
 | `.github/workflows/deploy-client.yml` | `main` 分支上 `client/` 或工作流自身变化 | 安装 pnpm/Node，构建前端，通过 rsync 同步 `dist/` 到静态站点目录 |
 
 主机、SSH key、known_hosts 等通过 GitHub Secrets 提供；仓库和文档中不保存这些值。使用 CI 前先确认服务器上的部署目录、服务名和权限与工作流一致。

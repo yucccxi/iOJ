@@ -129,7 +129,7 @@
 | `data.scopeId` / `scopeName` | integer / string | 本地题固定为 `LOCAL`，两者都不为 `null` |
 | `data.timeLimitMs` / `memoryLimitMb` | integer | 时间限制（毫秒）/ 内存限制（MB） |
 | `data.status` | string | 题目状态 |
-| `data.authorId` / `authorNickname` | integer / string | 作者 id / 当前昵称；作者注销时显示“已注销用户” |
+| `data.authorId` / `authorNickname` | integer / string | 作者 id / 当前昵称；当前没有用户注销接口 |
 | `data.tags` | array | 标签 `{ id, name }`；可能为 `[]` |
 | `data.samples` | array | 题面样例；可能为 `[]`，`ordinal` 从 1 开始 |
 | `data.samples[].input` / `output` | string | 样例输入/输出，可为空字符串 |
