@@ -4,7 +4,9 @@ import os
 import secrets
 import socket
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
@@ -34,6 +36,19 @@ JWT_SECRET = "ioj-test-secret-key-with-at-least-32-bytes"
 DEFAULT_PASSWORD = "password123"
 ADMIN_USERNAME = "admin"
 ADMIN_PASSWORD = "admin123456"
+
+
+TEST_TIMEZONE = ZoneInfo("Asia/Shanghai")
+
+
+def now_local() -> datetime:
+    """Naive Asia/Shanghai timestamp for MySQL DATETIME columns.
+
+    The server and agent processes run with TZ=Asia/Shanghai. GitHub runners use UTC, so
+    test-side timestamps must be converted; otherwise a freshly inserted captcha looks
+    eight hours older than the server's clock.
+    """
+    return datetime.now(TEST_TIMEZONE).replace(tzinfo=None)
 
 
 def env(name: str, default: str | None = None) -> str | None:

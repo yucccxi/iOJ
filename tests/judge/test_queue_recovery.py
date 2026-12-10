@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
+from support import settings
 from support import settings
 from support.factories import (
     create_problem_with_case,
@@ -90,7 +91,7 @@ def test_expired_judging_lease_is_recovered_on_startup(server_factory):
 
     server.db.execute(
         "UPDATE submissions SET lease_expires_at = %s WHERE id = %s",
-        (datetime.now() - timedelta(seconds=5), submission["id"]),
+        (settings.now_local() - timedelta(seconds=5), submission["id"]),
     )
     server.stop()
     server.start(reuse_database=True)

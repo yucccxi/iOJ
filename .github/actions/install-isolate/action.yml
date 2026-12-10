@@ -1,0 +1,39 @@
+name: Install Isolate
+description: Install Isolate and make it executable for the GitHub Actions runner user
+
+runs:
+  using: composite
+  steps:
+    - name: Install system packages
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y curl ca-certificates g++ gcc python3
+
+    - name: Install Isolate
+      shell: bash
+      run: |
+        sudo install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://www.ucw.cz/isolate/debian/signing-key.asc \
+          | sudo tee /etc/apt/keyrings/isolate.asc >/dev/null
+        sudo tee /etc/apt/sources.list.d/isolate.sources >/dev/null <<'EOF'
+        Types: deb
+        URIs: http://www.ucw.cz/isolate/debian/
+        Suites: noble-isolate
+        Components: main
+        Architectures: amd64
+        Signed-By: /etc/apt/keyrings/isolate.asc
+        EOF
+        sudo apt-get update
+        sudo apt-get install -y isolate
+
+        # The Ubuntu package installs /usr/bin/isolate as root:isolate 4754.
+        # The runner process itself keeps its old supplementary groups, so use
+        # `sg isolate -c ...` for commands in the current job.
+        sudo usermod -aG isolate "$(id -un)"
+        sudo systemctl enable --now isolate.service
+
+        sg isolate -c 'isolate --check-config'
+        sg isolate -c 'isolate --cg --box-id=1 --init'
+        sg isolate -c 'isolate --cg --box-id=1 --run -- /bin/true'
+        sg isolate -c 'isolate --cg --box-id=1 --cleanup'

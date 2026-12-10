@@ -66,6 +66,7 @@ jobs:
         with:
           name: backend-jars
           path: .
+      - uses: ./.github/actions/install-isolate
       - name: Install test dependencies
         working-directory: tests
         run: uv sync --frozen
@@ -73,8 +74,7 @@ jobs:
         working-directory: tests
         run: |
           mkdir -p reports
-          uv run pytest -m "not e2e and not stress" \
-            --junitxml=reports/api.xml
+          sg isolate -c "uv run pytest -m 'not e2e and not stress' --junitxml=reports/api.xml"
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -105,33 +105,7 @@ jobs:
         with:
           name: backend-jars
           path: .
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y curl ca-certificates g++ gcc python3
-      - name: Install Isolate
-        run: |
-          sudo install -d -m 0755 /etc/apt/keyrings
-          curl -fsSL https://www.ucw.cz/isolate/debian/signing-key.asc \
-            | sudo tee /etc/apt/keyrings/isolate.asc >/dev/null
-          sudo tee /etc/apt/sources.list.d/isolate.sources >/dev/null <<'EOF'
-          Types: deb
-          URIs: http://www.ucw.cz/isolate/debian/
-          Suites: noble-isolate
-          Components: main
-          Architectures: amd64
-          Signed-By: /etc/apt/keyrings/isolate.asc
-          EOF
-          sudo apt-get update
-          sudo apt-get install -y isolate
-          # The Ubuntu package installs /usr/bin/isolate as root:isolate 4754,
-          # so the runner user must be in the isolate group.
-          sudo usermod -aG isolate "$(id -un)"
-          sudo systemctl enable --now isolate.service
-          sg isolate -c 'isolate --check-config'
-          sg isolate -c 'isolate --cg --box-id=1 --init'
-          sg isolate -c 'isolate --cg --box-id=1 --run -- /bin/true'
-          sg isolate -c 'isolate --cg --box-id=1 --cleanup'
+      - uses: ./.github/actions/install-isolate
       - name: Install test dependencies
         working-directory: tests
         run: uv sync --frozen
@@ -170,6 +144,7 @@ jobs:
         with:
           name: backend-jars
           path: .
+      - uses: ./.github/actions/install-isolate
       - name: Install test dependencies
         working-directory: tests
         run: uv sync --frozen
@@ -177,7 +152,7 @@ jobs:
         working-directory: tests
         run: |
           mkdir -p reports
-          uv run pytest -m stress --junitxml=reports/stress.xml
+          sg isolate -c "uv run pytest -m stress --junitxml=reports/stress.xml"
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

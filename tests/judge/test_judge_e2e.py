@@ -78,10 +78,25 @@ def test_accepted_languages_run_through_real_isolate(e2e_server, judge_agent, la
     assert detail["memoryUsedKb"] is not None
     assert detail["judgedAt"] is not None
 
-    public = e2e_server.api().get(f"/api/v1/problems/{problem['id']}").assert_ok()
-    assert public["acceptedCount"] == 1
+    # accepted_count / solvedCount are updated by an AFTER_COMMIT listener; wait for
+    # the projection instead of racing the response that exposed the judged status.
+    from support.proc import wait_until
+
+    public = wait_until(
+        lambda: (
+            lambda value: value if value["acceptedCount"] == 1 else False
+        )(e2e_server.api().get(f"/api/v1/problems/{problem['id']}").assert_ok()),
+        timeout=5,
+        description="accepted_count projection",
+    )
     assert public["submitCount"] == 1
-    profile = e2e_server.api().get(f"/api/v1/users/{author['id']}").assert_ok()
+    profile = wait_until(
+        lambda: (
+            lambda value: value if value["solvedCount"] == 1 else False
+        )(e2e_server.api().get(f"/api/v1/users/{author['id']}").assert_ok()),
+        timeout=5,
+        description="solvedCount projection",
+    )
     assert profile["solvedCount"] == 1
 
 

@@ -4,6 +4,7 @@ import hashlib
 import uuid
 from datetime import datetime, timedelta
 
+from . import settings
 from .database import Database
 
 
@@ -23,7 +24,7 @@ def insert_captcha(
 ) -> str:
     """Insert a challenge with a known answer so positive captcha paths are testable."""
     captcha_id = uuid.uuid4().hex
-    now = datetime.now()
+    now = settings.now_local()
     db.execute(
         """
         INSERT INTO captcha_challenges

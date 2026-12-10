@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
+from support import settings
 from support.factories import (
     create_problem_with_case,
     register_user,
@@ -67,7 +68,7 @@ def test_expired_lease_is_requeued_and_claimable(lease_server):
 
     server.db.execute(
         "UPDATE submissions SET lease_expires_at = %s WHERE id = %s",
-        (datetime.now() - timedelta(seconds=5), submission["id"]),
+        (settings.now_local() - timedelta(seconds=5), submission["id"]),
     )
 
     wait_until(
@@ -91,7 +92,7 @@ def test_lease_attempt_limit_marks_system_error(lease_server):
 
     server.db.execute(
         "UPDATE submissions SET lease_expires_at = %s, attempt_count = 3 WHERE id = %s",
-        (datetime.now() - timedelta(seconds=5), submission["id"]),
+        (settings.now_local() - timedelta(seconds=5), submission["id"]),
     )
 
     def failed():

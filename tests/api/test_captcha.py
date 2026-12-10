@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
+from support import settings
 from support.captcha import insert_captcha, issue_captcha
 from support.email_flow import login_with_captcha, register_with_email
 from support.factories import unique
@@ -114,7 +115,7 @@ def test_captcha_attempt_limit_expiry_and_consumed(auth_server, smtp_server):
     ).assert_error(2010, status=400)
 
     consumed = insert_captcha(
-        auth_server.db, purpose="LOGIN", consumed_at=datetime.now() - timedelta(seconds=1)
+        auth_server.db, purpose="LOGIN", consumed_at=settings.now_local() - timedelta(seconds=1)
     )
     api.post(
         "/api/v1/auth/login",

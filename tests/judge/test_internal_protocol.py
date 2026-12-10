@@ -7,6 +7,7 @@ import zipfile
 import pytest
 
 from support.factories import create_problem_with_case, register_user, submit, unique
+from support.proc import wait_until
 
 ALL_LANGUAGES = ["JAVA", "CPP", "C", "PYTHON3"]
 
@@ -166,9 +167,15 @@ def test_internal_protocol_claim_download_heartbeat_and_result(protocol_server):
     detail = api.get(f"/api/v1/submissions/{submission['id']}", token=admin).assert_ok()
     assert detail["status"] == "ACCEPTED"
     assert len(detail["cases"]) == 1
-    assert api.get(f"/api/v1/problems/{problem['id']}", token=admin).assert_ok()[
-        "acceptedCount"
-    ] == 1
+
+    # accepted_count is updated by an AFTER_COMMIT listener; wait for the projection.
+    wait_until(
+        lambda: (
+            lambda value: value if value["acceptedCount"] == 1 else False
+        )(api.get(f"/api/v1/problems/{problem['id']}", token=admin).assert_ok()),
+        timeout=5,
+        description="accepted_count projection",
+    )
 
     # Duplicate delivery is idempotent.
     api.post(

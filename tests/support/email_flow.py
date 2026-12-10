@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from . import settings
 from .captcha import insert_captcha
@@ -88,7 +88,7 @@ def insert_known_code(
     consumed: bool = False,
 ) -> int:
     assert server.db is not None
-    now = datetime.now()
+    now = settings.now_local()
     server.db.execute(
         """
         INSERT INTO email_verification_codes

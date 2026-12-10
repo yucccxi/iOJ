@@ -22,7 +22,7 @@ tests/
 - Python 3.12+（`uv` 会自动准备）
 - JDK 21、Maven Wrapper（仓库自带 `./mvnw`）
 - Docker / Docker Compose
-- 真实 Isolate 2.7（仅 e2e 测试需要）
+- 真实 Isolate 2.7（CI 的 API、E2E、Stress 三个 job 都会安装；E2E 实际使用）
 - `g++`、`gcc`、`javac`、`java`、`python3`
 
 本机 Isolate 自检：
@@ -164,13 +164,21 @@ stateDiagram-v2
 | JDK | Temurin 21 |
 | Python | `uv` + `tests/uv.lock` |
 | Docker | 用于 MySQL 容器；runner 自带 |
-| Isolate | 仅 e2e 需要；见 5.3 |
+| Isolate | API、E2E、Stress 三个 job 都安装；见 5.3 |
 | 编译工具 | `g++`、`gcc`、`python3`、`javac`/`java` |
 | 假 SMTP | 测试进程内 `aiosmtpd`，无需外部服务 |
 
 部署密钥只在 `deploy-server` 的 deploy job 中使用；测试 job 不需要生产 secrets。
 
 ### 5.3 安装 Isolate
+
+三个测试 job 都通过仓库内的 composite action 安装：
+
+```text
+.github/actions/install-isolate/action.yml
+```
+
+action 内执行：
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
@@ -212,14 +220,13 @@ uv sync --frozen
 
 # 3. API + 内部协议（不含 e2e / stress）
 mkdir -p reports
-uv run pytest -m "not e2e and not stress" --junitxml=reports/api.xml
+sg isolate -c "uv run pytest -m 'not e2e and not stress' --junitxml=reports/api.xml"
 
 # 4. 真实 Isolate e2e
-#    Ubuntu 的 isolate 包需要 isolate 组；当前 shell 用 sg 执行
 sg isolate -c "uv run pytest -m e2e --junitxml=reports/e2e.xml"
 
 # 5. 压力测试（每次 PR / main push 都跑）
-uv run pytest -m stress --junitxml=reports/stress.xml
+sg isolate -c "uv run pytest -m stress --junitxml=reports/stress.xml"
 ```
 
 workflow 中 API 和 E2E 是并行 job，报告会作为 artifact 上传；上面的顺序只是本地手动执行顺序。

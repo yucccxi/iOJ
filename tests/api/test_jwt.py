@@ -44,13 +44,13 @@ def test_short_lived_token_expires(server_factory):
         ServerOptions(
             name="jwt-short",
             db_name=settings.test_db_name("jwt_short"),
-            jwt_expiration="1s",
+            jwt_expiration="5s",
         )
     )
     user = register_user(server, username=unique("jwtshort"))
     token = user["token"]
     assert server.api().get("/api/v1/auth/me", token=token).code == 0
-    time.sleep(2.2)
+    time.sleep(6.2)
     server.api().get("/api/v1/auth/me", token=token).assert_error(1002, status=401)
 
 
