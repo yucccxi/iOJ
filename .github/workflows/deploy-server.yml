@@ -97,9 +97,25 @@ jobs:
           sudo -n systemctl restart ioj.service
 
           # 健康检查：HTTP + 数据库查询，失败则恢复上一版本。
-          if ! curl -fsS --retry 10 --retry-delay 1 --retry-connrefused \
-              http://127.0.0.1:8080/api/v1/meta/tags >/dev/null; then
-            echo "health check failed; rolling back"
+          # 不用 curl --retry：它默认不会重试 404；应用启动期间/错误端口都可能返回 404。
+          # 生产环境 ioj.service 监听 8082（不是默认的 8080）。
+          HEALTH_URL="${IOJ_HEALTH_URL:-http://127.0.0.1:8082/api/v1/meta/tags}"
+          HEALTH_CODE=""
+          for _ in $(seq 1 30); do
+            HEALTH_CODE=$(curl -sS --noproxy '*' \
+              -o /tmp/ioj-health.body -w '%{http_code}' "$HEALTH_URL" || true)
+            if [ "$HEALTH_CODE" = "200" ]; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$HEALTH_CODE" != "200" ]; then
+            echo "health check failed: $HEALTH_URL returned ${HEALTH_CODE:-no response}"
+            echo "---- response body (first 500 bytes) ----"
+            head -c 500 /tmp/ioj-health.body 2>/dev/null || true
+            echo
+            echo "------------------------------------------"
             if [ -f "$JAR_PATH.bak" ]; then
               cp "$JAR_PATH.bak" "$JAR_PATH"
               sudo -n systemctl restart ioj.service
