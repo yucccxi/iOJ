@@ -414,23 +414,6 @@ cd server-tests
 uv run pytest api/test_openapi.py -q
 ```
 
-### 9.5 现象：stress 的验证码并发限流用例失败
-
-**可能原因**
-
-`CaptchaService.issue` 先查询最近一分钟/一小时的签发数量，再插入新记录，两步之间没有锁或原子计数；并发请求可能同时通过检查。`stress/test_rate_limits.py` 用 10 个并发请求验证限额 2，会把该竞态暴露为 `captcha issuance limit was violated`。
-
-**处理**
-
-修复后端限额实现（例如在事务中加锁、使用原子计数或数据库约束）；修复前不要把失败当成测试环境问题，也不要通过放宽断言或从 CI 移除该用例来绕过。
-
-**验证**
-
-```bash
-cd server-tests
-uv run pytest stress/test_rate_limits.py -q
-```
-
 ## 10. 维护约定
 
 - 测试目录、依赖、fixture、标记、环境变量或 CI 测试流程变化时，同步更新本文档。
