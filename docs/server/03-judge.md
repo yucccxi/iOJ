@@ -125,7 +125,7 @@ judge_key_id / judge_node_id / claim_token / claimed_at / lease_expires_at / att
 - 任务租约由主服务器 `ioj.judge.dispatch.lease-seconds` 决定；Agent 任务心跳间隔为租约的 `1/3`。
 - 租约边界采用半开区间：`lease_expires_at > now` 时仍有效，`lease_expires_at <= now` 时回收器可以处理；心跳在等号时返回 `cancel=true`。
 - 节点离线阈值由主服务器 `ioj.judge.dispatch.node-offline-seconds` 决定；Agent 启动后立即发一次节点心跳，之后按该值的 `1/3` 调度；拿到响应前先使用本地默认间隔。
-- 主服务器启动时 `PendingSubmissionRecovery` 只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，等 reaper 在租约到期后处理，随后扫描 `PENDING` 重建内存队列。
+- 主服务器启动时，`PendingSubmissionRecovery` 默认只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，等 reaper 在租约到期后处理，随后扫描 `PENDING` 重建内存队列。`ioj.judge.dispatch.startup-recovery-enabled=false` 时跳过启动恢复，仅用于无数据库的文档生成或元数据进程。
 - 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。
 - 同一 token 的重复结果幂等；旧 token 的迟到结果返回 `409`，不会覆盖新结果。
 - `accepted_count` 只在条件更新真正把提交写成 `ACCEPTED` 时 +1。

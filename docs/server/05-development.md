@@ -105,7 +105,7 @@ public ApiResponse<ProblemStatsVO> stats(@PathVariable Long id) {
 
 5. **Security**：`GET /api/v1/problems/{id}` 由 `/api/v1/problems/*` 放行，但该规则只匹配单段路径；新增 `/api/v1/problems/{id}/stats` 这类两段接口时，必须在 `SecurityConfig` 显式加规则，并放在更宽的规则之前。否则该接口默认要求登录，匿名请求返回 `401`。
 
-6. **测试**：在 `server-tests/api/` 下新增或扩展现有 `test_*.py`；接口流程可参考 `test_api_flow.py`，权限矩阵参考 `test_security_matrix.py`，OpenAPI 变更跑 `test_openapi.py`（见 [后端测试](10-testing.md)）。
+6. **测试**：在 `server-tests/api/` 下新增或扩展现有 `test_*.py`；接口流程可参考 `test_api_flow.py`，权限矩阵参考 `test_security_matrix.py`；OpenAPI 变更先按 §6.1 重新生成契约，再跑 `test_openapi.py`（见 [后端测试](10-testing.md)）。
 
 ## 3. 新增一门语言
 
@@ -168,6 +168,22 @@ uv run pytest -m 'not e2e and not stress'
 - 测试目录、fixture、标记、CI 和排障见 [后端测试](10-testing.md)。
 - `schema.sql` / `seed.sql` 改动后至少跑一遍 API/judge 用例；测试会在真实 MySQL 8 上执行它们。调度队列的单实例、启动恢复和运行时插入边界见 [判题设计](03-judge.md)。
 
+### 6.1 手动生成 OpenAPI
+
+`openapi/ioj-api-v1.json` 是受版本控制的 API 契约。普通构建只把仓库中的文件复制进 jar，不会生成或修改它。接口或 DTO 变更后，在仓库根目录执行：
+
+```bash
+./mvnw -Popenapi -pl server -am package
+```
+
+该 profile 会启动应用并请求 `/v3/api-docs`，覆盖 `openapi/ioj-api-v1.json` 后同步到 jar；启动时关闭数据库自检和启动恢复，因此生成过程不需要 MySQL。生成后先检查 `git diff openapi/ioj-api-v1.json`，确认变更符合预期，再在 `server-tests` 下运行 `uv run pytest api/test_openapi.py -q`。
+
+只生成到临时目录做对比时，加 `-Dopenapi.output=<目录>`；例如：
+
+```bash
+./mvnw -Popenapi -pl server -am package -Dopenapi.output=/tmp/ioj-openapi
+```
+
 ## 7. 前端与辅助工具
 
 正式前端在 `client/`（React 19 + Vite + TanStack Router/Query + Tailwind）。开发时在 `client/` 下执行：
@@ -202,7 +218,7 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 - 4 空格缩进；类/方法命名用英文，注释与用户可见文案用中文。
 - 一个文件一个公开类；Controller 按资源聚合，不得按一个接口一个类的方式拆分。
 - 新增错误码加到 `ErrorCode`（业务号段：用户 2xxx、题目 3xxx、提交 4xxx）。
-- 提交前先执行 `./mvnw -B -Dmaven.test.skip=true package`，再在 `server-tests` 下跑 `uv run pytest -m 'not e2e and not stress'`；改 SQL 时至少跑这组 API/judge 用例（测试会真实执行所有 mapper 和 `schema.sql`）。
+- 提交前先执行 `./mvnw -B -Dmaven.test.skip=true package`，再在 `server-tests` 下跑 `uv run pytest -m 'not e2e and not stress'`；改 SQL 时至少跑这组 API/judge 用例（测试会真实执行所有 mapper 和 `schema.sql`）；接口或 DTO 变更时按 §6.1 重新生成 OpenAPI 契约。
 - Git 提交信息建议：`feat(problem): 支持按标签筛选`、`fix(judge): 修复 Java 超时判定`。
 - 前端字段变更属于破坏性变更，需同步更新 [前端 API 文档](../api/frontend/README.md)。
 

@@ -95,6 +95,8 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 
 `ioj.datasource-check.enabled` 是 YAML 键（默认 `true`），不是环境变量；启动自检失败会打印实际生效的 URL/用户名并终止启动。
 
+`ioj.judge.dispatch.startup-recovery-enabled` 是 Spring 配置键（默认 `true`），`application.yaml` 未提供对应的环境变量占位符；无数据库、仅生成文档或仅提供元数据的进程可设为 `false`（`-Popenapi` 构建已自动设置），生产环境保持默认。
+
 `ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server，Agent 在下一次 claim 时接收新快照。
 
 ### 3.2 判题 Agent 环境变量

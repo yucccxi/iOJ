@@ -277,14 +277,19 @@ uv run pytest -m stress
 
 ### 7.3 OpenAPI
 
-接口或 DTO 变化后：
+接口或 DTO 变化后，先在仓库根目录重新生成契约：
 
 ```bash
-cd server-tests
+./mvnw -Popenapi -pl server -am package
+```
+
+该命令会覆盖 `openapi/ioj-api-v1.json`，生成过程不需要 MySQL。确认 `git diff openapi/ioj-api-v1.json` 符合预期后，在 `server-tests` 下运行：
+
+```bash
 uv run pytest api/test_openapi.py -q
 ```
 
-测试会比较启用 OpenAPI 的 server 的 `/v3/api-docs` 与 `openapi/ioj-api-v1.json`，不一致时输出 DeepDiff。确认变更符合预期后更新 `openapi/ioj-api-v1.json`，并在同一次修改中更新 `docs/api/`；不要通过放宽测试或删除断言来绕过。
+测试会启动启用 OpenAPI 的 server，比较 `/v3/api-docs` 与仓库文件，不一致时输出 DeepDiff。生成和测试都通过后，在同一次修改中更新 `docs/api/` 对应接口文档；不要通过放宽测试或删除断言来绕过。
 
 ### 7.4 数据库脚本
 
@@ -397,8 +402,8 @@ Controller、DTO、校验注解或安全配置变化后，没有同步 `openapi/
 
 **处理**
 
-1. 运行 `uv run pytest api/test_openapi.py -q`，阅读 DeepDiff 输出。
-2. 确认变更符合预期后更新 `openapi/ioj-api-v1.json`。
+1. 按 §7.3 在仓库根目录重新生成 `openapi/ioj-api-v1.json`。
+2. 在 `server-tests` 下运行 `uv run pytest api/test_openapi.py -q`，阅读剩余 DeepDiff。
 3. 同一次修改中更新 `docs/api/` 对应接口文档。
 4. 不要删除断言或放宽比较范围来消除 drift。
 
@@ -432,7 +437,7 @@ uv run pytest stress/test_rate_limits.py -q
 - 修改 `pyproject.toml` 依赖后在 `server-tests` 目录运行 `uv lock` 并提交 `uv.lock`；CI 使用 `uv sync --frozen`，锁文件不一致会失败。
 - 测试专用环境变量以本文档为准；部署和运行时环境变量见 [部署与运维](04-deployment.md)，不要在两处重复维护默认值。
 - `schema.sql` / `seed.sql` 变化时，除了更新 [数据库设计](02-database.md)，还要跑一遍 API/judge 用例，因为测试会在真实 MySQL 8 上执行它们。
-- 接口或 DTO 变化时，同步更新 `openapi/ioj-api-v1.json` 和 `docs/api/`。
+- 接口或 DTO 变化时，按 §7.3 重新生成 `openapi/ioj-api-v1.json` 并同步更新 `docs/api/`。
 - 新增文档或调整本文档标题后，更新 [后端文档索引](README.md) 和 [文档总索引](../README.md) 中的链接。
 
 ## 相关文档
