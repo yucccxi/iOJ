@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from support import settings
-from support.agent import Agent, AgentOptions, isolate_available
+from support.agent import Agent, AgentOptions
 from support.docker_mysql import MySqlServer, start_mysql
 from support.http import ApiClient
 from support.server import Server, ServerOptions
@@ -187,8 +187,6 @@ def e2e_server(server_factory: ServerFactory) -> Server:
 
 @pytest.fixture(scope="session")
 def judge_agent(e2e_server: Server, run_dir: Path) -> Agent:
-    if not isolate_available():
-        pytest.skip("real Isolate is not available")
     agent = Agent(
         e2e_server,
         run_dir,
@@ -229,12 +227,3 @@ def clean_db(db):
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "api: public HTTP API tests")
     config.addinivalue_line("markers", "e2e: needs judge-agent and Isolate")
-
-
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if isolate_available():
-        return
-    skip = pytest.mark.skip(reason="real Isolate is not available")
-    for item in items:
-        if item.get_closest_marker("isolate") or item.get_closest_marker("e2e"):
-            item.add_marker(skip)

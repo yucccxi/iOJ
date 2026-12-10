@@ -33,7 +33,7 @@ isolate --check-config
 systemctl is-active isolate.service
 ```
 
-没有 Isolate 时，带 `e2e` / `isolate` 标记的测试会自动跳过。
+没有 Isolate 时，带 `e2e` / `isolate` 标记的测试会直接失败，不会自动跳过。
 
 ## 3. 本地运行
 
@@ -229,7 +229,9 @@ sg isolate -c "uv run pytest -m e2e --junitxml=reports/e2e.xml"
 sg isolate -c "uv run pytest -m stress --junitxml=reports/stress.xml"
 ```
 
-workflow 中 API 和 E2E 是并行 job，报告会作为 artifact 上传；上面的顺序只是本地手动执行顺序。
+workflow 中 API、E2E、Stress 是并行 job，报告会作为 artifact 上传；上面的顺序只是本地手动执行顺序。
+
+> 当前验证码并发限流测试是硬失败：后端 `CaptchaService` 的 check-then-insert 竞态未修复时，stress job 会红并阻止部署。这是预期行为。
 
 ### 5.5 部署门禁
 
@@ -252,7 +254,7 @@ needs: test
 | --- | --- | --- |
 | `isolate: Permission denied` / exit 126 | Ubuntu 包权限为 `root:isolate 4754`，runner 不在 `isolate` 组 | `sudo usermod -aG isolate "$(id -un)"`，当前 shell 用 `sg isolate -c '...'` |
 | `isolate.service` 不是 active | 服务未启动或 cgroup 委派失败 | `sudo systemctl enable --now isolate.service`，再执行 `sg isolate -c 'isolate --check-config'` |
-| e2e 被跳过 | 本机找不到 Isolate | 安装 Isolate，或设置 `IOJ_TEST_ISOLATE_BINARY` 指向可执行文件 |
+| e2e 启动失败 | 本机找不到 Isolate | 安装 Isolate，或设置 `IOJ_TEST_ISOLATE_BINARY` 指向可执行文件；测试不会跳过 |
 | Docker 权限错误 | 当前 shell 没有 docker 组 | 重新登录，或本地用 `sg docker -c 'uv run pytest'` |
 | MySQL 容器启动失败 | Docker 不可用或端口被占用 | 查看 `docker compose` 日志；测试会自动选择空闲端口 |
 | 报告没有上传 | pytest 在 `tests/reports/` 下生成；workflow 使用 `if: always()` | 检查 `tests/reports/` 和 `tests/.artifacts/` |

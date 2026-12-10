@@ -139,7 +139,7 @@ def test_wrong_answer_compilation_error_and_runtime_error(e2e_server, judge_agen
     detail = wait_submission(
         e2e_server, runtime_error["id"], author["token"], timeout=120
     )
-    assert detail["status"] in {"RUNTIME_ERROR", "SYSTEM_ERROR"}, detail
+    assert detail["status"] == "RUNTIME_ERROR", detail
 
 
 @pytest.mark.e2e
