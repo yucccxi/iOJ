@@ -127,7 +127,8 @@ public class IsolateJudgeEngine implements JudgeEngine {
             if (results.isEmpty()) {
                 return JudgeOutcome.systemError("problem has no test case");
             }
-            return new JudgeOutcome(overall, null, null, results, maxTimeMs,
+            String judgeMessage = results.get(results.size() - 1).message();
+            return new JudgeOutcome(overall, null, judgeMessage, results, maxTimeMs,
                     maxMemoryKb > 0 ? maxMemoryKb : null);
         } catch (Exception ex) {
             log.error("Isolate judging failed for submission {}", context.submission().id(), ex);

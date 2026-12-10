@@ -118,3 +118,29 @@ def test_submission_errors(default_server):
         token=token,
         json={"problemId": empty["id"], "language": "CPP", "code": "int main(){}"},
     ).assert_error(3003, status=400)
+
+
+@pytest.mark.api
+def test_submission_responses_omit_status_text(default_server):
+    api = default_server.api()
+    author = register_user(default_server, username=unique("subnostatus"))
+    problem = create_problem_with_case(
+        default_server, author["token"], title=unique("No statusText ")
+    )
+    submission = submit(default_server, author["token"], problem["id"])
+    assert "statusText" not in submission
+
+    detail = api.get(
+        f"/api/v1/submissions/{submission['id']}", token=author["token"]
+    ).assert_ok()
+    assert "statusText" not in detail
+
+    anonymous = api.get(f"/api/v1/submissions/{submission['id']}").assert_ok()
+    assert "statusText" not in anonymous
+
+    page = api.get(
+        "/api/v1/submissions",
+        params={"problemId": problem["id"], "size": 10},
+    ).assert_ok()
+    assert page["items"]
+    assert all("statusText" not in item for item in page["items"])

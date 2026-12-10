@@ -74,6 +74,10 @@ def test_accepted_languages_run_through_real_isolate(e2e_server, judge_agent, la
     )
     assert detail["cases"], detail
     assert detail["cases"][0]["status"] == "ACCEPTED"
+    assert detail["cases"][0]["message"] == "congratulations!"
+    assert detail["judgeMessage"] == "congratulations!"
+    assert "statusText" not in detail
+    assert "statusText" not in detail["cases"][0]
     assert detail["timeUsedMs"] is not None
     assert detail["memoryUsedKb"] is not None
     assert detail["judgedAt"] is not None
@@ -115,6 +119,9 @@ def test_wrong_answer_compilation_error_and_runtime_error(e2e_server, judge_agen
     detail = wait_submission(e2e_server, wrong["id"], author["token"], timeout=120)
     assert detail["status"] == "WRONG_ANSWER", detail
     assert detail["cases"][0]["status"] == "WRONG_ANSWER"
+    expected_message = "在第 1 个 token 出错，选手输出：0，期望：3"
+    assert detail["cases"][0]["message"] == expected_message
+    assert detail["judgeMessage"] == expected_message
 
     compile_error = submit(
         e2e_server,
@@ -128,6 +135,8 @@ def test_wrong_answer_compilation_error_and_runtime_error(e2e_server, judge_agen
     )
     assert detail["status"] == "COMPILATION_ERROR", detail
     assert detail["compileMessage"]
+    assert detail["judgeMessage"] is None
+    assert "statusText" not in detail
 
     runtime_error = submit(
         e2e_server,
@@ -140,6 +149,7 @@ def test_wrong_answer_compilation_error_and_runtime_error(e2e_server, judge_agen
         e2e_server, runtime_error["id"], author["token"], timeout=120
     )
     assert detail["status"] == "RUNTIME_ERROR", detail
+    assert detail["judgeMessage"] == detail["cases"][0]["message"]
 
 
 @pytest.mark.e2e
@@ -158,6 +168,7 @@ def test_time_limit_exceeded(e2e_server, judge_agent):
         e2e_server, submission["id"], author["token"], timeout=120
     )
     assert detail["status"] == "TIME_LIMIT_EXCEEDED", detail
+    assert detail["judgeMessage"] == "Time Limit Exceeded"
 
 
 @pytest.mark.e2e

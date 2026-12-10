@@ -22,7 +22,8 @@ public class SubmissionCase {
     private Integer memoryUsedKb;
 
     /**
-     * Never contains the expected output, to avoid leaking test data.
+     * Result message for this test case. The built-in comparator may include the first mismatching
+     * expected token; custom checkers must not expose hidden test data.
      */
     private String message;
 }

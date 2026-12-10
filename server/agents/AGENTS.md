@@ -24,11 +24,11 @@ api 文档在 `docs/api/frontend`。如果需要的话你可以用 openapi，在
 
 在规划模式中，你需要协助我编辑文档（以要规划的内容为文件名），放在 `server/agents/agent-maintained/backend-planning` 目录下面。
 
-在一个 session 中，你只能管理一个规划文档。当然，我只会让你干一件事。
+在一个 session 中，你只能管理一个规划文档。
 
 请在规划文档开头留出一个位置。当我确认你的方案后，我会在那个位置添上“批准”，之后你才能进入编码模式。
 
-在编码模式中，你需要根据相应的文档，编辑 `server`，`judge-*`，`server-tests` 的代码开发完功能后需要补充测试。
+在编码模式中，你需要根据相应的文档，编辑 `server`，`judge-*`，`server-tests` 的代码。开发完功能后需要补充测试。
 
 你需要用 Python 在 `server-tests` 目录下编写测试代码。编写测试代码前请确认虚拟环境。
 

@@ -129,7 +129,7 @@ public class SubmissionService {
         return new SubmissionDetailVO(submission.getId(), submission.getProblemId(), problemTitle,
                 submission.getUserId(), userNickname, submission.getLanguage(),
                 privileged ? submission.getCode() : null,
-                submission.getStatus(), submission.getStatus().description(),
+                submission.getStatus(),
                 submission.getTimeUsedMs(), submission.getMemoryUsedKb(),
                 privileged ? submission.getCompileMessage() : null,
                 privileged ? submission.getJudgeMessage() : null,
@@ -156,14 +156,14 @@ public class SubmissionService {
         List<SubmissionSummaryVO> items = rows.stream()
                 .map(row -> new SubmissionSummaryVO(row.getId(), row.getProblemId(), row.getProblemTitle(),
                         row.getUserId(), row.getUserNickname(), row.getLanguage(), row.getStatus(),
-                        row.getStatus().description(), row.getTimeUsedMs(), row.getMemoryUsedKb(),
+                        row.getTimeUsedMs(), row.getMemoryUsedKb(),
                         row.getCreatedAt()))
                 .toList();
         return PageResult.of(items, total, query);
     }
 
     private SubmissionCaseVO toCaseVO(SubmissionCase item) {
-        return new SubmissionCaseVO(item.getCaseOrdinal(), item.getStatus(), item.getStatus().description(),
+        return new SubmissionCaseVO(item.getCaseOrdinal(), item.getStatus(),
                 item.getTimeUsedMs(), item.getMemoryUsedKb(), item.getMessage());
     }
 

@@ -169,7 +169,8 @@ CREATE TABLE submissions (
     time_used_ms    INT          NULL,
     memory_used_kb  INT          NULL,
     compile_message MEDIUMTEXT   NULL,
-    -- Holds system-level errors, including the compiler output of a broken custom checker.
+    -- Result message: system/checker preparation errors, or the last executed case's message.
+    -- The built-in comparator may include the first mismatching expected token.
     judge_message   TEXT         NULL,
     -- Remote judge lease. A task is owned by judge_node_id/claim_token until the lease expires.
     judge_key_id     BIGINT       NULL,

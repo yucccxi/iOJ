@@ -158,6 +158,7 @@ def test_internal_protocol_claim_download_heartbeat_and_result(protocol_server):
                 "status": "ACCEPTED",
                 "timeUsedMs": 5,
                 "memoryUsedKb": 1024,
+                "message": "x" * 2000,
             }
         ],
     }
@@ -167,6 +168,7 @@ def test_internal_protocol_claim_download_heartbeat_and_result(protocol_server):
     detail = api.get(f"/api/v1/submissions/{submission['id']}", token=admin).assert_ok()
     assert detail["status"] == "ACCEPTED"
     assert len(detail["cases"]) == 1
+    assert detail["cases"][0]["message"] == "x" * 1024
 
     # accepted_count is updated by an AFTER_COMMIT listener; wait for the projection.
     wait_until(

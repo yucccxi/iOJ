@@ -23,7 +23,9 @@ import java.util.List;
  * is what stops a submission from reading it.</p>
  *
  * <p>Verdict protocol: exit code {@code 0} accept, {@code 1} wrong answer, {@code 2} presentation error
- * (reported as a wrong answer), anything else is a broken checker and therefore {@code CHECKER_ERROR}.</p>
+ * (reported as a wrong answer), anything else is a broken checker and therefore {@code CHECKER_ERROR}.
+ * For exit codes {@code 0}, {@code 1} and {@code 2} the checker's stdout is the optional result message;
+ * stderr is only used for checker failures.</p>
  */
 public class ProgramAnswerChecker implements AnswerChecker {
 
@@ -117,7 +119,7 @@ public class ProgramAnswerChecker implements AnswerChecker {
             return Verdict.checkerError(firstMessage(result.stderr(), "the checker crashed"));
         }
         return switch (result.exitCode()) {
-            case 0 -> Verdict.accepted();
+            case 0 -> Verdict.accepted(firstMessage(result.stdout(), null));
             case 1 -> Verdict.wrongAnswer(firstMessage(result.stdout(), null));
             case 2 -> Verdict.wrongAnswer(firstMessage(result.stdout(), "Presentation Error"));
             default -> Verdict.checkerError(
@@ -152,6 +154,12 @@ public class ProgramAnswerChecker implements AnswerChecker {
         if (value.length() <= limit) {
             return value;
         }
-        return value.substring(0, Math.max(0, limit));
+        int end = Math.max(0, limit);
+        if (end > 0 && end < value.length()
+                && Character.isHighSurrogate(value.charAt(end - 1))
+                && Character.isLowSurrogate(value.charAt(end))) {
+            end--;
+        }
+        return value.substring(0, end);
     }
 }

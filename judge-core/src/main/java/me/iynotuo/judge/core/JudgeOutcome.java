@@ -9,7 +9,9 @@ import java.util.List;
  *
  * @param status         overall status: the status of the first failing test case, or ACCEPTED
  * @param compileMessage compiler output, null unless the submission failed to compile
- * @param judgeMessage   system-level error message (for example missing test data); never contains test data
+ * @param judgeMessage   result message for the whole submission: system/checker preparation errors, or
+ *                       the last executed case's message for normal outcomes; may contain the first
+ *                       mismatching expected token from the built-in comparator
  * @param cases          per-test-case results (fail-fast: judging stops at the first failure)
  * @param timeUsedMs     slowest executed test case, in milliseconds
  * @param memoryUsedKb   peak memory; {@code null} when the engine cannot measure it

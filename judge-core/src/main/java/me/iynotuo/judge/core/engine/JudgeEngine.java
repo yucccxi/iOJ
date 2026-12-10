@@ -25,8 +25,10 @@ public interface JudgeEngine {
      * @return the judging outcome, never {@code null}. {@code cases} holds the test cases that were
      *         actually executed, in test-case order; it may be shorter than the test case list because
      *         judging stops at the first failing case. {@code compileMessage} is non-null only for a
-     *         compilation error, {@code judgeMessage} only for an engine/system error, and
-     *         {@code memoryUsedKb} may be {@code null} when the engine cannot measure memory
+     *         compilation error. For normal outcomes, {@code judgeMessage} is the last executed
+     *         case's message (for example {@code congratulations!} or the first token mismatch);
+     *         system/checker preparation errors keep their own message. {@code memoryUsedKb} may be
+     *         {@code null} when the engine cannot measure memory
      */
     JudgeOutcome judge(JudgeContext context);
 }

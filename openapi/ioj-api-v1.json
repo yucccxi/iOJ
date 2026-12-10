@@ -3684,15 +3684,12 @@
             "type" : "string",
             "enum" : [ "PENDING", "JUDGING", "ACCEPTED", "WRONG_ANSWER", "TIME_LIMIT_EXCEEDED", "MEMORY_LIMIT_EXCEEDED", "OUTPUT_LIMIT_EXCEEDED", "RUNTIME_ERROR", "COMPILATION_ERROR", "CHECKER_ERROR", "SYSTEM_ERROR" ]
           },
-          "statusText" : {
-            "type" : "string"
-          },
           "timeUsedMs" : {
             "type" : [ "integer", "null" ],
             "format" : "int32"
           }
         },
-        "required" : [ "memoryUsedKb", "message", "ordinal", "status", "statusText", "timeUsedMs" ]
+        "required" : [ "memoryUsedKb", "message", "ordinal", "status", "timeUsedMs" ]
       },
       "SubmissionDetailVO" : {
         "type" : "object",
@@ -3743,9 +3740,6 @@
             "type" : "string",
             "enum" : [ "PENDING", "JUDGING", "ACCEPTED", "WRONG_ANSWER", "TIME_LIMIT_EXCEEDED", "MEMORY_LIMIT_EXCEEDED", "OUTPUT_LIMIT_EXCEEDED", "RUNTIME_ERROR", "COMPILATION_ERROR", "CHECKER_ERROR", "SYSTEM_ERROR" ]
           },
-          "statusText" : {
-            "type" : "string"
-          },
           "timeUsedMs" : {
             "type" : [ "integer", "null" ],
             "format" : "int32"
@@ -3758,7 +3752,7 @@
             "type" : "string"
           }
         },
-        "required" : [ "cases", "code", "compileMessage", "createdAt", "id", "judgeMessage", "judgedAt", "language", "memoryUsedKb", "problemId", "problemTitle", "status", "statusText", "timeUsedMs", "userId", "userNickname" ]
+        "required" : [ "cases", "code", "compileMessage", "createdAt", "id", "judgeMessage", "judgedAt", "language", "memoryUsedKb", "problemId", "problemTitle", "status", "timeUsedMs", "userId", "userNickname" ]
       },
       "SubmissionSummaryVO" : {
         "type" : "object",
@@ -3790,9 +3784,6 @@
             "type" : "string",
             "enum" : [ "PENDING", "JUDGING", "ACCEPTED", "WRONG_ANSWER", "TIME_LIMIT_EXCEEDED", "MEMORY_LIMIT_EXCEEDED", "OUTPUT_LIMIT_EXCEEDED", "RUNTIME_ERROR", "COMPILATION_ERROR", "CHECKER_ERROR", "SYSTEM_ERROR" ]
           },
-          "statusText" : {
-            "type" : "string"
-          },
           "timeUsedMs" : {
             "type" : [ "integer", "null" ],
             "format" : "int32"
@@ -3805,7 +3796,7 @@
             "type" : "string"
           }
         },
-        "required" : [ "createdAt", "id", "language", "memoryUsedKb", "problemId", "problemTitle", "status", "statusText", "timeUsedMs", "userId", "userNickname" ]
+        "required" : [ "createdAt", "id", "language", "memoryUsedKb", "problemId", "problemTitle", "status", "timeUsedMs", "userId", "userNickname" ]
       },
       "SubmitRequest" : {
         "type" : "object",

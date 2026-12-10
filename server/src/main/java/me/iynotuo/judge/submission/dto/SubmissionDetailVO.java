@@ -12,7 +12,7 @@ import java.util.List;
  */
 public record SubmissionDetailVO(Long id, Long problemId, String problemTitle, Long userId, String userNickname,
                                  Language language, @Schema(nullable = true) String code,
-                                 SubmissionStatus status, String statusText,
+                                 SubmissionStatus status,
                                  @Schema(nullable = true) Integer timeUsedMs,
                                  @Schema(nullable = true) Integer memoryUsedKb,
                                  @Schema(nullable = true) String compileMessage,

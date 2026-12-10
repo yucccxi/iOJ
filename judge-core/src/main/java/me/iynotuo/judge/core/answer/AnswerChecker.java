@@ -65,6 +65,16 @@ public interface AnswerChecker {
         }
 
         /**
+         * Convenience factory for an accepted case with an optional explanation.
+         *
+         * @param message success message; may be {@code null}
+         * @return an accepted verdict carrying the message
+         */
+        public static Verdict accepted(String message) {
+            return new Verdict(SubmissionStatus.ACCEPTED, message);
+        }
+
+        /**
          * Convenience factory for a rejected case.
          *
          * @param message optional explanation; may be {@code null}

@@ -34,7 +34,9 @@ public class Submission {
     private String compileMessage;
 
     /**
-     * System-level error message (for example missing test data); never contains test data.
+     * Result message for the whole submission: system/checker preparation errors, or the last
+     * executed case's message for normal outcomes. The built-in comparator may include the first
+     * mismatching expected token.
      */
     private String judgeMessage;
 

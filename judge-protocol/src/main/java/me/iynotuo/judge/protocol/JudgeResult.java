@@ -13,7 +13,9 @@ import java.util.List;
  * @param timeUsedMs     slowest executed test case in milliseconds, or {@code null}
  * @param memoryUsedKb   peak memory in kilobytes, or {@code null}
  * @param compileMessage compiler output, or {@code null}
- * @param judgeMessage   system/checker error explanation, or {@code null}
+ * @param judgeMessage   result message for the whole submission: system/checker preparation errors, or
+ *                       the last executed case's message for normal outcomes; may contain the first
+ *                       mismatching expected token from the built-in comparator
  * @param cases          per-case results, possibly empty
  */
 public record JudgeResult(String claimToken,

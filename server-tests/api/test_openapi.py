@@ -29,6 +29,11 @@ def test_openapi_matches_committed_contract(auth_server):
     assert "default" in login["responses"]
     assert "400" not in login["responses"]
 
+    for name in ("SubmissionSummaryVO", "SubmissionDetailVO", "SubmissionCaseVO"):
+        schema = generated["components"]["schemas"][name]
+        assert "statusText" not in schema["properties"]
+        assert "statusText" not in schema["required"]
+
 
 @pytest.mark.api
 def test_openapi_static_file_is_served(auth_server):
