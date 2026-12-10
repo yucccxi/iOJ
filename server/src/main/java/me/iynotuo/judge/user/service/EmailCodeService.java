@@ -1,6 +1,7 @@
 package me.iynotuo.judge.user.service;
 
 import me.iynotuo.judge.captcha.CaptchaService;
+import me.iynotuo.judge.common.concurrent.StripedLock;
 import me.iynotuo.judge.common.enums.CaptchaPurpose;
 import me.iynotuo.judge.common.enums.EmailCodePurpose;
 import me.iynotuo.judge.common.enums.UserStatus;
@@ -23,6 +24,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.Locale;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Issues and checks email verification codes.
@@ -30,6 +32,11 @@ import java.util.Locale;
  * <p>Each send request inserts a row, so the history doubles as the rate-limit ledger: the newest
  * row decides the resend cooldown, and the row count in the last hour decides the hourly cap. Codes
  * are short lived and single use, and reaching the attempt limit invalidates the row immediately.</p>
+ *
+ * <p>The ledger checks and the insert are serialized per address inside this process. The deployment
+ * assumes a single server instance; multiple instances would need a database-backed counter. If
+ * {@link #send} ever becomes transactional, the insert must commit before the lock is released,
+ * otherwise the check-then-insert race returns.</p>
  */
 @Service
 public class EmailCodeService {
@@ -37,7 +44,9 @@ public class EmailCodeService {
     private static final Logger log = LoggerFactory.getLogger(EmailCodeService.class);
 
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final int SEND_LOCK_STRIPES = 64;
 
+    private final StripedLock sendLocks = new StripedLock(SEND_LOCK_STRIPES);
     private final EmailVerificationCodeMapper codeMapper;
     private final UserMapper userMapper;
     private final EmailCodeSender sender;
@@ -71,7 +80,8 @@ public class EmailCodeService {
      *
      * <p>Not transactional on purpose: the mail goes out between two statements, so wrapping the
      * call in a database transaction would only hold a connection for the duration of an SMTP
-     * round trip. A failed send deletes the row it just wrote.</p>
+     * round trip. A failed send deletes the row it just wrote. The ledger check and the insert are
+     * serialized per address, so concurrent requests for one mailbox cannot both pass.</p>
      *
      * @param rawEmail    the address typed by the visitor
      * @param purpose     {@code REGISTER} needs an unused address, {@code RESET_PASSWORD} needs an
@@ -91,31 +101,40 @@ public class EmailCodeService {
         String email = normalize(rawEmail);
         requireEligibleRecipient(email, purpose);
 
-        LocalDateTime now = LocalDateTime.now();
-        // The hourly quota is checked first: it is the longer-term rule, and a client that already
-        // used up its quota should be told so instead of being asked to wait for the cooldown.
-        // It counts every purpose, because what the quota protects is the mailbox and the sending
-        // reputation of the SMTP account, not one particular flow.
-        long sentInLastHour = codeMapper.countSince(email, now.minusHours(1));
-        if (sentInLastHour >= properties.getMaxPerHour()) {
-            throw BusinessException.of(ErrorCode.EMAIL_CODE_TOO_FREQUENT,
-                    "该邮箱一小时内最多发送 " + properties.getMaxPerHour() + " 次验证码，请稍后再试");
-        }
-        EmailVerificationCode latest = codeMapper.findLatestSent(email);
-        if (latest != null && latest.getCreatedAt().isAfter(now.minusSeconds(properties.getResendIntervalSeconds()))) {
-            throw BusinessException.of(ErrorCode.EMAIL_CODE_TOO_FREQUENT,
-                    "验证码已发送，请 " + properties.getResendIntervalSeconds() + " 秒后再试");
-        }
-
         EmailVerificationCode row = new EmailVerificationCode();
-        row.setEmail(email);
-        row.setPurpose(purpose);
-        row.setCode(randomCode());
-        row.setAttempts(0);
-        row.setExpiresAt(now.plusMinutes(properties.getTtlMinutes()));
-        row.setCreatedAt(now);
-        codeMapper.insert(row);
+        ReentrantLock lock = sendLocks.lockFor(email);
+        lock.lock();
+        try {
+            LocalDateTime now = LocalDateTime.now();
+            // The hourly quota is checked first: it is the longer-term rule, and a client that already
+            // used up its quota should be told so instead of being asked to wait for the cooldown.
+            // It counts every purpose, because what the quota protects is the mailbox and the sending
+            // reputation of the SMTP account, not one particular flow.
+            long sentInLastHour = codeMapper.countSince(email, now.minusHours(1));
+            if (sentInLastHour >= properties.getMaxPerHour()) {
+                throw BusinessException.of(ErrorCode.EMAIL_CODE_TOO_FREQUENT,
+                        "该邮箱一小时内最多发送 " + properties.getMaxPerHour() + " 次验证码，请稍后再试");
+            }
+            EmailVerificationCode latest = codeMapper.findLatestSent(email);
+            if (latest != null
+                    && latest.getCreatedAt().isAfter(now.minusSeconds(properties.getResendIntervalSeconds()))) {
+                throw BusinessException.of(ErrorCode.EMAIL_CODE_TOO_FREQUENT,
+                        "验证码已发送，请 " + properties.getResendIntervalSeconds() + " 秒后再试");
+            }
 
+            row.setEmail(email);
+            row.setPurpose(purpose);
+            row.setCode(randomCode());
+            row.setAttempts(0);
+            row.setExpiresAt(now.plusMinutes(properties.getTtlMinutes()));
+            row.setCreatedAt(now);
+            codeMapper.insert(row);
+        } finally {
+            lock.unlock();
+        }
+
+        // The SMTP round trip stays outside the lock: the row above is the ledger entry that rejects
+        // concurrent requests, and holding the lock during a network call would only add contention.
         try {
             sender.send(email, row.getCode(), properties.getTtlMinutes(), purpose);
         } catch (RuntimeException ex) {

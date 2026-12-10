@@ -3,6 +3,7 @@ package me.iynotuo.judge.captcha;
 import me.iynotuo.judge.captcha.dto.CaptchaVO;
 import me.iynotuo.judge.captcha.entity.CaptchaChallenge;
 import me.iynotuo.judge.captcha.mapper.CaptchaMapper;
+import me.iynotuo.judge.common.concurrent.StripedLock;
 import me.iynotuo.judge.common.enums.CaptchaPurpose;
 import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
@@ -20,6 +21,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Issues, checks and cleans up image CAPTCHA challenges.
@@ -27,13 +29,20 @@ import java.util.UUID;
  * <p>A challenge is purpose-bound, short-lived, single-use and attempt-limited. Issuance is also
  * limited per client IP, using the challenge table itself as the ledger, so no extra counter store is
  * needed at the current scale.</p>
+ *
+ * <p>Issuance checks and the insert are serialized per client IP inside this process. The deployment
+ * assumes a single server instance; multiple instances would need a database-backed counter. If
+ * {@link #issue} ever becomes transactional, the insert must commit before the lock is released,
+ * otherwise the check-then-insert race returns.</p>
  */
 @Service
 public class CaptchaService {
 
     private static final Logger log = LoggerFactory.getLogger(CaptchaService.class);
     private static final String UNKNOWN_IP = "unknown";
+    private static final int ISSUE_LOCK_STRIPES = 64;
 
+    private final StripedLock issueLocks = new StripedLock(ISSUE_LOCK_STRIPES);
     private final CaptchaMapper captchaMapper;
     private final CaptchaProperties properties;
     private final CaptchaCodeGenerator codeGenerator;
@@ -63,22 +72,31 @@ public class CaptchaService {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "图形验证码未启用");
         }
         String ip = normalizeIp(clientIp);
-        LocalDateTime now = LocalDateTime.now();
-        enforceIssueLimit(ip, now);
-
         String id = UUID.randomUUID().toString().replace("-", "");
         String code = codeGenerator.generate(properties.getCodeLength());
 
-        CaptchaChallenge challenge = new CaptchaChallenge();
-        challenge.setId(id);
-        challenge.setPurpose(purpose);
-        challenge.setCodeHash(hash(id, code));
-        challenge.setAttempts(0);
-        challenge.setExpiresAt(now.plusSeconds(properties.getTtlSeconds()));
-        challenge.setClientIp(ip);
-        challenge.setCreatedAt(now);
-        captchaMapper.insert(challenge);
+        ReentrantLock lock = issueLocks.lockFor(ip);
+        lock.lock();
+        try {
+            // Read the clock inside the lock: a timestamp taken while waiting could fall out of the
+            // rolling window earlier than the row actually becomes visible.
+            LocalDateTime now = LocalDateTime.now();
+            enforceIssueLimit(ip, now);
 
+            CaptchaChallenge challenge = new CaptchaChallenge();
+            challenge.setId(id);
+            challenge.setPurpose(purpose);
+            challenge.setCodeHash(hash(id, code));
+            challenge.setAttempts(0);
+            challenge.setExpiresAt(now.plusSeconds(properties.getTtlSeconds()));
+            challenge.setClientIp(ip);
+            challenge.setCreatedAt(now);
+            captchaMapper.insert(challenge);
+        } finally {
+            lock.unlock();
+        }
+
+        // Rendering the image is CPU-heavy and touches no shared state, so keep it outside the lock.
         return new CaptchaVO(id, imageGenerator.generate(code), properties.getTtlSeconds());
     }
 
