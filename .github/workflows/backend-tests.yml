@@ -7,7 +7,7 @@ on:
       - "judge-protocol/**"
       - "judge-core/**"
       - "judge-agent/**"
-      - "tests/**"
+      - "server-tests/**"
       - "openapi/**"
       - "pom.xml"
       - "mvnw"
@@ -61,17 +61,17 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: tests/uv.lock
+          cache-dependency-glob: server-tests/uv.lock
       - uses: actions/download-artifact@v4
         with:
           name: backend-jars
           path: .
       - uses: ./.github/actions/install-isolate
       - name: Install test dependencies
-        working-directory: tests
+        working-directory: server-tests
         run: uv sync --frozen
       - name: Run API and protocol tests
-        working-directory: tests
+        working-directory: server-tests
         run: |
           mkdir -p reports
           sg isolate -c "uv run pytest -m 'not e2e and not stress' --junitxml=reports/api.xml"
@@ -81,8 +81,8 @@ jobs:
         with:
           name: api-reports
           path: |
-            tests/reports/
-            tests/.artifacts/
+            server-tests/reports/
+            server-tests/.artifacts/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -100,17 +100,17 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: tests/uv.lock
+          cache-dependency-glob: server-tests/uv.lock
       - uses: actions/download-artifact@v4
         with:
           name: backend-jars
           path: .
       - uses: ./.github/actions/install-isolate
       - name: Install test dependencies
-        working-directory: tests
+        working-directory: server-tests
         run: uv sync --frozen
       - name: Run e2e tests
-        working-directory: tests
+        working-directory: server-tests
         run: |
           mkdir -p reports
           sg isolate -c "uv run pytest -m e2e --junitxml=reports/e2e.xml"
@@ -120,8 +120,8 @@ jobs:
         with:
           name: e2e-reports
           path: |
-            tests/reports/
-            tests/.artifacts/
+            server-tests/reports/
+            server-tests/.artifacts/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -139,17 +139,17 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: tests/uv.lock
+          cache-dependency-glob: server-tests/uv.lock
       - uses: actions/download-artifact@v4
         with:
           name: backend-jars
           path: .
       - uses: ./.github/actions/install-isolate
       - name: Install test dependencies
-        working-directory: tests
+        working-directory: server-tests
         run: uv sync --frozen
       - name: Run stress tests
-        working-directory: tests
+        working-directory: server-tests
         run: |
           mkdir -p reports
           sg isolate -c "uv run pytest -m stress --junitxml=reports/stress.xml"
@@ -159,7 +159,7 @@ jobs:
         with:
           name: stress-reports
           path: |
-            tests/reports/
-            tests/.artifacts/
+            server-tests/reports/
+            server-tests/.artifacts/
           if-no-files-found: ignore
           retention-days: 7
