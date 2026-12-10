@@ -7,25 +7,32 @@ on:
       - "server/**"
       - "judge-protocol/**"
       - "judge-core/**"
+      - "openapi/**"
       - "pom.xml"
       - "mvnw"
       - "mvnw.cmd"
       - ".mvn/**"
       - ".github/workflows/deploy-server.yml"
+      - ".github/workflows/backend-tests.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: backend-production
+  group: production-deploy
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  test:
+    name: tests
+    uses: ./.github/workflows/backend-tests.yml
 
+  deploy:
+    name: deploy
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_USER: deploy
@@ -37,15 +44,12 @@ jobs:
           SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SERVER_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SERVER_KNOWN_HOSTS }}
         run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-
+          install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
           printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
-
           chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
 
-      - name: Build and deploy on server
+      - name: Build and deploy on production
         run: |
           ssh \
             -o BatchMode=yes \
@@ -61,33 +65,49 @@ jobs:
           SOURCE_DIR=/home/deploy/ioj-source
           DEPLOY_DIR=/home/deploy/oj-backend
           JAR_NAME=server-0.0.1-SNAPSHOT.jar
+          JAR_PATH="$DEPLOY_DIR/server.jar"
 
-          # 防止服务器上同时执行多次部署
+          cd "$SOURCE_DIR"
+
+          # 防止生产机上同时执行多次构建/替换
           exec 9>/home/deploy/ioj-build.lock
           flock -n 9
 
-          # 获取本次工作流对应的代码版本
-          cd "$SOURCE_DIR"
-          git fetch origin main
+          # 只部署当前 workflow 对应的 commit；如果已经有更新的 main，跳过旧 commit。
+          git fetch --quiet origin main
+          LATEST_MAIN=$(git rev-parse origin/main)
+          if [ "$LATEST_MAIN" != "$COMMIT_SHA" ]; then
+            echo "skip stale commit: $COMMIT_SHA (latest main: $LATEST_MAIN)"
+            exit 0
+          fi
+
           git checkout --detach "$COMMIT_SHA"
 
-          # 从仓库根目录构建 server 及其依赖模块：
-          # judge-protocol、judge-core，否则 server 单独构建时找不到 SNAPSHOT。
-          if [ -x ./mvnw ]; then
-            MVN=./mvnw
-          else
-            MVN=mvn
-          fi
-          "$MVN" -B -pl server -am clean verify
-
-          # 构建成功后才替换运行文件
+          # 测试已经在 backend-tests 中完成，这里只构建。
+          ./mvnw -B -pl server -am clean package -Dmaven.test.skip=true
           test -f "server/target/$JAR_NAME"
-          cp "server/target/$JAR_NAME" "$DEPLOY_DIR/$JAR_NAME.next"
-          mv -f "$DEPLOY_DIR/$JAR_NAME.next" "$DEPLOY_DIR/$JAR_NAME"
 
-          # 重启并检查同一个服务
-          sudo -n /usr/bin/systemctl restart ioj.service
-          /usr/bin/systemctl is-active --quiet ioj.service
+          if [ -f "$JAR_PATH" ]; then
+            cp "$JAR_PATH" "$JAR_PATH.bak"
+          fi
+
+          cp "server/target/$JAR_NAME" "$JAR_PATH.next"
+          mv "$JAR_PATH.next" "$JAR_PATH"
+
+          sudo -n systemctl restart ioj.service
+
+          # 健康检查：HTTP + 数据库查询，失败则恢复上一版本。
+          if ! curl -fsS --retry 10 --retry-delay 1 --retry-connrefused \
+              http://127.0.0.1:8080/api/v1/meta/tags >/dev/null; then
+            echo "health check failed; rolling back"
+            if [ -f "$JAR_PATH.bak" ]; then
+              cp "$JAR_PATH.bak" "$JAR_PATH"
+              sudo -n systemctl restart ioj.service
+            fi
+            exit 1
+          fi
+
+          echo "deployed commit $COMMIT_SHA"
           REMOTE
 
       - name: Remove SSH private key

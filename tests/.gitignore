@@ -1,0 +1,6 @@
+.venv/
+.artifacts/
+.pytest_cache/
+reports/
+__pycache__/
+*.py[cod]

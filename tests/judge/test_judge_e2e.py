@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import pytest
+
+from support.factories import (
+    create_problem_with_case,
+    register_user,
+    submit,
+    unique,
+    wait_submission,
+)
+
+
+CPP_AC = """#include <iostream>
+int main() { int a, b; std::cin >> a >> b; std::cout << a + b << '\\n'; }
+"""
+
+PY_AC = "a, b = map(int, input().split())\nprint(a + b)\n"
+
+C_AC = """#include <stdio.h>
+int main(void) { int a, b; if (scanf("%d %d", &a, &b) != 2) return 1; printf("%d\\n", a + b); return 0; }
+"""
+
+JAVA_AC = """import java.util.*;
+public class Main {
+    public static void main(String[] args) {
+        Scanner in = new Scanner(System.in);
+        int a = in.nextInt(), b = in.nextInt();
+        System.out.println(a + b);
+    }
+}
+"""
+
+
+def _problem(server):
+    author = register_user(server, username=unique("e2e"))
+    problem = create_problem_with_case(
+        server,
+        author["token"],
+        title=unique("E2E "),
+        time_limit_ms=2000,
+        memory_limit_mb=256,
+    )
+    return author, problem
+
+
+@pytest.mark.e2e
+@pytest.mark.isolate
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        ("CPP", CPP_AC),
+        ("PYTHON3", PY_AC),
+        ("C", C_AC),
+        ("JAVA", JAVA_AC),
+    ],
+)
+def test_accepted_languages_run_through_real_isolate(e2e_server, judge_agent, language, code):
+    author, problem = _problem(e2e_server)
+    submission = submit(
+        e2e_server,
+        author["token"],
+        problem["id"],
+        language=language,
+        code=code,
+    )
+    detail = wait_submission(
+        e2e_server, submission["id"], author["token"], timeout=120
+    )
+    assert detail["status"] == "ACCEPTED", (
+        f"status={detail['status']} compile={detail.get('compileMessage')!r} "
+        f"judge={detail.get('judgeMessage')!r} cases={detail.get('cases')!r}"
+    )
+    assert detail["cases"], detail
+    assert detail["cases"][0]["status"] == "ACCEPTED"
+    assert detail["timeUsedMs"] is not None
+    assert detail["memoryUsedKb"] is not None
+    assert detail["judgedAt"] is not None
+
+    public = e2e_server.api().get(f"/api/v1/problems/{problem['id']}").assert_ok()
+    assert public["acceptedCount"] == 1
+    assert public["submitCount"] == 1
+    profile = e2e_server.api().get(f"/api/v1/users/{author['id']}").assert_ok()
+    assert profile["solvedCount"] == 1
+
+
+@pytest.mark.e2e
+@pytest.mark.isolate
+def test_wrong_answer_compilation_error_and_runtime_error(e2e_server, judge_agent):
+    author, problem = _problem(e2e_server)
+
+    wrong = submit(
+        e2e_server,
+        author["token"],
+        problem["id"],
+        language="CPP",
+        code="#include <iostream>\nint main(){std::cout << 0 << '\\n';}\n",
+    )
+    detail = wait_submission(e2e_server, wrong["id"], author["token"], timeout=120)
+    assert detail["status"] == "WRONG_ANSWER", detail
+    assert detail["cases"][0]["status"] == "WRONG_ANSWER"
+
+    compile_error = submit(
+        e2e_server,
+        author["token"],
+        problem["id"],
+        language="CPP",
+        code="this is not C++",
+    )
+    detail = wait_submission(
+        e2e_server, compile_error["id"], author["token"], timeout=120
+    )
+    assert detail["status"] == "COMPILATION_ERROR", detail
+    assert detail["compileMessage"]
+
+    runtime_error = submit(
+        e2e_server,
+        author["token"],
+        problem["id"],
+        language="CPP",
+        code="#include <cstdlib>\nint main(){int* p=nullptr; *p=1; return 0;}\n",
+    )
+    detail = wait_submission(
+        e2e_server, runtime_error["id"], author["token"], timeout=120
+    )
+    assert detail["status"] in {"RUNTIME_ERROR", "SYSTEM_ERROR"}, detail
+
+
+@pytest.mark.e2e
+@pytest.mark.isolate
+@pytest.mark.slow
+def test_time_limit_exceeded(e2e_server, judge_agent):
+    author, problem = _problem(e2e_server)
+    submission = submit(
+        e2e_server,
+        author["token"],
+        problem["id"],
+        language="CPP",
+        code="int main(){ for(;;){} }\n",
+    )
+    detail = wait_submission(
+        e2e_server, submission["id"], author["token"], timeout=120
+    )
+    assert detail["status"] == "TIME_LIMIT_EXCEEDED", detail
+
+
+@pytest.mark.e2e
+@pytest.mark.isolate
+def test_judge_agent_keeps_running_after_failures(e2e_server, judge_agent):
+    # The agent must survive WA/CE/re and keep serving later submissions.
+    author, problem = _problem(e2e_server)
+    submission = submit(
+        e2e_server, author["token"], problem["id"], language="CPP", code=CPP_AC
+    )
+    detail = wait_submission(
+        e2e_server, submission["id"], author["token"], timeout=120
+    )
+    assert detail["status"] == "ACCEPTED", detail

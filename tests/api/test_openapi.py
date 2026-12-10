@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+from deepdiff import DeepDiff
+
+from support import settings
+
+
+@pytest.mark.api
+def test_openapi_matches_committed_contract(auth_server):
+    api = auth_server.api()
+    response = api.get("/v3/api-docs")
+    assert response.status_code == 200, response.describe()
+    generated = response.json
+    expected = json.loads(settings.OPENAPI_JSON.read_text(encoding="utf-8"))
+
+    diff = DeepDiff(expected, generated, ignore_order=False)
+    assert not diff, f"OpenAPI drift; update openapi/ioj-api-v1.json:\n{diff}"
+
+    assert generated["info"]["title"] == "iOJ API"
+    assert "/api/v1/catalog" in generated["paths"]
+    assert "/api/v1/problems/{id}" in generated["paths"]
+    assert "/internal/judge/config" not in generated["paths"]
+    assert "security" not in generated
+    login = generated["paths"]["/api/v1/auth/login"]["post"]
+    assert "security" not in login
+    assert "default" in login["responses"]
+    assert "400" not in login["responses"]
+
+
+@pytest.mark.api
+def test_openapi_static_file_is_served(auth_server):
+    response = auth_server.api().get("/openapi/ioj-api-v1.json")
+    assert response.status_code == 200
+    assert "application/json" in response.headers.get("content-type", "")
+    body = json.loads(response.text)
+    assert body["info"]["title"] == "iOJ API"
+    assert body["paths"]["/api/v1/auth/login"]["post"]

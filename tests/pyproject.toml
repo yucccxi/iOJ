@@ -1,0 +1,35 @@
+[project]
+name = "ioj-tests"
+version = "0.1.0"
+description = "Python black-box tests for the iOJ backend"
+requires-python = ">=3.12"
+dependencies = [
+    "aiosmtpd>=1.4.6",
+    "deepdiff>=8.0.1",
+    "httpx>=0.28.1",
+    "PyMySQL>=1.1.1",
+    "PyYAML>=6.0.2",
+    "pytest>=8.3.4",
+    "pytest-timeout>=2.3.1",
+    "pytest-xdist>=3.6.1",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-ra --strict-markers"
+timeout = 300
+markers = [
+    "api: public HTTP API, database and OpenAPI tests",
+    "judge: internal judge protocol, agent and isolate tests",
+    "e2e: needs judge-agent and a real Isolate sandbox",
+    "stress: concurrency / throughput tests",
+    "mysql: needs MySQL (managed by the suite unless IOJ_TEST_DB_* is set)",
+    "isolate: needs a real Isolate installation",
+    "slow: expected to take noticeably longer",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:aiosmtpd.*",
+]
