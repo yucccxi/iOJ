@@ -490,11 +490,11 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
-| `.github/workflows/backend-tests.yml` | PR 修改 `server/**`、`judge-protocol/**`、`judge-core/**`、`judge-agent/**`、`server-tests/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**` 或工作流自身；也支持手动触发和 `workflow_call` | 构建 jar；在 `server-tests` 下分 api、e2e、stress 三组运行 pytest |
+| `.github/workflows/backend-tests.yml` | PR 修改 `server/**`、`judge-protocol/**`、`judge-core/**`、`judge-agent/**`、`server-tests/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**` 或工作流自身；也支持手动触发和 `workflow_call` | 构建 jar；在 `server-tests` 下分 api、e2e、stress 三组运行 pytest，细节见 [后端测试](10-testing.md) |
 | `.github/workflows/deploy-server.yml` | `main` 分支上 `server/**`、`judge-protocol/**`、`judge-core/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**`、`backend-tests.yml` 或工作流自身变化 | 先调用 `backend-tests.yml`；通过后 SSH 到部署机，拉取对应 commit，执行 `./mvnw -B -pl server -am clean package -Dmaven.test.skip=true`，替换 jar、重启 `ioj.service` 并做健康检查 |
 | `.github/workflows/deploy-client.yml` | `main` 分支上 `client/**` 或工作流自身变化 | 安装 pnpm/Node，构建前端，通过 rsync 同步 `dist/` 到静态站点目录 |
 
-测试失败会阻止 `deploy-server` 部署。`backend-tests` 的 `e2e` job 需要真实 Isolate；`stress` job 运行并发/压力用例。
+测试失败会阻止 `deploy-server` 部署；测试分组、依赖和排障见 [后端测试](10-testing.md)。
 
 主机、SSH key、known_hosts 等通过 GitHub Secrets 提供；仓库和文档中不保存这些值。使用 CI 前先确认服务器上的部署目录、服务名和权限与工作流一致。
 

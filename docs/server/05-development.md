@@ -1,6 +1,6 @@
 # 开发指南
 
-本文说明 iOJ 的模块与分层约定、扩展方式、测试方法和常见踩坑，读者为后端、判题模块和前端开发人员。运行环境与配置见 [部署与运维](04-deployment.md)，接口契约见 [前端 API 文档](../api/frontend/README.md)。
+本文说明 iOJ 的模块与分层约定、扩展方式、测试入口和常见踩坑，读者为后端、判题模块和前端开发人员。运行环境与配置见 [部署与运维](04-deployment.md)，接口契约见 [前端 API 文档](../api/frontend/README.md)。
 
 > 返回目录：[后端文档索引](README.md)
 
@@ -105,7 +105,7 @@ public ApiResponse<ProblemStatsVO> stats(@PathVariable Long id) {
 
 5. **Security**：`GET /api/v1/problems/{id}` 由 `/api/v1/problems/*` 放行，但该规则只匹配单段路径；新增 `/api/v1/problems/{id}/stats` 这类两段接口时，必须在 `SecurityConfig` 显式加规则，并放在更宽的规则之前。否则该接口默认要求登录，匿名请求返回 `401`。
 
-6. **测试**：在 `server-tests/api/` 下新增或扩展现有 `test_*.py`；接口流程可参考 `test_api_flow.py`，权限矩阵参考 `test_security_matrix.py`，OpenAPI 变更跑 `test_openapi.py`（见第 6 节）。
+6. **测试**：在 `server-tests/api/` 下新增或扩展现有 `test_*.py`；接口流程可参考 `test_api_flow.py`，权限矩阵参考 `test_security_matrix.py`，OpenAPI 变更跑 `test_openapi.py`（见 [后端测试](10-testing.md)）。
 
 ## 3. 新增一门语言
 
@@ -156,71 +156,17 @@ ioj:
 
 ## 6. 测试
 
-后端测试已从 Maven 工程迁移到 `server-tests/`：Python 3.12+ + pytest 黑盒测试，直接启动打包后的 server/agent 进程，不再使用 JUnit 或 H2。Maven 只负责构建，`./mvnw test` 不包含后端测试。
-
-### 6.1 运行测试
-
-前置条件：
-
-- JDK 21（构建 server/agent jar）和仓库自带的 `./mvnw`；
-- Python 3.12+ 与 [uv](https://docs.astral.sh/uv/)；
-- Docker（默认启动 MySQL 8 容器），或通过 `IOJ_TEST_DB_HOST` / `IOJ_TEST_DB_PORT` / `IOJ_TEST_DB_USER` / `IOJ_TEST_DB_PASSWORD` 指向外部 MySQL；
-- 只有 `e2e` 用例需要真实 Isolate（安装见 [06-isolate.md](06-isolate.md)）；`test_agent_bootstrap.py` 用假 Isolate 验证拒绝启动路径。
+后端测试在 `server-tests/`，是 Python 3.12+ + pytest 黑盒测试：直接启动打包后的 server/agent 进程，不使用 JUnit、H2 或 mock HTTP。Maven 只负责构建，`./mvnw test` 不包含后端测试。
 
 ```bash
 cd server-tests
 uv sync --frozen
-
-# API、内部协议、租约/队列等，不依赖真实 Isolate
 uv run pytest -m 'not e2e and not stress'
-
-# 真实 Isolate 端到端（四语言、判题器、输出比对、缓存）
-uv run pytest -m e2e
-
-# 并发与压力
-uv run pytest -m stress
 ```
 
-- `uv run pytest` 默认执行全部用例（含 e2e/stress）；本地没有 Docker 或 Isolate 时不要直接跑。
-- 测试在 `support/server.py` 中按需构建 jar：jar 不存在时执行 `./mvnw -q -Dmaven.test.skip=true package`。修改主代码后设置 `IOJ_TEST_REBUILD=1` 强制重建，或先手动打包。
-- 测试进程、server/agent 日志和 testcase 根目录在 `server-tests/.artifacts/<runid>/`；该目录已被 gitignore。
-- 需要固定 Isolate 路径时设置 `IOJ_TEST_ISOLATE_BINARY`。
-
-### 6.2 测试组织
-
-| 目录/文件 | 覆盖内容 |
-| --- | --- |
-| `api/` | 公共 HTTP API：注册登录、JWT、图形/邮箱验证码、统一题库/外部题库、题目与测试点、判题器、提交、管理员、限额、权限矩阵 |
-| `api/test_openapi.py` | 启动启用 OpenAPI 的 server，对比 `/v3/api-docs` 与 `openapi/ioj-api-v1.json`，并验证静态契约可访问 |
-| `judge/test_internal_protocol.py` | 内部协议：claim、测试用例下载与 SHA-256、心跳、结果回报、重复回报、release、鉴权 |
-| `judge/test_agent_bootstrap.py` | Agent 启动：协议配置、工具链探测、缺少 Isolate 拒绝启动 |
-| `judge/test_claim_concurrency.py` | 20 个消费者并发 claim，确认无重复、无死锁 |
-| `judge/test_lease_reaper.py` / `test_pending_queue.py` / `test_queue_recovery.py` | 租约回收、内存队列顺序/去重、server 重启后的 PENDING/租约恢复 |
-| `judge/test_judge_e2e.py`、`test_program_checker.py`、`test_output_comparator.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：CPP/C/PYTHON3/JAVA AC、WA/CE/RE/TLE、Special Judge、输出比对、缓存刷新、命令行限额 |
-| `stress/` | 热点接口并发、提交突发、验证码/限流并发 |
-
-标记：`api`、`judge`、`e2e`、`stress`、`mysql`、`isolate`、`slow`；`-m` 可组合筛选。
-
-### 6.3 测试基础设施
-
-- `conftest.py` 负责会话级 MySQL、假 SMTP（`aiosmtpd`）、`ServerFactory` 和常用 fixture；每个 server 使用独立数据库 `ioj_test_<runid>_<name>`，启动时执行 `schema.sql` 与 `seed.sql`。
-- `support/server.py` 生成 server 的临时 YAML 配置，并用 `java -jar` 启动进程；`ServerOptions` 控制验证码、邮件、OpenAPI、自动发布、租约、reaper、限额等配置。
-- 常用 server fixture：
-  - `default_server`：关闭图形/邮箱验证码，用于大多数 API 流程；
-  - `auth_server`：打开验证码与邮件，SMTP 指向本地假服务，用于注册/找回密码；
-  - `lease_server`：2 秒租约、250 毫秒 reaper，用于租约回收；
-  - `limits_server`：收紧测试点字节数、数量与代码长度，用于限额边界；
-  - `review_server`：关闭自动发布，用于审核可见性；
-  - `protocol_server` / `queue_server` / `stress_server` / `e2e_server`：内部协议、队列、压力与 e2e 场景。
-- 需要特殊配置时用 `server_factory.start(ServerOptions(...))` 启动独立实例，不要修改全局 fixture；需要独立数据时用 `clean_db` 或独立数据库，避免断言总数时互相干扰。
-- 生产默认行为不变：注册默认需要图形验证码；`default_server` 只是在测试配置中关闭了它，`auth_server` 会显式打开。
-
-### 6.4 调度队列边界
-
-- 当前只支持单个主服务器实例；多实例会让启动恢复和 reaper 互相干扰。
-- 启动恢复只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，等 reaper 在租约到期后处理。
-- 运行时直接执行 SQL 插入 `PENDING` 不会自动进入内存队列，必须重启 server 触发启动恢复；当前没有定期对账。
-- 队列允许存在陈旧 id；claim 的 `markClaimed` 条件更新会在数据库侧丢弃它们。
+- 默认由 Docker 启动 MySQL 8，也可用 `IOJ_TEST_DB_HOST` 等变量指向外部 MySQL；`e2e` 用例还需要真实 Isolate。
+- 测试目录、fixture、标记、CI 和排障见 [后端测试](10-testing.md)。
+- `schema.sql` / `seed.sql` 改动后至少跑一遍 API/judge 用例；测试会在真实 MySQL 8 上执行它们。调度队列的单实例、启动恢复和运行时插入边界见 [判题设计](03-judge.md)。
 
 ## 7. 前端与辅助工具
 

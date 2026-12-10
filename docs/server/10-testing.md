@@ -1,0 +1,445 @@
+# 后端测试
+
+本文说明 iOJ 后端自动化测试的定位、运行方式、目录结构、测试基础设施和编写约定，读者为后端开发与运维人员。测试代码位于 `server-tests/`，使用 Python 3.12+ 与 pytest；完整套件按 Linux（CI 为 Ubuntu 24.04）设计，`e2e` 用例还需要真实 Isolate，安装与沙箱要求见 [Isolate 沙箱运维](06-isolate.md)。
+
+> 返回目录：[后端文档索引](README.md)
+
+## 1. 概览
+
+后端测试是黑盒测试：pytest 进程启动打包后的 `server` 和 `judge-agent` jar，通过 HTTP、MySQL 和真实 Isolate 观察行为，不直接调用 Java 类，也不使用 JUnit、H2 或 mock HTTP。这样可以覆盖跨进程调用、真实 SQL、事务边界、JSON 序列化和沙箱命令等单元测试难以发现的链路。
+
+后端测试已从 Maven 工程迁移到独立的 `server-tests/` Python 工程，不参与 Maven reactor；Maven 只负责构建 jar，`./mvnw test` 不包含后端测试。
+
+| 类别 | 目录 | 启动的进程 | 外部依赖 | 覆盖内容 |
+| --- | --- | --- | --- | --- |
+| 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、限额、权限矩阵、OpenAPI |
+| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | 内部协议、claim、租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、缓存 |
+| 压力 | `stress/` | server | MySQL | 热点读接口、提交突发、验证码/限流并发 |
+
+设计原则：
+
+- **真实依赖优先**：HTTP、MySQL 和 Isolate 都走真实实现；外部邮件服务由进程内假 SMTP 代替，需要控制时间时直接修改数据库时间字段。
+- **按用例隔离**：每个 server 使用独立数据库和随机端口；测试数据使用唯一后缀；只有断言全量计数的测试才主动清库。
+- **e2e 只在必要时使用**：大多数 API 和协议用例不需要 Isolate，只有带 `e2e` / `isolate` 标记的用例启动真实 Agent 和沙箱。
+- **失败可诊断**：server/agent 日志、临时配置和 testcase 根目录保留在 `.artifacts/<run-id>/`，排障时先看对应 `server.log` / `agent.log`。
+
+## 2. 目录与职责
+
+```text
+server-tests/
+├── api/                  # 公开 HTTP API、数据库、OpenAPI、权限矩阵
+├── judge/                # 内部协议、Agent、Isolate、缓存、租约、恢复、并发
+├── stress/               # 提交突发、热点接口、限流压力
+├── support/              # MySQL/进程/HTTP/SMTP/数据工厂等测试基础设施
+├── conftest.py           # 会话级 fixture
+├── docker-compose.yml    # 默认 MySQL 8 容器
+├── pyproject.toml        # Python 依赖、pytest 配置和标记
+└── uv.lock               # 锁定测试依赖
+```
+
+| 路径 | 职责 |
+| --- | --- |
+| `api/` | 通过公开 API 和数据库验证接口契约、权限和状态；不启动 Agent |
+| `judge/` | 验证内部判题协议、Agent 启动、claim/租约/队列、缓存和真实 Isolate 判题 |
+| `stress/` | 用线程并发验证热点接口、提交突发和限流；不启动 Agent |
+| `support/` | 启动/停止进程、管理 MySQL、封装 HTTP、构造测试数据、捕获邮件和验证码 |
+| `conftest.py` | 建立会话级 MySQL、假 SMTP、`ServerFactory` 和常用 fixture |
+| `docker-compose.yml` | 没有外部 MySQL 时启动 MySQL 8 容器 |
+| `pyproject.toml` / `uv.lock` | 测试依赖、pytest 标记和超时配置 |
+
+`support/` 的常用模块：
+
+| 模块 | 作用 |
+| --- | --- |
+| `support/server.py` | 生成 server 临时 YAML，启动/停止 server jar，等待就绪，提供管理员登录和 judge key 创建 |
+| `support/agent.py` | 生成 agent 临时 YAML，启动/停止 agent jar，等待节点上线 |
+| `support/docker_mysql.py` / `support/database.py` | 启动 MySQL 容器或连接外部 MySQL；建库、执行 `schema.sql` / `seed.sql`、查询和清库 |
+| `support/http.py` | `ApiClient` / `ApiResponse`，提供 `assert_ok` / `assert_error` 和统一错误描述 |
+| `support/factories.py` | 唯一后缀、注册登录、题目、测试点、提交、等待判题和管理员操作 |
+| `support/smtp.py` | 进程内 `aiosmtpd` 捕获邮件，支持按收件人等待邮件和读取验证码 |
+| `support/captcha.py` / `support/email_flow.py` | 插入已知答案的图形验证码，驱动邮箱验证码和找回密码流程 |
+| `support/settings.py` / `support/proc.py` | 路径、环境变量、测试数据库命名、自由端口和带日志的子进程管理 |
+
+关键脚本：
+
+| 脚本 | 覆盖 |
+| --- | --- |
+| `api/test_api_flow.py` | 注册登录 → 建题/测试点 → 提交 → `PENDING` 的完整链路 |
+| `api/test_auth.py`、`test_jwt.py`、`test_captcha.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、图形/邮箱验证码、找回密码 |
+| `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交、管理员、限额、权限矩阵、启动 |
+| `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
+| `judge/test_internal_protocol.py` | claim、测试用例下载与 SHA-256、心跳、结果回报、重复回报、release、鉴权 |
+| `judge/test_agent_bootstrap.py` | 工具链探测、缺少 Isolate 时拒绝启动（假 Isolate） |
+| `judge/test_claim_concurrency.py` | 并发 claim，确认无重复领取、无死锁 |
+| `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 租约回收、内存队列顺序/去重、server 重启后的 PENDING/租约恢复 |
+| `judge/test_judge_e2e.py`、`test_program_checker.py`、`test_output_comparator.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、Special Judge、输出比对、缓存刷新、命令行限额 |
+| `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_rate_limits.py` | 热点接口并发、提交突发、验证码限流并发 |
+
+## 3. 前置条件
+
+| 依赖 | 用途 | 要求 |
+| --- | --- | --- |
+| JDK | 构建并运行 server/agent | JDK 21；仓库自带 `./mvnw` |
+| Python / uv | 运行测试 | Python 3.12+；`uv` 会按 `uv.lock` 创建虚拟环境 |
+| Docker | 默认启动测试 MySQL | Docker 可用，当前用户能执行 `docker` |
+| MySQL | 数据库 | MySQL 8；外部实例需允许测试账号建库、删库和建表 |
+| Isolate | `e2e` / `isolate` 用例 | 真实 Isolate，当前验证版本 2.7；安装见 [Isolate 沙箱运维](06-isolate.md) |
+| 编译工具 | `e2e` 用例 | `g++`、`gcc`、`javac` / `java`、`python3` |
+| 操作系统 | 完整套件 | Linux；CI 使用 Ubuntu 24.04 |
+
+带 `e2e` / `isolate` 标记的用例在 Isolate 缺失或不可执行时会失败，不会自动跳过。`judge/test_agent_bootstrap.py` 使用假 Isolate 验证启动失败路径，属于 `judge` 用例，不需要真实沙箱。
+
+当前用户没有 Docker 或 Isolate 组权限时，可以在 `server-tests` 目录用 `sg` 执行：
+
+```bash
+sg docker -c 'uv run pytest -m "not e2e and not stress"'
+sg isolate -c 'uv run pytest -m e2e'
+```
+
+## 4. 本地运行
+
+以下命令在 `server-tests` 目录执行：
+
+```bash
+cd server-tests
+uv sync --frozen
+```
+
+`uv sync --frozen` 成功后会在 `server-tests/.venv` 创建或复用虚拟环境；pytest 通过时输出 `passed`，失败时通常输出断言和请求/响应摘要，启动或超时失败会带对应进程日志尾部。
+
+| 命令 | 用途 |
+| --- | --- |
+| `uv run pytest` | 执行全部用例，包含 `e2e` 和 `stress`；没有 Isolate 时不要直接运行 |
+| `uv run pytest -m 'not e2e and not stress'` | API、内部协议、租约、队列、缓存等，不依赖真实 Isolate |
+| `uv run pytest api` | 只跑公开 API |
+| `uv run pytest judge -m 'not e2e'` | 只跑内部协议、租约、队列和 Agent 启动自检 |
+| `uv run pytest -m e2e` | 真实 judge-agent + Isolate 端到端 |
+| `uv run pytest -m stress` | 并发与压力测试 |
+| `uv run pytest api/test_openapi.py -q` | 只检查 OpenAPI 漂移 |
+| `uv run pytest judge/test_judge_e2e.py -q` | 只跑单个脚本 |
+
+pytest 配置在 `pyproject.toml`：默认 `-ra --strict-markers`，每个用例超时 300 秒；未声明的标记会直接报错。
+
+### 4.1 jar、产物与时间
+
+| 变量 | 是否必填 | 默认 | 作用 |
+| --- | --- | --- | --- |
+| `IOJ_TEST_REBUILD` | 否 | 未设置 | 设为 `1` 时强制重新构建 server/agent jar |
+| `IOJ_TEST_SERVER_JAR` | 否 | 自动查找 `server/target/server-*.jar` | 指定 server jar 路径 |
+| `IOJ_TEST_AGENT_JAR` | 否 | 自动查找 `judge-agent/target/judge-agent-*.jar` | 指定 agent jar 路径 |
+| `IOJ_TEST_ISOLATE_BINARY` | 否 | `/usr/bin/isolate` | 指定 Isolate 可执行文件 |
+| `IOJ_TEST_AGENT_PATH` | 否 | `JAVA_HOME/bin` 加系统路径 | 覆盖 Agent 进程的 `PATH`，冒号分隔 |
+
+jar 缺失或设置 `IOJ_TEST_REBUILD=1` 时会执行 `./mvnw -q -Dmaven.test.skip=true package`；修改主代码后也可先手动打包。
+
+- server/agent 的临时配置、日志和 testcase 根目录在 `server-tests/.artifacts/<run-id>/<name>/`；`server.log` / `agent.log` 是排障首选。
+- 测试进程使用随机空闲端口；不要假设固定端口，也不要占用开发中的 server 端口。
+- server 和 agent 以 `TZ=Asia/Shanghai` 启动；测试侧写入 `DATETIME` 时使用 `support.settings.now_local()`，不要直接使用本机时区的 `datetime.now()`。
+
+### 4.2 MySQL
+
+默认由 pytest 会话 fixture 执行 `docker compose` 启动临时 MySQL 8 容器，测试结束后自动删除。容器使用随机宿主端口，不会与本地 MySQL 冲突。
+
+| 变量 | 是否必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `IOJ_TEST_DB_HOST` | 否 | 未设置 | 设置后跳过 Docker，连接该主机的外部 MySQL |
+| `IOJ_TEST_DB_PORT` | 否 | `3306` | 外部 MySQL 端口 |
+| `IOJ_TEST_DB_USER` | 否 | `root` | 外部 MySQL 用户 |
+| `IOJ_TEST_DB_PASSWORD` | 否 | `ioj_test_root` | 外部 MySQL 密码 |
+| `IOJ_TEST_MYSQL_IMAGE` | 否 | `mysql:8.4.13` | Docker 容器镜像，仅容器模式生效 |
+| `IOJ_TEST_MYSQL_ROOT_PASSWORD` | 否 | `ioj_test_root` | 容器 root 密码，仅容器模式生效 |
+
+使用外部 MySQL：
+
+```bash
+export IOJ_TEST_DB_HOST=127.0.0.1
+export IOJ_TEST_DB_PORT=3306
+export IOJ_TEST_DB_USER=root
+export IOJ_TEST_DB_PASSWORD='<password>'
+uv run pytest -m 'not e2e and not stress'
+```
+
+测试只会创建和删除以 `ioj_test_` 为前缀的数据库，但测试账号需要建库、删库、建表和 `TRUNCATE` 权限。不要把 `IOJ_TEST_DB_*` 指向生产库或包含手工数据的库。
+
+### 4.3 Isolate 与工具链
+
+- 运行 `e2e` / `isolate` 用例前，按 [Isolate 沙箱运维](06-isolate.md) 安装 Isolate，并确认 `isolate --check-config` 通过。
+- 需要固定 Isolate 路径时设置 `IOJ_TEST_ISOLATE_BINARY`（默认值见 §4.1）。
+- Agent 启动时会把 `PATH` 收敛到 `JAVA_HOME/bin`、`/usr/local/bin`、`/usr/bin` 和 `/bin`，避免 uv 创建的 Python 路径进入 Isolate。需要额外目录时用 `IOJ_TEST_AGENT_PATH` 覆盖，格式为冒号分隔的路径列表。
+- Isolate 只挂载允许的宿主目录；`g++`、`gcc`、`python3`、`javac`、`java` 不在上述系统目录时，先修正路径或 `IOJ_TEST_AGENT_PATH`，否则 e2e 会在编译或探测阶段失败。
+
+## 5. 测试基础设施
+
+### 5.1 会话与进程
+
+`conftest.py` 提供会话级 `mysql_server`、`smtp_server`、`server_factory` 和 `run_dir`。`ServerFactory.start(ServerOptions(...))` 为每个 server 分配随机端口、独立数据库和独立日志目录，启动后等待 `GET /api/v1/meta/languages` 返回 200。
+
+`support/server.py` 的 `ServerOptions` 控制测试 server 的关键配置：
+
+| 字段 | 默认 | 作用 |
+| --- | --- | --- |
+| `name` / `db_name` | 必填 | server 名称和测试数据库名 |
+| `captcha` / `email` | `false` | 是否启用图形验证码、邮箱验证码 |
+| `openapi` | `false` | 是否启用 `/v3/api-docs` |
+| `auto_publish` | `true` | 用户上传题目后是否直接发布 |
+| `lease_seconds` / `reaper_interval_ms` / `max_attempts` | `300` / `30000` / `3` | 判题租约、回收扫描间隔和最大尝试次数 |
+| `max_testcase_bytes` / `max_code_length` / `max_testcases` | 不覆盖 | 测试点字节数、代码长度和测试点数量上限；`limits_server` 会显式收紧 |
+
+`support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、轮询和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录和额外 YAML / 环境变量。
+
+### 5.2 数据库隔离
+
+每个 server 使用独立数据库，命名格式为 `ioj_test_<run-id>_<name>`。创建数据库后依次执行 `server/src/main/resources/db/schema.sql` 和 `seed.sql`；测试结束时停止进程并删除数据库。
+
+- 大多数测试使用 `default_server`，它关闭图形/邮箱验证码，适合常规 API 流程。
+- 测试数据用 `support.factories.unique()` 加唯一后缀，避免不同用例互相干扰。
+- 只有断言全量计数、需要从空表开始时才使用 `clean_db`；它会 `TRUNCATE` 所有表并重新执行 `seed.sql`。
+- 需要特殊配置时用 `server_factory.start(ServerOptions(...))` 启动独立实例，不要修改全局 fixture 的数据库。
+- 需要控制时间时优先修改数据库时间字段（例如验证码的 `created_at` / `expires_at`），避免固定 `sleep`；等待异步状态用 `support.proc.wait_until` 或 `support.factories.wait_submission`。
+
+### 5.3 邮件与验证码
+
+`FakeSmtp` 使用进程内 `aiosmtpd`，监听随机端口，不需要外部邮件服务。`auth_server` 会把 `spring.mail.host` / `port` 指向它；测试可以用 `smtp_server.wait_for_mail(email)` 等邮件，或用 `wait_for_code(email)` 读取 6 位验证码。
+
+邮件相关测试也可以直接查询 `email_verification_codes` 表；`support/email_flow.py` 封装了发送验证码、读取验证码、清理重发冷却和插入已知验证码等常用操作。
+
+图形验证码测试使用 `support/captcha.py` 插入已知答案的挑战（默认 `ABCDE`），避免依赖图片识别；`issue_captcha()` 用于真实签发接口，`insert_captcha()` 用于构造登录、发信等正向路径。
+
+### 5.4 fixture 速查
+
+| fixture | 作用域 | 说明 |
+| --- | --- | --- |
+| `run_dir` | session | 本次运行的 `.artifacts/<run-id>/` 目录 |
+| `mysql_server` | session | 容器或外部 MySQL |
+| `smtp_server` | session | 进程内假 SMTP |
+| `server_factory` | session | server 工厂，按需启动多个实例 |
+| `default_server` | session | 关闭图形/邮箱验证码的通用 server |
+| `auth_server` | session | 打开图形/邮箱验证码和 OpenAPI，SMTP 指向假服务 |
+| `lease_server` | session | 2 秒租约、250 毫秒 reaper、最大 3 次尝试 |
+| `limits_server` | session | 测试点 64 字节、代码 32 字符、测试点最多 2 个 |
+| `review_server` | session | 关闭自动发布，用于审核和可见性 |
+| `captcha_limit_server` | session | 图形验证码限额 2 次/分钟、100 次/小时 |
+| `stress_server` | session | 长租约、低回收频率，供并发和压力用例使用 |
+| `queue_server` / `protocol_server` / `e2e_server` | session | 独立数据库的内部协议、队列和 e2e server |
+| `judge_agent` | session | 连接 `e2e_server` 的 agent，节点 `judge-e2e`，并发 2 |
+| `admin_token` | function | `default_server` 的管理员 token |
+| `client` | function | `default_server` 的 `ApiClient` |
+| `db` | function | `default_server` 的数据库连接 |
+| `clean_db` | function | 清空所有表并重新导入 `seed.sql` |
+
+`auth_server` 的邮箱验证码配置为：重发间隔 1 秒、每小时最多 3 次、最多 3 次尝试、有效期 10 分钟；图形验证码限额为 100 次/分钟、1000 次/小时。需要其他配置时在 `ServerOptions.extra_yaml` 中覆盖 `ioj.*`。
+
+`default_server` 关闭验证码只影响测试 server；生产默认仍需要图形验证码，`auth_server` 会显式打开。
+
+## 6. 测试标记
+
+标记在 `pyproject.toml` 中声明，pytest 以 `--strict-markers` 运行：
+
+| 标记 | 含义 | 依赖 |
+| --- | --- | --- |
+| `api` | 公开 HTTP API、数据库、OpenAPI、权限矩阵 | MySQL |
+| `judge` | 内部判题协议、Agent 启动、租约、队列、缓存 | MySQL；`judge/test_agent_bootstrap.py` 使用假 Isolate |
+| `e2e` | 真实 judge-agent + 真实 Isolate | MySQL、Isolate、编译工具 |
+| `stress` | 并发、吞吐、限流压力 | MySQL |
+| `isolate` | 需要可执行的 Isolate | 通常与 `e2e` 同时使用 |
+| `slow` | 耗时明显较长 | 不单独增加依赖 |
+| `mysql` | 保留标记，当前用例未使用 | MySQL |
+
+常用筛选：
+
+```bash
+uv run pytest -m 'api or judge'
+uv run pytest -m 'not e2e and not stress'
+uv run pytest -m 'e2e and isolate'
+uv run pytest -m stress
+```
+
+压力用例的并发数、轮数和断言阈值以脚本顶部常量为准（例如 `stress/test_hot_endpoints.py` 的 `CONCURRENCY` / `ROUNDS`）。失败时先看断言输出和 `.artifacts` 下的日志，不要通过放宽阈值来消除竞态。
+
+## 7. 编写测试
+
+### 7.1 新增用例
+
+1. 按主题选择 `api/`、`judge/` 或 `stress/`；同类场景扩展现有脚本，不相关的场景单独建脚本。
+2. 给用例加至少一个类别标记（`api` / `judge` / `stress`）；依赖真实 Isolate 时再加 `e2e` 和 `isolate`。
+3. 优先复用 `support/factories.py` 的注册、建题、提交和等待函数；需要底层控制时再用 `ApiClient` 或 `Database`。
+4. 测试数据加唯一后缀；不要假设执行顺序、固定 id 或其他用例留下的数据。
+5. 先跑单个文件，再跑所属类别，最后跑 `uv run pytest -m 'not e2e and not stress'`。
+6. 接口、字段、错误码或状态机有变化时，同步更新 `docs/api/` 对应文档；数据模型变化时同步更新 `docs/server/02-database.md`。
+
+### 7.2 断言与等待
+
+- 以统一响应里的 `code` 判断业务成功或失败：`assert_ok()` 同时检查 HTTP 200 和 `code == 0`；`assert_error(code, status=...)` 同时检查错误码和可选的 HTTP 状态。
+- 不要只断言 HTTP 200；失败响应的 `message`、`data` 为 `null` 的情况以及空集合语义按 [API 通用约定](../api/README.md) 检查。
+- 等待异步状态用 `wait_submission`、`wait_until` 或 `wait_node_online`，不要写固定 `sleep`；需要模拟过期时直接改数据库时间。
+- 断言日志或错误信息时只匹配稳定关键字，不要依赖完整堆栈、时间戳或随机 id。
+- 测试数据尽量通过 API 创建；直接写数据库只用于构造边界条件、控制时间或验证落库结果。
+
+### 7.3 OpenAPI
+
+接口或 DTO 变化后：
+
+```bash
+cd server-tests
+uv run pytest api/test_openapi.py -q
+```
+
+测试会比较启用 OpenAPI 的 server 的 `/v3/api-docs` 与 `openapi/ioj-api-v1.json`，不一致时输出 DeepDiff。确认变更符合预期后更新 `openapi/ioj-api-v1.json`，并在同一次修改中更新 `docs/api/`；不要通过放宽测试或删除断言来绕过。
+
+### 7.4 数据库脚本
+
+测试每次建库都会执行 `schema.sql` 和 `seed.sql`，所以表结构、索引、种子数据改动后至少运行：
+
+```bash
+uv run pytest -m 'not e2e and not stress'
+```
+
+这会真实执行所有 mapper SQL 和建表脚本。`schema.sql` 以 MySQL 8 为目标版本，不是幂等脚本；测试通过独立数据库避免重复执行。
+
+## 8. CI 与部署门禁
+
+`.github/workflows/backend-tests.yml` 在以下场景运行：
+
+- PR 修改 `server/**`、`judge-protocol/**`、`judge-core/**`、`judge-agent/**`、`server-tests/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**` 或工作流自身；
+- 手动 `workflow_dispatch`；
+- 被 `deploy-server.yml` 通过 `workflow_call` 调用。
+
+| job | 内容 |
+| --- | --- |
+| `build` | `./mvnw -B -Dmaven.test.skip=true package`，上传 server/agent jar |
+| `api` | 下载 jar，执行 `uv run pytest -m 'not e2e and not stress'` |
+| `e2e` | 下载 jar，执行 `uv run pytest -m e2e` |
+| `stress` | 下载 jar，执行 `uv run pytest -m stress` |
+
+三个测试 job 都运行在 `ubuntu-24.04`，使用 Temurin JDK 21、uv、Docker 和仓库内的 `install-isolate` action；测试前执行 `uv sync --frozen`。三个 job 都会执行 `install-isolate`，但实际只有 `e2e` 用例依赖真实 Isolate。`api`、`e2e`、`stress` 在 `build` 之后并行执行；CI 中测试报告写入 `server-tests/reports/`，日志目录 `.artifacts/` 和报告会以 `if: always()` 上传为 artifact。
+
+`deploy-server.yml` 在 `main` 分支相关路径变化或手动触发时运行，先通过 `workflow_call` 调用 `backend-tests.yml`；`deploy` job 使用 `needs: test`，只有 `api`、`e2e`、`stress` 全部通过才会在部署机构建、替换 jar、重启 `ioj.service` 并做健康检查，失败时恢复上一版 jar。PR 和手动运行 `backend-tests.yml` 只跑测试，不部署。部署步骤和 Secrets 见 [部署与运维 §9.1](04-deployment.md#91-ci-部署)。
+
+> `stress/test_rate_limits.py` 会并发放大验证码签发限额的 check-then-insert 竞态。当前 `CaptchaService.issue` 先查询计数再插入，未做原子化；后端未修复时该用例可能失败并阻止部署。修复实现后应保持断言不变，不要通过放宽限额断言或移除 CI 用例来绕过。
+
+## 9. 排障
+
+以下命令除非特别说明，均在 `server-tests` 目录执行；需要修改 jar 或仓库文件时回到仓库根目录。
+
+### 9.1 现象：Docker 不可用或 MySQL 容器启动失败
+
+**可能原因**
+
+- 当前用户不在 `docker` 组，或 Docker daemon 未启动；
+- Docker 端口被占用，或镜像拉取失败；
+- 外部 MySQL 地址、账号或权限不正确。
+
+**处理**
+
+1. 确认 Docker 可用：`docker info --format '{{.ServerVersion}}'`。
+2. 用户刚加入 `docker` 组时重新登录，或在当前 shell 用 `sg docker -c 'uv run pytest -m "not e2e and not stress"'`。
+3. 仍不可用时改用外部 MySQL：设置 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD`。
+4. 容器模式失败时查看 `docker compose` 日志；测试会自动选择空闲端口，通常不需要手动改端口。
+
+**验证**
+
+```bash
+cd server-tests
+uv run pytest api/test_api_flow.py -q
+```
+
+### 9.2 现象：e2e 报 Isolate 权限错误或启动失败
+
+**可能原因**
+
+- 当前用户不在 `isolate` 组，`/usr/bin/isolate` 不可执行；
+- `isolate.service` 未启动或 cgroup 委派失败；
+- Agent 找不到 Isolate，或编译工具不在 Isolate 可见的路径中。
+
+**处理**
+
+1. 按 [Isolate 沙箱运维](06-isolate.md) 安装并检查 `isolate --check-config`。
+2. 执行 `sudo usermod -aG isolate "$(id -un)"`，重新登录；当前 shell 用 `sg isolate -c 'uv run pytest -m e2e'`。
+3. 确认 `systemctl is-active isolate.service` 为 `active`。
+4. 需要非默认路径时设置 `IOJ_TEST_ISOLATE_BINARY`；工具链不在系统目录时设置 `IOJ_TEST_AGENT_PATH`。
+
+**验证**
+
+```bash
+cd server-tests
+sg isolate -c 'isolate --check-config'
+sg isolate -c 'uv run pytest -m e2e'
+```
+
+### 9.3 现象：server 或 agent 启动超时
+
+**可能原因**
+
+- jar 不存在或过期，自动构建失败；
+- JDK 版本不对，或 `JAVA_HOME` 指向了错误的 Java；
+- 数据库连接失败，或临时配置中的端口被占用；
+- Agent 的工具链探测失败，以退出码 `78` 拒绝启动。
+
+**处理**
+
+1. 在仓库根目录手动构建：`./mvnw -B -Dmaven.test.skip=true package`。
+2. 修改主代码后用 `IOJ_TEST_REBUILD=1` 强制重建；需要固定 jar 时设置 `IOJ_TEST_SERVER_JAR` / `IOJ_TEST_AGENT_JAR`。
+3. 查看 `server-tests/.artifacts/<run-id>/<name>/server.log` 或 `agent.log` 的尾部。
+4. Agent 启动失败时检查 `g++`、`gcc`、`javac`、`java`、`python3` 是否可用，以及 Isolate 路径是否正确。
+
+**验证**
+
+```bash
+cd server-tests
+IOJ_TEST_REBUILD=1 uv run pytest api/test_api_flow.py -q
+```
+
+### 9.4 现象：OpenAPI 测试报告 drift
+
+**可能原因**
+
+Controller、DTO、校验注解或安全配置变化后，没有同步 `openapi/ioj-api-v1.json`。
+
+**处理**
+
+1. 运行 `uv run pytest api/test_openapi.py -q`，阅读 DeepDiff 输出。
+2. 确认变更符合预期后更新 `openapi/ioj-api-v1.json`。
+3. 同一次修改中更新 `docs/api/` 对应接口文档。
+4. 不要删除断言或放宽比较范围来消除 drift。
+
+**验证**
+
+```bash
+cd server-tests
+uv run pytest api/test_openapi.py -q
+```
+
+### 9.5 现象：stress 的验证码并发限流用例失败
+
+**可能原因**
+
+`CaptchaService.issue` 先查询最近一分钟/一小时的签发数量，再插入新记录，两步之间没有锁或原子计数；并发请求可能同时通过检查。`stress/test_rate_limits.py` 用 10 个并发请求验证限额 2，会把该竞态暴露为 `captcha issuance limit was violated`。
+
+**处理**
+
+修复后端限额实现（例如在事务中加锁、使用原子计数或数据库约束）；修复前不要把失败当成测试环境问题，也不要通过放宽断言或从 CI 移除该用例来绕过。
+
+**验证**
+
+```bash
+cd server-tests
+uv run pytest stress/test_rate_limits.py -q
+```
+
+## 10. 维护约定
+
+- 测试目录、依赖、fixture、标记、环境变量或 CI 测试流程变化时，同步更新本文档。
+- 修改 `pyproject.toml` 依赖后在 `server-tests` 目录运行 `uv lock` 并提交 `uv.lock`；CI 使用 `uv sync --frozen`，锁文件不一致会失败。
+- 测试专用环境变量以本文档为准；部署和运行时环境变量见 [部署与运维](04-deployment.md)，不要在两处重复维护默认值。
+- `schema.sql` / `seed.sql` 变化时，除了更新 [数据库设计](02-database.md)，还要跑一遍 API/judge 用例，因为测试会在真实 MySQL 8 上执行它们。
+- 接口或 DTO 变化时，同步更新 `openapi/ioj-api-v1.json` 和 `docs/api/`。
+- 新增文档或调整本文档标题后，更新 [后端文档索引](README.md) 和 [文档总索引](../README.md) 中的链接。
+
+## 相关文档
+
+- [开发指南](05-development.md)
+- [判题设计](03-judge.md)
+- [Isolate 沙箱运维](06-isolate.md)
+- [部署与运维](04-deployment.md)
+- [数据库设计](02-database.md)
+- [后端文档索引](README.md)

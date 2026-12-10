@@ -54,11 +54,12 @@ docs/
 | [server/02-database.md](server/02-database.md) | 后端、运维 | ER 图、表结构、枚举、索引、事务、容量估算、初始化与备份 |
 | [server/03-judge.md](server/03-judge.md) | 后端、运维、出题者 | 状态机、执行位置、沙箱参数、语言配置、Special Judge 实现 |
 | [server/04-deployment.md](server/04-deployment.md) | 运维 | 环境要求、建库、环境变量总表、systemd/Nginx、备份恢复、升级回滚、上线检查 |
-| [server/05-development.md](server/05-development.md) | 开发 | 分层约定、新增接口/语言、替换沙箱或判题流程、数据库脚本规则、测试、框架注意事项、已知简化 |
+| [server/05-development.md](server/05-development.md) | 开发 | 分层约定、新增接口/语言、替换沙箱或判题流程、数据库脚本规则、测试入口、框架注意事项、已知简化 |
 | [server/06-isolate.md](server/06-isolate.md) | 运维 | Isolate 安装、cgroup、权限、实际命令、手工验证、容量与排障 |
 | [server/07-judge-agent.md](server/07-judge-agent.md) | 运维、后端 | Agent 启动校验、构建、key、配置、systemd、多节点、排障、安全 |
 | [server/08-special-judge.md](server/08-special-judge.md) | 出题者、后端 | Checker 适用场景、文件协议、退出码、限制、本地测试、上传 |
 | [server/09-catalog-sync.md](server/09-catalog-sync.md) | 运维、后端 | clist.by 外部题库同步、字段映射、增量水位、全量重建、排障 |
+| [server/10-testing.md](server/10-testing.md) | 后端、运维 | Python pytest 黑盒测试：目录、前置条件、fixture、标记、CI、排障 |
 
 ## 4. 文档规范
 
@@ -81,7 +82,7 @@ docs/
 | 你的角色 | 建议顺序 |
 | --- | --- |
 | 前端开发 | [根 README](../README.md) 了解功能 → [API 通用约定](api/README.md) → [前端 API 索引](api/frontend/README.md) → 按页面跳转领域文档 |
-| 后端开发 | [后端总览](server/README.md) 跑起来 → [架构设计](server/01-architecture.md) → [数据库设计](server/02-database.md) → [判题设计](server/03-judge.md) → [开发指南](server/05-development.md) |
+| 后端开发 | [后端总览](server/README.md) 跑起来 → [架构设计](server/01-architecture.md) → [数据库设计](server/02-database.md) → [判题设计](server/03-judge.md) → [开发指南](server/05-development.md) → [后端测试](server/10-testing.md) |
 | 判题机运维 | [部署与运维](server/04-deployment.md) → [Isolate 沙箱运维](server/06-isolate.md) → [判题 Agent 部署与运维](server/07-judge-agent.md) → [内部判题 API](api/judge/README.md) |
 | 出题者 | [自定义判题器](server/08-special-judge.md) → [题目与测试数据 API](api/frontend/03-problems.md) |
 | 外部题库维护 | [外部题库同步](server/09-catalog-sync.md) → [数据库设计](server/02-database.md) |
@@ -93,6 +94,7 @@ docs/
 - 表结构、索引或迁移脚本变化时，同时更新 [数据库设计](server/02-database.md) 与 `server/src/main/resources/db/schema.sql`。
 - 配置项、默认值或环境变量变化时，更新 [部署与运维](server/04-deployment.md) 的环境变量总表；其他文档只链接，不复制默认值。
 - 核心流程、状态机或协议变化时，更新 [判题设计](server/03-judge.md) 与 [内部判题 API](api/judge/01-internal-api.md)。
+- 测试目录、依赖、fixture、标记或 CI 测试流程变化时，更新 [后端测试](server/10-testing.md)。
 - 新增、重命名或删除文档时，在同一次修改中更新本索引和所有相对链接。
 - 文档规范变化时，同步更新 `docs/spec/` 各章节（含 `server/`、`client/` 子目录）、[文档规范索引](spec/README.md) 与本索引，并检查现有文档是否与新规范冲突。
 - 文档中不得出现真实密码、令牌、密钥、连接凭据、用户邮箱或个人信息；示例统一使用 `<token>`、`<password>`、`<host>` 等占位符。

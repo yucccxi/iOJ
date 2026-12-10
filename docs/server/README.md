@@ -141,25 +141,15 @@ curl -s -X POST http://localhost:8080/api/v1/admin/judge-keys \
 
 ### 3.4 运行测试
 
-后端测试在 `server-tests/`（Python 3.12+ + pytest），不参与 Maven reactor。完整的前置条件、目录结构和 fixture 说明见 [开发指南 §6](05-development.md#6-测试)。
+后端测试在 `server-tests/`（Python 3.12+ + pytest），不参与 Maven reactor。完整的前置条件、目录结构、fixture、标记和 CI 说明见 [后端测试](10-testing.md)。
 
 ```bash
 cd server-tests
 uv sync --frozen
-
-# API、内部协议、租约/队列等，不需要真实 Isolate
 uv run pytest -m 'not e2e and not stress'
-
-# 真实 Isolate 端到端
-uv run pytest -m e2e
-
-# 并发与压力
-uv run pytest -m stress
 ```
 
-- 默认用 Docker 启动 MySQL 8；也可用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL。
-- 测试启动真实 server/agent 进程；jar 缺失时会自动构建，修改主代码后设置 `IOJ_TEST_REBUILD=1` 重建。
-- `uv run pytest` 会执行全部用例（含 e2e/stress），本地未安装 Isolate 时不要直接运行。
+默认用 Docker 启动 MySQL 8；`e2e` 用例还需要真实 Isolate。外部 MySQL、`e2e` / `stress` 命令和常见问题见 [后端测试](10-testing.md)。
 
 ## 4. 数据库与配置
 
@@ -230,7 +220,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
 | 多个实例间登录互相 `401` | 各实例的 `IOJ_JWT_SECRET` 必须一致 |
 | 上传较大的测试数据失败 | `1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 是请求体过大，调大 Nginx 的 `client_max_body_size`；同时检查 `${IOJ_TESTCASE_ROOT}` 磁盘容量 |
-| 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [开发指南 §6](05-development.md#6-测试) |
+| 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [后端测试](10-testing.md) |
 
 ## 相关文档
 
@@ -243,5 +233,6 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 - [判题 Agent 部署与运维](07-judge-agent.md)
 - [自定义判题器](08-special-judge.md)
 - [外部题库同步](09-catalog-sync.md)
+- [后端测试](10-testing.md)
 - [前端 API 文档](../api/frontend/README.md)
 - [内部判题 API](../api/judge/README.md)
