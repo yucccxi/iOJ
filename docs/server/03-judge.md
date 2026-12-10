@@ -49,7 +49,7 @@ stateDiagram-v2
 `judge-core` 只有一个引擎实现 `IsolateJudgeEngine`，它固定使用 `IsolateSandbox`，Agent 没有其他执行引擎可选，也没有本机进程或无沙箱回退。Isolate 不可用时，Agent 在启动自检或判题阶段失败，而不是改用其他方式执行用户代码。
 
 - 主服务器没有本地判题 worker 或执行引擎；服务端调度配置见 `ServerJudgeProperties`。
-- server 测试不启动本地判题：提交后只验证 `PENDING` 和接口行为；远程协议由 `DistributedJudgeIntegrationTest` 覆盖，执行相关覆盖集中在 `judge-core` 的 Isolate 单元测试和 `judge-agent` 测试。
+- server 端流程测试不启动 Agent：提交后只验证 `PENDING` 和接口行为；内部协议、Agent 启动、claim/租约/队列由 `server-tests/judge/` 覆盖；真实 Isolate 的编译、运行、判题器与缓存链路由带 `e2e` 标记的用例覆盖。
 - **自定义判题器（Special Judge）在 Isolate 沙箱中执行**。Agent 本地 `ioj.judge.checker.enabled=false` 时，带 `checker_code` 的题目返回 `CHECKER_ERROR`（见 §9），不会退回文本比对。
 
 ### 2.1 代码分层

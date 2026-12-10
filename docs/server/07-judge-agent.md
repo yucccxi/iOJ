@@ -53,7 +53,7 @@ GET /internal/judge/config（key 认证）
 在仓库根目录：
 
 ```bash
-./mvnw -DskipTests clean package
+./mvnw -Dmaven.test.skip=true clean package
 ls judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar
 ```
 

@@ -29,6 +29,7 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 │   ├── AgentRunner / AgentTaskMapper / AgentProperties
 │   ├── TestcaseCache / TestcaseZipReader
 │   └── HttpJudgeAgentClient
+├── server-tests/            # Python + pytest 黑盒测试（api / judge / stress）
 └── server/                  # Web API + 数据库 + 调度
     └── me.iynotuo.judge
         ├── ServerApplication.java
@@ -43,7 +44,7 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
                              JudgeKeyService / JudgeNodeService
 ```
 
-`server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置。
+`server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置。`server-tests` 是独立的 Python 测试工程，不参与 Maven 构建。
 
 分层职责：
 
@@ -104,7 +105,7 @@ public ApiResponse<ProblemStatsVO> stats(@PathVariable Long id) {
 
 5. **Security**：`GET /api/v1/problems/{id}` 由 `/api/v1/problems/*` 放行，但该规则只匹配单段路径；新增 `/api/v1/problems/{id}/stats` 这类两段接口时，必须在 `SecurityConfig` 显式加规则，并放在更宽的规则之前。否则该接口默认要求登录，匿名请求返回 `401`。
 
-6. **测试**：在 `ApiFlowIntegrationTest` 里加断言，或新建 `*Test` 类（见第 6 节）。
+6. **测试**：在 `server-tests/api/` 下新增或扩展现有 `test_*.py`；接口流程可参考 `test_api_flow.py`，权限矩阵参考 `test_security_matrix.py`，OpenAPI 变更跑 `test_openapi.py`（见第 6 节）。
 
 ## 3. 新增一门语言
 
@@ -148,93 +149,78 @@ ioj:
 
 ## 5. 数据库脚本规则
 
-- `schema.sql` 必须**同时能在 MySQL 8 和 H2(MySQL 模式) 执行**：
-  - 不用 `ENGINE/CHARSET/COMMENT`，索引用独立 `CREATE INDEX`；
-  - 不用 `GROUP_CONCAT`、`JSON_*`、窗口函数等 MySQL 专有/较新的函数（SQL 里用得少，尽量用标准 SQL）；
-  - 唯一约束用 `CONSTRAINT xxx UNIQUE (...)`。
+- `schema.sql` 以 **MySQL 8** 为目标版本，`server-tests` 会在真实 MySQL 8 上执行它；建表语句不带 `ENGINE/CHARSET/COMMENT`，库级字符集由 `CREATE DATABASE ... utf8mb4` 指定。
 - 改表时同步更新 `schema.sql` 与 `02-database.md`。
-- 判题 claim 使用内存队列 + `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS，不再使用 `PENDING` 范围的 `SELECT ... FOR UPDATE`，也无须 `SKIP LOCKED`。H2 仍可运行现有测试；MySQL 默认隔离级别下的并发回归由 `MySqlClaimConcurrencyIntegrationTest` 通过 Testcontainers 覆盖。
-- Mapper 的 SQL 也要照顾 MySQL：`CAST(NULL AS BIGINT)` 在 H2 能过、**MySQL 会直接语法错误**（生产环境 500，而集成测试全绿）。需要占位空列时写 `NULL AS column_alias`，或 `CAST(NULL AS SIGNED)`；字符/整数类型可以正常用 `CAST(NULL AS CHAR(n))` / `CAST(NULL AS INTEGER)`。
+- 判题 claim 使用内存队列 + `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS，不使用 `PENDING` 范围的 `SELECT ... FOR UPDATE`，也无须 `SKIP LOCKED`。MySQL 默认隔离级别下的并发回归由 `server-tests/judge/test_claim_concurrency.py` 覆盖。
+- Mapper SQL 直接在 MySQL 8 上执行：`CAST(NULL AS BIGINT)` 会语法错误，需要占位空列时写 `NULL AS column_alias` 或 `CAST(NULL AS SIGNED)`；字符/整数类型可用 `CAST(NULL AS CHAR(n))` / `CAST(NULL AS INTEGER)`。测试会真实执行所有 mapper SQL。
 
 ## 6. 测试
 
+后端测试已从 Maven 工程迁移到 `server-tests/`：Python 3.12+ + pytest 黑盒测试，直接启动打包后的 server/agent 进程，不再使用 JUnit 或 H2。Maven 只负责构建，`./mvnw test` 不包含后端测试。
+
+### 6.1 运行测试
+
+前置条件：
+
+- JDK 21（构建 server/agent jar）和仓库自带的 `./mvnw`；
+- Python 3.12+ 与 [uv](https://docs.astral.sh/uv/)；
+- Docker（默认启动 MySQL 8 容器），或通过 `IOJ_TEST_DB_HOST` / `IOJ_TEST_DB_PORT` / `IOJ_TEST_DB_USER` / `IOJ_TEST_DB_PASSWORD` 指向外部 MySQL；
+- 只有 `e2e` 用例需要真实 Isolate（安装见 [06-isolate.md](06-isolate.md)）；`test_agent_bootstrap.py` 用假 Isolate 验证拒绝启动路径。
+
 ```bash
-# 在仓库根目录执行
-./mvnw test                                  # 全部模块（H2 内存库，无需 MySQL）
+cd server-tests
+uv sync --frozen
 
-# 只跑 server 的接口流程
-./mvnw -pl server -am test -Dtest=ApiFlowIntegrationTest \
-  -Dsurefire.failIfNoSpecifiedTests=false
+# API、内部协议、租约/队列等，不依赖真实 Isolate
+uv run pytest -m 'not e2e and not stress'
 
-# 并发 claim 的 MySQL 回归（需要 Docker；无 Docker 会自动跳过）
-./mvnw -pl server -am test -Dtest=MySqlClaimConcurrencyIntegrationTest \
-  -Dsurefire.failIfNoSpecifiedTests=false
+# 真实 Isolate 端到端（四语言、判题器、输出比对、缓存）
+uv run pytest -m e2e
+
+# 并发与压力
+uv run pytest -m stress
 ```
 
-现有测试：
+- `uv run pytest` 默认执行全部用例（含 e2e/stress）；本地没有 Docker 或 Isolate 时不要直接跑。
+- 测试在 `support/server.py` 中按需构建 jar：jar 不存在时执行 `./mvnw -q -Dmaven.test.skip=true package`。修改主代码后设置 `IOJ_TEST_REBUILD=1` 强制重建，或先手动打包。
+- 测试进程、server/agent 日志和 testcase 根目录在 `server-tests/.artifacts/<runid>/`；该目录已被 gitignore。
+- 需要固定 Isolate 路径时设置 `IOJ_TEST_ISOLATE_BINARY`。
 
-| 测试 | 覆盖内容 |
+### 6.2 测试组织
+
+| 目录/文件 | 覆盖内容 |
 | --- | --- |
-| `ServerApplicationTests` | Spring 上下文可启动（含所有 Mapper XML 解析） |
-| `JwtTokenProviderTest` | 签发/解析、token 版本、篡改、换密钥、过期、弱密钥拒绝 |
-| `JudgeProtocolTest` | 位于 `judge-protocol`：`JudgeTask` / `JudgeResult` / bootstrap JSON round-trip、空列表归一化和协议版本 |
-| `JudgeLeaseReaperTest` | 位于 `server`：过期租约重排队与达到 `max-attempts` 后失败 |
-| `PendingSubmissionQueueTest` | 位于 `server`：内存队列有序、去重、并发消费者不重复取 id |
-| `PendingSubmissionRecoveryTest` | 位于 `server`：启动时恢复过期租约并重建 PENDING 队列 |
-| `MySqlClaimConcurrencyIntegrationTest` | 位于 `server`：真实 MySQL/Testcontainers 下多 Agent 并发 claim 无死锁、无重复；无 Docker 自动跳过 |
-| `MySqlResultDeleteIntegrationTest` | 位于 `server`：真实 MySQL/Testcontainers 下 ACCEPTED 结果回报与题目删除并发，确认不出现 500 死锁（允许 200/404/409）；无 Docker 自动跳过 |
-| `SubmissionServiceTest` | 位于 `server`：提交计数、题目消失时不插入提交 |
-| `OutputComparatorTest` / `IsolateMetaTest` / `ProgramAnswerCheckerTest` / `IsolateSandboxCommandTest` | 位于 `judge-core`：输出比对、Isolate meta、判题器退出码映射、isolate 命令行 |
-| `AgentTaskMapperTest` | 位于 `judge-agent`：协议任务 → JudgeContext、JudgeOutcome → JudgeResult |
-| `AgentBootstrapTest` | 位于 `judge-agent`：启动配置拉取、协议校验、工具链探测、缺失语言拒绝启动 |
-| `HttpJudgeAgentClientTest` / `AgentRunnerTest` | 位于 `judge-agent`：HTTP 协议与鉴权、单测试用例 ZIP 解析、任务心跳间隔、claim → 执行 → 回报循环 |
-| `TestcaseCacheTest` | 位于 `judge-agent`：按 testcase 缓存、哈希变化重下、LRU 淘汰、哈希不一致拒绝、损坏缓存重下、禁用缓存直接下载 |
-| `FileSystemTestcaseRepositoryTest` | 位于 `server`：manifest、随机 bundle、单测试用例 ZIP、替换/删除、并发读写和题目目录清理 |
-| `JudgeAgentApplicationTest` | 位于 `judge-agent`：Spring 上下文、配置绑定和 Agent Bean 装配 |
-| `ApiFlowIntegrationTest` | 注册（返回 token 并写入 `last_login_at`）→登录→建题→传测试点→匿名列表→提交 Java 代码→验证提交保持 `PENDING`→权限裁剪；不执行本地判题 |
-| `OpenApiSpecificationTest` | 生成 OpenAPI schema 并与 `openapi/ioj-api-v1.json` 比对；注册响应类型为 `ApiResponseRegisterResponse` |
-| `DistributedJudgeIntegrationTest` | 管理员 key、节点心跳、claim、`testcaseRefs`、单测试用例 ZIP、任务心跳、结果回报、重复结果幂等、旧 token 拒绝、租约回收；覆盖 server 远程协议 |
-| `AdminModerationIntegrationTest` | 测试点单个/批量增删查、题目审核上下架、后台用户搜索、封禁后旧 token 立即失效 |
-| `CheckerIntegrationTest` | 判题器源码的读/写/清空、匿名与越权拒绝、题目详情只暴露 `hasChecker`；server 只存储源码，不执行 checker |
-| `ProgramAnswerCheckerTest` | 判题器退出码 0/1/2/其他、超时、崩溃、内存超限、编译失败、缺少二进制（假 Sandbox，无需 isolate） |
-| `IsolateSandboxCommandTest` | isolate 命令行（顺序与两位小数格式）与宿主机到 `/box` 的路径翻译 |
-| `AdminMetaIntegrationTest` | 标签/scope 字典的增删改、重复处理、使用量统计、外部题 scope 重命名传播、保留 scope `LOCAL` 保护、删除保护与 `force=true` |
-| `LimitConfigIntegrationTest` | `max-testcase-bytes` / `max-code-length` 来自配置：边界值通过、超一字节/一字符拒绝 |
-| `EmailVerificationIntegrationTest` | 发码接口返回有效期/冷却、冷却内重发、每小时上限、无码/错码/正码注册、一次性消费、输错上限作废、过期拒绝、已注册邮箱拒绝；用假 `EmailCodeSender` 捕获验证码，不连 SMTP |
-| `PasswordResetIntegrationTest` | 找回密码全链路：发码、未注册邮箱 `2001`、被封账号 `2004`、码与用途隔离、一次性消费、输错上限作废、新密码规则；直接插入带已知 BCrypt 的账号，验证"旧密码 401 / 新密码 200 / 旧 token 失效" |
-| `TokenVersionIntegrationTest` | 修改密码使所有旧 token 失效；`POST /auth/logout-all` 使旧 token 失效并返回当前设备的新 token |
-| `CaptchaIntegrationTest` | 图形验证码签发、登录/发码接入、purpose 绑定、一次性消费 |
-| `CaptchaRateLimitIntegrationTest` | 单 IP 申请图形验证码的分钟窗口限流 |
+| `api/` | 公共 HTTP API：注册登录、JWT、图形/邮箱验证码、统一题库/外部题库、题目与测试点、判题器、提交、管理员、限额、权限矩阵 |
+| `api/test_openapi.py` | 启动启用 OpenAPI 的 server，对比 `/v3/api-docs` 与 `openapi/ioj-api-v1.json`，并验证静态契约可访问 |
+| `judge/test_internal_protocol.py` | 内部协议：claim、测试用例下载与 SHA-256、心跳、结果回报、重复回报、release、鉴权 |
+| `judge/test_agent_bootstrap.py` | Agent 启动：协议配置、工具链探测、缺少 Isolate 拒绝启动 |
+| `judge/test_claim_concurrency.py` | 20 个消费者并发 claim，确认无重复、无死锁 |
+| `judge/test_lease_reaper.py` / `test_pending_queue.py` / `test_queue_recovery.py` | 租约回收、内存队列顺序/去重、server 重启后的 PENDING/租约恢复 |
+| `judge/test_judge_e2e.py`、`test_program_checker.py`、`test_output_comparator.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：CPP/C/PYTHON3/JAVA AC、WA/CE/RE/TLE、Special Judge、输出比对、缓存刷新、命令行限额 |
+| `stress/` | 热点接口并发、提交突发、验证码/限流并发 |
 
-server 已移除本地判题测试和本地 worker：`./mvnw -pl server -am test` 只验证 Web/数据库/远程协议，不需要本机安装 `javac`、`g++` 或 Isolate。执行链路的自动化覆盖集中在 `judge-core` 的 Isolate 单元测试（`IsolateSandboxCommandTest`、`IsolateMetaTest`、`ProgramAnswerCheckerTest`）和 `judge-agent` 测试（claim → 执行 → 回报，使用 fake engine）；仓库不包含依赖真实 Isolate 的端到端自动化测试，真实沙箱验证见 [06-isolate.md](06-isolate.md) §7、§8。
+标记：`api`、`judge`、`e2e`、`stress`、`mysql`、`isolate`、`slow`；`-m` 可组合筛选。
 
-### 6.1 调度队列边界
+### 6.3 测试基础设施
+
+- `conftest.py` 负责会话级 MySQL、假 SMTP（`aiosmtpd`）、`ServerFactory` 和常用 fixture；每个 server 使用独立数据库 `ioj_test_<runid>_<name>`，启动时执行 `schema.sql` 与 `seed.sql`。
+- `support/server.py` 生成 server 的临时 YAML 配置，并用 `java -jar` 启动进程；`ServerOptions` 控制验证码、邮件、OpenAPI、自动发布、租约、reaper、限额等配置。
+- 常用 server fixture：
+  - `default_server`：关闭图形/邮箱验证码，用于大多数 API 流程；
+  - `auth_server`：打开验证码与邮件，SMTP 指向本地假服务，用于注册/找回密码；
+  - `lease_server`：2 秒租约、250 毫秒 reaper，用于租约回收；
+  - `limits_server`：收紧测试点字节数、数量与代码长度，用于限额边界；
+  - `review_server`：关闭自动发布，用于审核可见性；
+  - `protocol_server` / `queue_server` / `stress_server` / `e2e_server`：内部协议、队列、压力与 e2e 场景。
+- 需要特殊配置时用 `server_factory.start(ServerOptions(...))` 启动独立实例，不要修改全局 fixture；需要独立数据时用 `clean_db` 或独立数据库，避免断言总数时互相干扰。
+- 生产默认行为不变：注册默认需要图形验证码；`default_server` 只是在测试配置中关闭了它，`auth_server` 会显式打开。
+
+### 6.4 调度队列边界
 
 - 当前只支持单个主服务器实例；多实例会让启动恢复和 reaper 互相干扰。
 - 启动恢复只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，等 reaper 在租约到期后处理。
 - 运行时直接执行 SQL 插入 `PENDING` 不会自动进入内存队列，必须重启 server 触发启动恢复；当前没有定期对账。
 - 队列允许存在陈旧 id；claim 的 `markClaimed` 条件更新会在数据库侧丢弃它们。
-
-集成测试的关键配置（`src/test/resources/application-test.yaml`）：
-
-- 每个 Spring 上下文一个独立 H2 内存库（`jdbc:h2:mem:ioj-${random.uuid};MODE=MySQL`），启动时执行 `db/schema.sql`；
-- server 测试不启动判题执行，提交后只断言 `PENDING` 和接口行为；远程协议由 `DistributedJudgeIntegrationTest` 覆盖。
-- `judge-core` 的 Isolate 单元测试和 `judge-agent` 测试独立覆盖命令构造、meta 解析、判题器映射和 Agent 循环，不需要启动 server 或真实 Isolate。
-- 需要独立断言的集成测试类用 `@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:...")` 覆盖数据源，从而拥有独立的 H2 内存库，断言总数时不会互相干扰；代价是每个不同配置都会让 Spring 缓存一个独立上下文。
-- `application-test.yaml` 里 `ioj.email-code.enabled=false`：大多数流程测试只需要一个账号，不必先发码。`EmailVerificationIntegrationTest` 与 `PasswordResetIntegrationTest` 用 `@SpringBootTest(properties = "ioj.email-code.enabled=true")` 单独打开该功能，并用 `@Primary` 的假 `EmailCodeSender` 顶掉 SMTP 实现——测试不碰网络，也不需要真的邮箱。
-- `application-test.yaml` 里 `ioj.captcha.enabled=false`：现有流程测试不需要解图片。`CaptchaIntegrationTest` 与 `CaptchaRateLimitIntegrationTest` 单独打开该功能，并用固定 code generator 让测试可重复。
-- 上线前必须知道：**默认行为是"注册需要验证码"**，只有测试 profile 关掉了它。给别的测试类加注册步骤时，要么沿用 profile 的默认（免验证码），要么像 `EmailVerificationIntegrationTest` 那样显式开开关并捕获验证码。
-
-写新的集成测试时：
-
-```java
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
-class MyFeatureTest {
-    @LocalServerPort int port;
-    // 用 JDK HttpClient + JsonMapper 发请求，避免依赖测试专用 HTTP 客户端 API
-}
-```
 
 ## 7. 前端与辅助工具
 
@@ -255,24 +241,22 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 
 | 主题 | 说明 |
 | --- | --- |
-| Spring Boot 4 测试注解 | `@WebMvcTest`、`@AutoConfigureMockMvc` 已移到 `org.springframework.boot.webmvc.test.autoconfigure`；`TestRestTemplate` 在 `org.springframework.boot.resttestclient`。本项目集成测试直接用 JDK `HttpClient`，不受影响 |
 | Jackson 3 | Boot 4 默认使用 Jackson 3（包名 `tools.jackson.*`）。DTO 用 record 即可；`JsonNode.asString()` 替代了 `asText()` |
 | jjwt | `jjwt-jackson` 依赖 Jackson 2（`com.fasterxml.*`），与 Jackson 3 共存无冲突，只用于 JWT 内部序列化 |
 | Spring Security 7 | 无 `WebSecurityConfigurerAdapter`；用 `SecurityFilterChain` Bean。没有配 `UserDetailsService`，因此在 `ServerApplication` 里排除了 `UserDetailsServiceAutoConfiguration`，避免启动时打印随机密码 |
 | 枚举写入数据库 | MyBatis 默认 `EnumTypeHandler` 存 `name()`，读取按名字映射，所以枚举改名等于要重建数据，**不得随意重命名** |
 | LocalDateTime | MyBatis 自动映射 `DATETIME`；Jackson 3 序列化为 ISO-8601，前端按字符串处理即可 |
 | 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，批量插入后需要按唯一键再查一次（参考 `ProblemService` 的样例批量写入） |
-| H2 差异 | `OCTET_LENGTH`、`CONCAT`、`LIMIT ? OFFSET ?`、`FOR UPDATE` 均可用；`ON UPDATE CURRENT_TIMESTAMP`、`GROUP_CONCAT`、`SKIP LOCKED` 不得用 |
 | 事务 + 长任务 | `JudgeTaskService.claim` 和 `JudgeResultService.apply` 都使用短事务；Agent 在事务外执行判题。`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
 | 事务 + 抛异常 | 想让"失败也要留痕"的写入（例如验证码输错次数）不被外层事务回滚，必须走**另一个 Bean** 的 `@Transactional(propagation = REQUIRES_NEW)`（见 `EmailCodeAttemptRecorder`）。同一个类里自调用不会经过代理，`REQUIRES_NEW` 等于没写 |
-| 邮件 | `spring-boot-starter-mail` 只在设置了 `spring.mail.host` 时才会创建 `JavaMailSender`；`ioj.email-code.enabled=true` 的上下文必须有这个 Bean，否则启动即失败（有意的 fail-fast）。发信逻辑藏在 `EmailCodeSender` 接口后面，测试用假实现替换 |
+| 邮件 | `spring-boot-starter-mail` 只在设置了 `spring.mail.host` 时才会创建 `JavaMailSender`；`ioj.email-code.enabled=true` 的上下文必须有这个 Bean，否则启动即失败（有意的 fail-fast）。发信逻辑藏在 `EmailCodeSender` 接口后面，测试使用本地假 SMTP 服务接收邮件，不连真实邮箱 |
 
 ## 9. 代码风格与协作
 
 - 4 空格缩进；类/方法命名用英文，注释与用户可见文案用中文。
 - 一个文件一个公开类；Controller 按资源聚合，不得按一个接口一个类的方式拆分。
 - 新增错误码加到 `ErrorCode`（业务号段：用户 2xxx、题目 3xxx、提交 4xxx）。
-- 提交前在仓库根目录跑 `./mvnw test`；改 SQL 时同时跑集成测试（它会真的执行所有 mapper）。
+- 提交前先执行 `./mvnw -B -Dmaven.test.skip=true package`，再在 `server-tests` 下跑 `uv run pytest -m 'not e2e and not stress'`；改 SQL 时至少跑这组 API/judge 用例（测试会真实执行所有 mapper 和 `schema.sql`）。
 - Git 提交信息建议：`feat(problem): 支持按标签筛选`、`fix(judge): 修复 Java 超时判定`。
 - 前端字段变更属于破坏性变更，需同步更新 [前端 API 文档](../api/frontend/README.md)。
 

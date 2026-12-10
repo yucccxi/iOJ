@@ -13,7 +13,7 @@
 | --- | --- |
 | 前端 Base URL | `http://<host>:8080/api/v1` |
 | 内部判题 Base URL | `http://<host>:8080/internal/judge`；不经过 `/api/v1` |
-| OpenAPI | 构建后发布在 `/openapi/ioj-api-v1.json`；接口变更后运行 `OpenApiSpecificationTest` 并提交 `openapi/ioj-api-v1.json`，前端用 `openapi-typescript` 生成类型 |
+| OpenAPI | 构建后发布在 `/openapi/ioj-api-v1.json`；接口变更后在 `server-tests` 下运行 `uv run pytest api/test_openapi.py`，按测试输出的 diff 确认并更新 `openapi/ioj-api-v1.json`，前端用 `openapi-typescript` 生成类型 |
 | 请求格式 | 有请求体时使用 `Content-Type: application/json`，UTF-8 |
 | 字段命名 | JSON 使用 camelCase，大小写敏感；请求体里多传的字段会被忽略 |
 | 成功 HTTP 状态 | 所有业务成功都返回 `200`，包括创建与删除；不使用 `201` / `204` |

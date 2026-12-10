@@ -8,7 +8,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `server/src/main/resources/db/schema.sql` | 建表脚本。使用可移植语法，MySQL 8 与 H2(MySQL 模式) 都能直接执行（测试就是这么跑的） |
+| `server/src/main/resources/db/schema.sql` | 建表脚本。目标版本 MySQL 8；`server-tests` 会在真实 MySQL 8 上执行该脚本 |
 | `server/src/main/resources/db/seed.sql` | 初始管理员（admin / admin123456，首次启动后立即修改密码）、常用标签与保留 scope `LOCAL` |
 
 以下命令在**仓库根目录**执行：
@@ -19,7 +19,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/schema.sql
 mysql -uioj -p ioj < server/src/main/resources/db/seed.sql
 ```
 
-> `schema.sql` 里没有 `ENGINE/CHARSET` 子句，是为了让 H2 也能执行。生产库请在 `CREATE DATABASE` 时指定 `utf8mb4`。
+> `schema.sql` 里没有 `ENGINE/CHARSET` 子句；库级字符集请在 `CREATE DATABASE` 时指定 `utf8mb4`。
 >
 > `seed.sql` 使用 `INSERT IGNORE`，可以重复执行；`schema.sql` 不是幂等的（重复执行会报表已存在）。
 >
@@ -262,7 +262,7 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | 字段 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
 | id | BIGINT | PK, AUTO_INCREMENT | 自增值同时充当“发出顺序” |
-| email | VARCHAR(128) | NOT NULL | 已 `trim` + 小写化的地址；MySQL 大小写不敏感、H2 敏感，归一化保证两边行为一致 |
+| email | VARCHAR(128) | NOT NULL | 已 `trim` + 小写化的地址；不同大小写形式视为同一邮箱，不依赖数据库 collation 做归一化 |
 | purpose | VARCHAR(16) | NOT NULL DEFAULT `'REGISTER'` | 发码用途，见 §3 枚举 |
 | code | VARCHAR(16) | NOT NULL | 6 位数字明文。有效期短且一次性使用，六位数字做哈希等于没哈希，所以不存摘要 |
 | attempts | INT | NOT NULL DEFAULT 0 | 已输错次数；达到 `ioj.email-code.max-attempts` 即作废该行 |

@@ -453,7 +453,7 @@ Java 手工验证有两点要注意：编译必须 `--processes=64`；`javac` / 
 
 ```bash
 # 主服务器（仓库根目录）
-./mvnw -DskipTests package
+./mvnw -Dmaven.test.skip=true package
 IOJ_DB_USER=ioj IOJ_DB_PASSWORD='...' IOJ_JWT_SECRET="$(openssl rand -base64 48)" \
   java -jar server/target/server-0.0.1-SNAPSHOT.jar
 

@@ -14,7 +14,7 @@
 | 鉴权 | 无状态 JWT（jjwt 0.12.6）+ BCrypt 密码哈希 |
 | 邮件 | Spring Mail（Jakarta Mail），注册与找回密码验证码 |
 | 参数校验 | Jakarta Validation |
-| 测试 | JUnit 5 + AssertJ + H2（MySQL 兼容模式）集成测试与 fake sandbox 单元测试；真实 Isolate 通过 06-isolate.md §7/§8 手工验证 |
+| 测试 | Python 3.12+ + pytest（`server-tests/`）：启动真实 server/agent 进程，API/协议测试使用 MySQL 8；`e2e` 使用真实 Isolate，`stress` 覆盖并发与限流 |
 | 评测 | 独立 Judge Agent + Isolate 沙箱；主服务器只负责任务调度与结果落库 |
 
 ## 2. 模块与代码结构
@@ -26,6 +26,7 @@ iOJ/
 ├── judge-core/             # 判题引擎、沙箱、输出比对、Special Judge
 ├── judge-agent/            # 独立判题进程：claim、测试数据缓存、Isolate 执行、结果回报
 ├── server/                 # 主服务器：REST API、数据库、调度
+├── server-tests/           # Python + pytest 黑盒测试（api / judge / stress）
 ├── client/                 # 正式前端（React，开发中）
 ├── scripts/                # clist.by 外部题库同步脚本
 └── docs/                   # 项目文档
@@ -140,47 +141,29 @@ curl -s -X POST http://localhost:8080/api/v1/admin/judge-keys \
 
 ### 3.4 运行测试
 
-```bash
-# 全部模块，使用 H2 内存库，不需要 MySQL
-./mvnw test
+后端测试在 `server-tests/`（Python 3.12+ + pytest），不参与 Maven reactor。完整的前置条件、目录结构和 fixture 说明见 [开发指南 §6](05-development.md#6-测试)。
 
-# 只跑 server 的接口流程（不执行本地判题）
-./mvnw -pl server -am test -Dtest=ApiFlowIntegrationTest \
-  -Dsurefire.failIfNoSpecifiedTests=false
+```bash
+cd server-tests
+uv sync --frozen
+
+# API、内部协议、租约/队列等，不需要真实 Isolate
+uv run pytest -m 'not e2e and not stress'
+
+# 真实 Isolate 端到端
+uv run pytest -m e2e
+
+# 并发与压力
+uv run pytest -m stress
 ```
 
-测试 profile 的关键行为：
-
-- 每个 Spring 上下文使用独立 H2 内存库，启动时执行 `db/schema.sql`。
-- `ioj.email-code.enabled=false`、`ioj.captcha.enabled=false`，注册与登录流程不需要邮件/图形验证码；相关测试类单独打开开关并注入假发送器。
-- server 测试不启动判题执行，提交后只断言 `PENDING` 和接口行为；远程协议由 `DistributedJudgeIntegrationTest` 覆盖，执行覆盖集中在 `judge-core` 的 Isolate 单元测试和 `judge-agent` 测试。
-- `./mvnw -pl server -am test` 不需要本机安装 `javac`、`g++` 或 Isolate。
-
-主要测试类：
-
-| 测试 | 覆盖内容 |
-| --- | --- |
-| `ServerApplicationTests` | Spring 上下文与全部 Mapper XML 可加载 |
-| `JwtTokenProviderTest` | 令牌签发/解析、token 版本、篡改、过期、弱密钥拒绝 |
-| `ApiFlowIntegrationTest` | 注册（返回 token 并写入 `last_login_at`）→登录→建题→传测试点→提交→验证 `PENDING`→字段裁剪；不执行本地判题 |
-| `OpenApiSpecificationTest` | OpenAPI schema 与 `openapi/ioj-api-v1.json` 一致；注册响应为 `ApiResponseRegisterResponse` |
-| `DistributedJudgeIntegrationTest` | key、节点心跳、claim、`testcaseRefs`、单测试用例 ZIP、任务心跳、结果回报、幂等、旧 token 拒绝、租约回收 |
-| `MySqlClaimConcurrencyIntegrationTest` | 真实 MySQL/Testcontainers 下多 Agent 并发 claim 无死锁、无重复；无 Docker 自动跳过 |
-| `PendingSubmissionQueueTest` | 内存待判队列有序、去重、并发消费者不重复取 id |
-| `PendingSubmissionRecoveryTest` | 启动恢复过期租约并重建 PENDING 队列 |
-| `FileSystemTestcaseRepositoryTest` | manifest、随机 bundle、单测试用例 ZIP、替换/删除、并发读写和题目目录清理 |
-| `AdminModerationIntegrationTest` | 测试点增删改查、题目上下架、用户搜索与封禁 |
-| `AdminMetaIntegrationTest` | 标签/scope 字典、重复处理、使用量、`LOCAL` 保护、删除保护 |
-| `CheckerIntegrationTest` | 判题器读写/清空、越权访问、`hasChecker`；server 只存储源码，不执行 checker |
-| `EmailVerificationIntegrationTest` | 发码冷却/每小时上限、注册验证码、一次性消费、输错上限、过期拒绝 |
-| `PasswordResetIntegrationTest` | 找回密码全链路、用途隔离、旧密码/旧 token 失效 |
-| `TokenVersionIntegrationTest` | 修改密码/登出所有设备使旧 token 失效 |
-| `CaptchaIntegrationTest` / `CaptchaRateLimitIntegrationTest` | 图形验证码签发、purpose 绑定、一次性消费、单 IP 限流 |
-| `LimitConfigIntegrationTest` | 测试点字节上限与代码长度上限来自配置 |
+- 默认用 Docker 启动 MySQL 8；也可用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL。
+- 测试启动真实 server/agent 进程；jar 缺失时会自动构建，修改主代码后设置 `IOJ_TEST_REBUILD=1` 重建。
+- `uv run pytest` 会执行全部用例（含 e2e/stress），本地未安装 Isolate 时不要直接运行。
 
 ## 4. 数据库与配置
 
-- 建表脚本：`server/src/main/resources/db/schema.sql`（MySQL 8 与 H2 MySQL 模式通用）。
+- 建表脚本：`server/src/main/resources/db/schema.sql`（目标版本 MySQL 8）。
 - 初始数据：`server/src/main/resources/db/seed.sql`（幂等）。
 - testcase 文件仓库：根目录由 `IOJ_TESTCASE_ROOT` 配置，默认 `./data/testcases`；每道题一个 `{problemId}/` 目录，包含 `manifest.json` 和随机命名的单测试用例 ZIP。
 - testcase 目录必须备份；testcase 内容不在数据库中。
@@ -218,7 +201,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 - 分层：`Controller` → `Service` → `Mapper`；对外 DTO 与数据库实体分离，敏感字段不进入响应。
 - 统一用构造器注入；业务异常抛 `BusinessException(ErrorCode.XXX)`，由全局异常处理器转成统一响应。
 - 新增接口 / 语言 / 评测引擎的步骤见 [开发指南](05-development.md)。
-- 改表结构时同步更新 `db/schema.sql` 与 [数据库设计](02-database.md)；`schema.sql` 必须同时能在 MySQL 8 与 H2（MySQL 模式）执行。
+- 改表结构时同步更新 `db/schema.sql` 与 [数据库设计](02-database.md)；`schema.sql` 以 MySQL 8 为目标版本，`server-tests` 会在真实 MySQL 8 上执行。
 - 文档与代码同一次提交更新：接口行为、字段、错误码、配置项和状态机变化都必须同步更新对应文档。
 
 ## 8. 常见问题
@@ -247,7 +230,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
 | 多个实例间登录互相 `401` | 各实例的 `IOJ_JWT_SECRET` 必须一致 |
 | 上传较大的测试数据失败 | `1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 是请求体过大，调大 Nginx 的 `client_max_body_size`；同时检查 `${IOJ_TESTCASE_ROOT}` 磁盘容量 |
-| 测试环境与线上行为不一致 | 测试使用 H2（MySQL 模式），避免 MySQL 专有语法，详见 [开发指南 §5](05-development.md#5-数据库脚本规则) |
+| 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [开发指南 §6](05-development.md#6-测试) |
 
 ## 相关文档
 

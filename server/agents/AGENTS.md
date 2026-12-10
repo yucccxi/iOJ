@@ -24,9 +24,9 @@ api 文档在 `docs/api/frontend`。如果需要的话你可以用 openapi，在
 
 在规划模式中，你需要协助我编辑文档（以要规划的内容为文件名），放在 `server/agents/agent-maintained/backend-planning` 目录下面。
 
-在编码模式中，你需要根据相应的文档，编辑 `server`，`judge-*`，`tests` 的代码开发完功能后需要补充测试。
+在编码模式中，你需要根据相应的文档，编辑 `server`，`judge-*`，`server-tests` 的代码开发完功能后需要补充测试。
 
-你需要用 Python 在 `tests` 目录下编写测试代码。编写测试代码前请确认虚拟环境。
+你需要用 Python 在 `server-tests` 目录下编写测试代码。编写测试代码前请确认虚拟环境。
 
 测试代码应该尽量覆盖所有链路。需要一定的压力测试。
 
