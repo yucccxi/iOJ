@@ -247,7 +247,7 @@
 | `memoryUsedKb` | integer / null | 该测试点内存峰值（KB） |
 | `message` | string / null | 该测试点结果说明，最多 1024 字符；AC 也可能有值 |
 
-内置比较器：AC 为 `congratulations!`；WA 为 `在第 N 个 token 出错，选手输出：<实际>，期望：<期望>`，空 token 显示 `<空>`，缺失 token 显示 `<无>`，可能包含首个不一致的期望 token。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出时为 `Presentation Error`，exit 0/1 无输出时为 `null`。
+内置比较器：AC 为 `congratulations!`；WA 为 `Wrong answer at token N: contestant output: <实际>, expected: <期望>`，空 token 显示 `<empty>`，缺失 token 显示 `<missing>`，可能包含首个不一致的期望 token（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出时为 `Presentation Error`，exit 0/1 无输出时为 `null`。
 
 **失败情况**
 
@@ -258,7 +258,7 @@
 **行为说明**
 
 - 评测遇到第一个未通过的测试点就停止，所以 `cases` 可能少于测试点总数；答案错误时通常只有一条 `WRONG_ANSWER`。
-- 不同引擎的 `message` 文案可能不同（英文固定文案、中文 token 错误说明或 checker 输出），前端只做展示/折叠，不得解析。
+- 不同引擎的 `message` 文案可能不同（英文固定文案、token 错误说明或 checker 输出），前端只做展示/折叠，不得解析。
 - `judgeMessage` 非 `null` 不代表提交失败，AC 也可能有值；判断结果以 `status` 为准。
 - `code`、`compileMessage`、`judgeMessage`、`cases` 的隐藏只按身份判断，不按题目可见性判断。
 

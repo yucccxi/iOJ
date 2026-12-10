@@ -45,7 +45,7 @@ jobs:
           path: |
             server/target/server-*.jar
             judge-agent/target/judge-agent-*.jar
-          retention-days: 7
+          retention-days: 1
 
   api:
     name: api-tests

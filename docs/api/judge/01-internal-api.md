@@ -485,7 +485,7 @@ claim 响应中的每个 `testcaseRefs` 元素都通过该接口下载。每个�
 | `memoryUsedKb` | integer / null | 否 | `null` | 该点内存，不得为负数 |
 | `message` | string / null | 否 | `null` | 该测试点结果说明（AC/WA 均可能有），最多 1024 字符 |
 
-内置比较器：AC 为 `congratulations!`；WA 为首个不一致 token 的说明，可能包含首个不一致的期望 token。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出为 `Presentation Error`，exit 0/1 无输出为 `null`。
+内置比较器：AC 为 `congratulations!`；WA 为首个不一致 token 的说明，可能包含首个不一致的期望 token（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出为 `Presentation Error`，exit 0/1 无输出为 `null`。
 
 ```json
 {

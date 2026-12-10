@@ -38,18 +38,18 @@ public class TextAnswerChecker implements AnswerChecker {
      * @return the formatted message, truncated to the database column width
      */
     private String format(OutputComparator.Mismatch mismatch) {
-        String message = "在第 " + mismatch.index() + " 个 token 出错，选手输出："
-                + displayToken(mismatch.actualToken())
-                + "，期望：" + displayToken(mismatch.expectedToken());
+        String message = "Wrong answer at token " + mismatch.index()
+                + ": contestant output: " + displayToken(mismatch.actualToken())
+                + ", expected: " + displayToken(mismatch.expectedToken());
         return truncateMessage(message);
     }
 
     private String displayToken(String token) {
         if (token == null) {
-            return "<无>";
+            return "<missing>";
         }
         if (token.isEmpty()) {
-            return "<空>";
+            return "<empty>";
         }
         if (token.length() <= TOKEN_DISPLAY_LIMIT) {
             return token;

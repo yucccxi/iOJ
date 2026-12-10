@@ -14,7 +14,9 @@ from support.factories import (
 
 
 def _message(index: int, actual: str, expected: str) -> str:
-    return f"在第 {index} 个 token 出错，选手输出：{actual}，期望：{expected}"
+    return (
+        f"Wrong answer at token {index}: contestant output: {actual}, expected: {expected}"
+    )
 
 
 ACCEPTED = "congratulations!"
@@ -27,37 +29,37 @@ CASES = [
     ("1 2\n3\n", "1 2\n3\n", "ACCEPTED", ACCEPTED),
     ("1 2\n3\n", "1 2   \n3   \n", "ACCEPTED", ACCEPTED),
     ("a\nb\n", "a\r\nb\r\n", "ACCEPTED", ACCEPTED),
-    ("a\n", " a\n", "WRONG_ANSWER", _message(1, "<空>", "a")),
-    ("a\n", "  a\n", "WRONG_ANSWER", _message(1, "<空>", "a")),
-    ("a b\n", "a  b\n", "WRONG_ANSWER", _message(2, "<空>", "b")),
+    ("a\n", " a\n", "WRONG_ANSWER", _message(1, "<empty>", "a")),
+    ("a\n", "  a\n", "WRONG_ANSWER", _message(1, "<empty>", "a")),
+    ("a b\n", "a  b\n", "WRONG_ANSWER", _message(2, "<empty>", "b")),
     ("a b\n", "a b\n", "ACCEPTED", ACCEPTED),
-    ("a b\n", "a\nb\n", "WRONG_ANSWER", _message(2, "<无>", "b")),
-    ("a\nb\n", "a b\n", "WRONG_ANSWER", _message(2, "b", "<无>")),
-    ("a\nb\n", "a\n\nb\n", "WRONG_ANSWER", _message(2, "<无>", "b")),
-    ("a\n", "a\nb\n", "WRONG_ANSWER", _message(2, "b", "<无>")),
-    ("a\nb\n", "a\n", "WRONG_ANSWER", _message(2, "<无>", "b")),
+    ("a b\n", "a\nb\n", "WRONG_ANSWER", _message(2, "<missing>", "b")),
+    ("a\nb\n", "a b\n", "WRONG_ANSWER", _message(2, "b", "<missing>")),
+    ("a\nb\n", "a\n\nb\n", "WRONG_ANSWER", _message(2, "<missing>", "b")),
+    ("a\n", "a\nb\n", "WRONG_ANSWER", _message(2, "b", "<missing>")),
+    ("a\nb\n", "a\n", "WRONG_ANSWER", _message(2, "<missing>", "b")),
     ("1 2 3\n", "1 2 4\n", "WRONG_ANSWER", _message(3, "4", "3")),
     ("1 2\n3 4\n", "1 2\n3 5\n", "WRONG_ANSWER", _message(4, "5", "4")),
-    ("1 2 3\n", "1 2\n", "WRONG_ANSWER", _message(3, "<无>", "3")),
-    ("1 2\n", "1 2 3\n", "WRONG_ANSWER", _message(3, "3", "<无>")),
+    ("1 2 3\n", "1 2\n", "WRONG_ANSWER", _message(3, "<missing>", "3")),
+    ("1 2\n", "1 2 3\n", "WRONG_ANSWER", _message(3, "3", "<missing>")),
     ("", "   \n\n", "ACCEPTED", ACCEPTED),
-    ("", "x\n", "WRONG_ANSWER", _message(1, "x", "<无>")),
-    ("x\n", "", "WRONG_ANSWER", _message(1, "<无>", "x")),
+    ("", "x\n", "WRONG_ANSWER", _message(1, "x", "<missing>")),
+    ("x\n", "", "WRONG_ANSWER", _message(1, "<missing>", "x")),
     ("a\n", "a\n\n\n", "ACCEPTED", ACCEPTED),
     ("a\tb\n", "a b\n", "WRONG_ANSWER", _message(1, "a", "a\tb")),
     ("a\tb\n", "a\tb\n", "ACCEPTED", ACCEPTED),
     ("a\n", "a\t\n", "WRONG_ANSWER", _message(1, "a\t", "a")),
-    ("a\n", "a\n\t\n", "WRONG_ANSWER", _message(2, "\t", "<无>")),
+    ("a\n", "a\n\t\n", "WRONG_ANSWER", _message(2, "\t", "<missing>")),
     (
         LONG_EXPECTED + "\n",
         LONG_ACTUAL + "\n",
         "WRONG_ANSWER",
         _message(1, LONG_ACTUAL_DISPLAY, LONG_EXPECTED_DISPLAY),
     ),
-    ("a  b\n", "a x b\n", "WRONG_ANSWER", _message(2, "x", "<空>")),
+    ("a  b\n", "a x b\n", "WRONG_ANSWER", _message(2, "x", "<empty>")),
     ("a\n", "a\n   \n", "ACCEPTED", ACCEPTED),
     ("a\n\nb\n", "a\n   \nb\n", "ACCEPTED", ACCEPTED),
-    ("  a\n", "a\n", "WRONG_ANSWER", _message(1, "a", "<空>")),
+    ("  a\n", "a\n", "WRONG_ANSWER", _message(1, "a", "<empty>")),
     (
         "1 2\n3\n",
         "1 2   \n3\t\n\n\n",

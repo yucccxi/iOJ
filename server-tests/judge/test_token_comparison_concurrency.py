@@ -51,7 +51,9 @@ def test_concurrent_token_messages_are_isolated(e2e_server, judge_agent):
         detail = wait_submission(
             e2e_server, submission["id"], author["token"], timeout=120
         )
-        expected = f"在第 3 个 token 出错，选手输出：x{index}，期望：c"
+        expected = (
+            f"Wrong answer at token 3: contestant output: x{index}, expected: c"
+        )
         assert detail["status"] == "WRONG_ANSWER", detail
         assert detail["cases"][0]["message"] == expected, detail
         assert detail["judgeMessage"] == expected, detail

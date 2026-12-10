@@ -119,7 +119,9 @@ def test_wrong_answer_compilation_error_and_runtime_error(e2e_server, judge_agen
     detail = wait_submission(e2e_server, wrong["id"], author["token"], timeout=120)
     assert detail["status"] == "WRONG_ANSWER", detail
     assert detail["cases"][0]["status"] == "WRONG_ANSWER"
-    expected_message = "在第 1 个 token 出错，选手输出：0，期望：3"
+    expected_message = (
+        "Wrong answer at token 1: contestant output: 0, expected: 3"
+    )
     assert detail["cases"][0]["message"] == expected_message
     assert detail["judgeMessage"] == expected_message
 
