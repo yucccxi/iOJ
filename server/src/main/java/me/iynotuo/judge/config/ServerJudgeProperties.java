@@ -127,6 +127,12 @@ public class ServerJudgeProperties {
          * accepted, so a large backlog is processed in bounded batches instead of one huge query.
          */
         private int recoveryBatchSize = 500;
+
+        /**
+         * Whether to rebuild the in-memory pending queue from the database on startup. Disable for
+         * processes that only serve metadata or generate documentation and have no database access.
+         */
+        private boolean startupRecoveryEnabled = true;
     }
 
     /**
