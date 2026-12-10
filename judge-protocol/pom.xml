@@ -12,17 +12,4 @@
     <artifactId>judge-protocol</artifactId>
     <name>judge-protocol</name>
     <description>Internal protocol shared by the iOJ server and judge agents</description>
-
-    <dependencies>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-test</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-json</artifactId>
-            <scope>test</scope>
-        </dependency>
-    </dependencies>
 </project>
