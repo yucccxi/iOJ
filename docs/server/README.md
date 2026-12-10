@@ -170,7 +170,7 @@ uv run pytest -m 'not e2e and not stress'
 - 当前只支持单个主服务器实例；启动恢复只处理已过期租约，运行时直接 SQL 插入 `PENDING` 不会自动入队。
 - testcase 存在 server 本地文件仓库；claim 响应下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
-- 默认输出比对忽略行尾空格/Tab 与文末空行；题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定。
+- 默认输出比对按逐行 token 比较：统一换行格式，按行、按单个空格拆 token，只忽略行尾空格与文末空行；行首/行中空格、Tab 和行数都敏感。题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定，0/1/2 的 stdout 作为该测试点的结果说明，exit 2 空输出为 `Presentation Error`。
 - 失败即停：某个测试点未通过后不再执行后续测试点，所以 `cases` 可能少于测试点总数。
 
 状态机、沙箱参数、语言配置和 Special Judge 细节见 [判题设计](03-judge.md)；出题者编写判题器的说明见 [自定义判题器](08-special-judge.md)。

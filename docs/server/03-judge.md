@@ -32,7 +32,7 @@ stateDiagram-v2
 ```
 
 - Agent 固定使用 Isolate 执行，内存超限由 cgroup OOM 事件判定。
-- 所有终态都会写入 `judged_at`；`SYSTEM_ERROR` 会写 `judge_message`。`CHECKER_ERROR` 在判题器准备阶段失败时写 `judgeMessage`，在运行阶段失败时写对应 `cases[].message`。
+- 所有终态都会写入 `judged_at`。正常终态（AC/WA/TLE/MLE/OLE/RE，以及 checker 运行阶段返回的 AC/WA/PE）会把最后一条 `cases[].message` 同步到顶层 `judge_message`，可能为 `null`；`SYSTEM_ERROR` 和判题器编译/准备失败写自己的顶层错误说明；判题器运行阶段错误同时写 `cases[].message` 和顶层 `judge_message`。编译错误时 `judge_message` 为 `null`，编译器输出在 `compile_message`。
 - `CHECKER_ERROR` 表示**题目自带的判题器**出错（编译失败、超时、崩溃、返回非法退出码），不是选手的问题；选手代码本身可能完全正确，运维必须把它当作需要重跑的系统故障。
 - 判题采用 fail-fast：某个测试点失败后不再执行后续测试点。
 
@@ -50,7 +50,7 @@ stateDiagram-v2
 
 - 主服务器没有本地判题 worker 或执行引擎；服务端调度配置见 `ServerJudgeProperties`。
 - server 端流程测试不启动 Agent：提交后只验证 `PENDING` 和接口行为；内部协议、Agent 启动、claim/租约/队列由 [后端测试](10-testing.md) 的 `judge/` 用例覆盖；真实 Isolate 的编译、运行、判题器与缓存链路由带 `e2e` 标记的用例覆盖。
-- **自定义判题器（Special Judge）在 Isolate 沙箱中执行**。Agent 本地 `ioj.judge.checker.enabled=false` 时，带 `checker_code` 的题目返回 `CHECKER_ERROR`（见 §9），不会退回文本比对。
+- **自定义判题器（Special Judge）在 Isolate 沙箱中执行**。Agent 本地 `ioj.judge.checker.enabled=false` 时，带 `checker_code` 的题目返回 `CHECKER_ERROR`（见 §9），不会退回内置 token 比较。
 
 ### 2.1 代码分层
 
@@ -150,9 +150,9 @@ AgentRunner.execute(task)
 │   ├── 每个测试点
 │   │   ├── 选手阶段：isolate --init → 复制编译产物与 input.txt → isolate --run → 解析 meta
 │   │   ├── 执行异常（TLE/MLE/OLE/RE）直接定状态，不再跑判题器
-│   │   ├── 正常结束且无 checker → OutputComparator 比对 → WA / AC
+│   │   ├── 正常结束且无 checker → OutputComparator 逐行 token 比较，首个差异写入 case message → WA / AC
 │   │   ├── 正常结束且有 checker → 判题器阶段：新目录放 checker + input.txt + output.txt 副本 + answer.txt
-│   │   │   └── isolate --run -- /box/checker；退出码 0=AC、1=WA、2=PE、其他=CHECKER_ERROR
+│   │   │   └── isolate --run -- /box/checker；退出码 0=AC、1=WA、2=PE、其他=CHECKER_ERROR；0/1/2 的 stdout 写入 case message
 │   │   ├── 失败即停止
 │   │   └── isolate --cleanup
 │   └── 汇总取最大耗时/内存，返回 JudgeOutcome
@@ -314,7 +314,7 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 
 ## 9. 自定义判题器（Special Judge）
 
-多解题、浮点误差题、构造题需要“只要满足条件就算对”，单靠逐行文本比对做不到。iOJ 的做法是：**题目可选地携带一段 C++ 判题器源码**，判题时在沙箱里编译并逐测试点运行。出题者视角的完整编写指南、示例和本地测试方法见 [自定义判题器](08-special-judge.md)；本节只说明实现与运行限制。
+多解题、浮点误差题、构造题需要“只要满足条件就算对”，单靠逐行 token 比较做不到。iOJ 的做法是：**题目可选地携带一段 C++ 判题器源码**，判题时在沙箱里编译并逐测试点运行。出题者视角的完整编写指南、示例和本地测试方法见 [自定义判题器](08-special-judge.md)；本节只说明实现与运行限制。
 
 > 判题器在 Agent 的 Isolate 沙箱中执行。该 Agent 本地 `ioj.judge.checker.enabled=false` 时，带判题器的题目会直接判 `CHECKER_ERROR`，原因见 §2。
 
@@ -322,7 +322,7 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 
 | 项 | 位置 | 说明 |
 | --- | --- | --- |
-| 判题器源码 | `problems.checker_code`（`MEDIUMTEXT NULL`） | `NULL` 或空白 = 用内置 `OutputComparator`；非空源码会随 claim 任务下发给 Agent |
+| 判题器源码 | `problems.checker_code`（`MEDIUMTEXT NULL`） | `NULL` 或空白 = 用内置 `OutputComparator` 逐行 token 比较；非空源码会随 claim 任务下发给 Agent |
 | 主服务器 checker 开关/探针 | `server/src/main/resources/application.yaml` 的 `ioj.judge.checker.enabled` / `probe-commands` | 只决定 bootstrap 中的 `checkerEnabled` 和探针命令，**不控制远程 Agent 是否执行** |
 | Agent checker 开关/限制 | `judge-agent/src/main/resources/application.yaml` 的 `ioj.judge.checker.*` | 远程 Agent 实际执行开关和时限/内存/编译限制；必须逐台配置 |
 | 源码读写接口 | `GET/PUT /problems/{id}/checker` | 仅作者与管理员 |
@@ -343,10 +343,12 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 
 | 退出码 | 判定 | 写入 |
 | --- | --- | --- |
-| `0` | 通过（AC） | — |
-| `1` | 答案错误（WA） | stdout 内容写入 `submission_cases.message` |
-| `2` | 格式错误（按 WA 处理） | 同上，无输出时写 `Presentation Error` |
-| 其他 | `CHECKER_ERROR` | stderr 内容写入 `submission_cases.message` |
+| `0` | 通过（AC） | stdout 写入 `submission_cases.message`；无输出为 `null` |
+| `1` | 答案错误（WA） | stdout 写入；无输出为 `null` |
+| `2` | 格式错误（按 WA 处理） | stdout 写入；无输出为 `Presentation Error` |
+| 其他 | `CHECKER_ERROR` | stderr 或固定说明；准备阶段失败只写顶层 `judge_message` |
+
+stdout 会去掉首尾空白并截断到 1024 字符。正常终态最后一条 case 的 message 会同步到顶层 `judge_message`；自定义 checker 不得输出隐藏测试数据、完整标准答案或仅管理员可见的内部信息。
 
 判题器也可以完全忽略 `answer.txt`（例如"输出任意合法方案"的构造题），但文件总是在那里。
 
@@ -396,9 +398,10 @@ ioj:
       compile-memory-mb: 512           # 判题器编译的内存
       source-file: checker.cpp         # 源码写入的文件名
       compile-command: g++ -O2 -std=c++17 -pipe -o checker checker.cpp
-      message-limit-bytes: 1024        # 对齐 submission_cases.message 的宽度
+      message-limit-bytes: 1024        # 对齐 submission_cases.message 的宽度（按字符截断）
 ```
 
+- 配置名 `message-limit-bytes` 使用 bytes，但当前实现按 `String.length()`（UTF-16 code unit）截断，不是字节数。
 - 判题器的限制**独立于题目的 `time_limit_ms` / `memory_limit_mb`**：判题器通常要读整个输出，比选手程序更吃资源；反过来，判题器超时必须判成 `CHECKER_ERROR` 而不是选手 TLE。
 - `compile-command` 必须产出名为 `checker` 的可执行文件，否则判题时会报“the checker compile command did not produce a file named checker”。
 - 判题器**每次提交编译一次**，每个测试点运行一次；编译产物不跨提交缓存（俱乐部规模下每次约 0.2 秒，可以接受）。

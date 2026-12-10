@@ -39,7 +39,6 @@
     "language": "JAVA",
     "code": "import java.util.Scanner;\n ... \n}\n",
     "status": "PENDING",
-    "statusText": "排队中",
     "timeUsedMs": null,
     "memoryUsedKb": null,
     "compileMessage": null,
@@ -104,7 +103,6 @@
         "userNickname": "Alice",
         "language": "JAVA",
         "status": "ACCEPTED",
-        "statusText": "通过",
         "timeUsedMs": 46,
         "memoryUsedKb": 33116,
         "createdAt": "2026-10-30T11:18:05"
@@ -123,7 +121,7 @@
 | `data.items[].problemId` / `problemTitle` | integer / string | 题目 id / 标题 |
 | `data.items[].userId` / `userNickname` | integer / string | 提交者 id / 当前昵称 |
 | `data.items[].language` | string | 提交语言 |
-| `data.items[].status` / `statusText` | string | 结果状态 / 中文文案 |
+| `data.items[].status` | string | 结果状态 |
 | `data.items[].timeUsedMs` / `memoryUsedKb` | integer / null | 最大耗时（毫秒）/ 内存峰值（KB） |
 | `data.items[].createdAt` | string | 提交时间 |
 
@@ -171,29 +169,26 @@
     "language": "JAVA",
     "code": "import java.util.Scanner;\n ... \n}\n",
     "status": "ACCEPTED",
-    "statusText": "通过",
     "timeUsedMs": 46,
     "memoryUsedKb": 33116,
     "compileMessage": null,
-    "judgeMessage": null,
+    "judgeMessage": "congratulations!",
     "createdAt": "2026-10-30T11:18:05",
     "judgedAt": "2026-10-30T11:18:06",
     "cases": [
       {
         "ordinal": 1,
         "status": "ACCEPTED",
-        "statusText": "通过",
         "timeUsedMs": 44,
         "memoryUsedKb": 33116,
-        "message": null
+        "message": "congratulations!"
       },
       {
         "ordinal": 2,
         "status": "ACCEPTED",
-        "statusText": "通过",
         "timeUsedMs": 46,
         "memoryUsedKb": 31060,
-        "message": null
+        "message": "congratulations!"
       }
     ]
   }
@@ -215,7 +210,6 @@
     "language": "JAVA",
     "code": null,
     "status": "ACCEPTED",
-    "statusText": "通过",
     "timeUsedMs": 46,
     "memoryUsedKb": 33116,
     "compileMessage": null,
@@ -235,11 +229,11 @@
 | `data.userId` / `userNickname` | integer / string | 提交者 id / 当前昵称；当前没有用户注销接口 |
 | `data.language` | string | 提交语言 |
 | `data.code` | string / null | 源代码；无权限时为 `null` |
-| `data.status` / `statusText` | string | 总状态 / 中文文案，见第 4 节 |
+| `data.status` | string | 总状态，见第 4 节 |
 | `data.timeUsedMs` | integer / null | 已执行测试点的最大耗时（毫秒）；未开始、编译错误、CHECKER/SYSTEM 错误时可能为 `null` |
 | `data.memoryUsedKb` | integer / null | 内存峰值（KB）；引擎无法统计时为 `null` |
 | `data.compileMessage` | string / null | 编译器输出，只有 `COMPILATION_ERROR` 时有值；编译超时为 `Compile Time Exceeded` |
-| `data.judgeMessage` | string / null | 系统级/判题器级错误说明；`SYSTEM_ERROR` 与判题器编译/启动失败时可能有值 |
+| `data.judgeMessage` | string / null | 整体结果说明：正常终态为最后一条 `cases[].message`（可能为 `null`，AC 也可能有值）；`SYSTEM_ERROR` 和判题器编译/准备失败为顶层错误说明；编译错误为 `null`。无权限时为 `null` |
 | `data.createdAt` / `judgedAt` | string / null | 提交时间 / 评测完成时间；未完成时 `judgedAt=null` |
 | `data.cases` | array | 逐测试点结果；无权限、编译错误、系统错误或判题器准备失败时为 `[]` |
 
@@ -248,10 +242,12 @@
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `ordinal` | integer | 对应测试数据编号，从 1 开始 |
-| `status` / `statusText` | string | 该测试点结果 / 中文文案 |
+| `status` | string | 该测试点结果 |
 | `timeUsedMs` | integer / null | 该测试点耗时 |
 | `memoryUsedKb` | integer / null | 该测试点内存峰值（KB） |
-| `message` | string / null | 失败原因，最多约 1024 字符；不会包含期望输出 |
+| `message` | string / null | 该测试点结果说明，最多 1024 字符；AC 也可能有值 |
+
+内置比较器：AC 为 `congratulations!`；WA 为 `在第 N 个 token 出错，选手输出：<实际>，期望：<期望>`，空 token 显示 `<空>`，缺失 token 显示 `<无>`，可能包含首个不一致的期望 token。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出时为 `Presentation Error`，exit 0/1 无输出时为 `null`。
 
 **失败情况**
 
@@ -262,24 +258,27 @@
 **行为说明**
 
 - 评测遇到第一个未通过的测试点就停止，所以 `cases` 可能少于测试点总数；答案错误时通常只有一条 `WRONG_ANSWER`。
-- 不同引擎的 `message` 文案可能不同（英文固定文案或中文带具体限制），前端只做展示/折叠，不得解析。
+- 不同引擎的 `message` 文案可能不同（英文固定文案、中文 token 错误说明或 checker 输出），前端只做展示/折叠，不得解析。
+- `judgeMessage` 非 `null` 不代表提交失败，AC 也可能有值；判断结果以 `status` 为准。
 - `code`、`compileMessage`、`judgeMessage`、`cases` 的隐藏只按身份判断，不按题目可见性判断。
 
 ## 4. 评测状态
 
-| `status` | `statusText` | 含义 | 是否终态 |
-| --- | --- | --- | --- |
-| `PENDING` | 排队中 | 已提交，等待在线 Agent 领取；Agent 不在线时保持此状态 | 否 |
-| `JUDGING` | 评测中 | Agent 已领取并持有租约 | 否 |
-| `ACCEPTED` | 通过 | 全部测试点通过 | 是 |
-| `WRONG_ANSWER` | 答案错误 | 输出与期望不一致，或判题器返回 1/2 | 是 |
-| `TIME_LIMIT_EXCEEDED` | 超出时间限制 | 超过 CPU/墙钟限制 | 是 |
-| `MEMORY_LIMIT_EXCEEDED` | 超出内存限制 | cgroup OOM 或内存超限 | 是 |
-| `OUTPUT_LIMIT_EXCEEDED` | 输出超出限制 | 输出内容过大 | 是 |
-| `RUNTIME_ERROR` | 运行错误 | 非零退出码或被信号终止 | 是 |
-| `COMPILATION_ERROR` | 编译错误 | 编译失败或编译超时 | 是 |
-| `CHECKER_ERROR` | 判题器错误 | 题目自带判题器编译失败、超时、崩溃或返回非法退出码；系统侧问题 | 是 |
-| `SYSTEM_ERROR` | 系统错误 | 题目/测试点/语言/沙箱/租约异常 | 是 |
+| `status` | 含义 | 是否终态 |
+| --- | --- | --- |
+| `PENDING` | 已提交，等待在线 Agent 领取；Agent 不在线时保持此状态 | 否 |
+| `JUDGING` | Agent 已领取并持有租约 | 否 |
+| `ACCEPTED` | 全部测试点通过 | 是 |
+| `WRONG_ANSWER` | 输出与期望不一致，或判题器返回 1/2 | 是 |
+| `TIME_LIMIT_EXCEEDED` | 超过 CPU/墙钟限制 | 是 |
+| `MEMORY_LIMIT_EXCEEDED` | cgroup OOM 或内存超限 | 是 |
+| `OUTPUT_LIMIT_EXCEEDED` | 输出内容过大 | 是 |
+| `RUNTIME_ERROR` | 非零退出码或被信号终止 | 是 |
+| `COMPILATION_ERROR` | 编译失败或编译超时 | 是 |
+| `CHECKER_ERROR` | 题目自带判题器编译失败、超时、崩溃或返回非法退出码；系统侧问题 | 是 |
+| `SYSTEM_ERROR` | 题目/测试点/语言/沙箱/租约异常 | 是 |
+
+服务端不再返回 `statusText`；状态中文文案由前端按 `status` 自行映射。
 
 建议配色：`ACCEPTED` 绿色；`WRONG_ANSWER` / `TIME_LIMIT_EXCEEDED` / `RUNTIME_ERROR` / `COMPILATION_ERROR` 红色；`PENDING` / `JUDGING` 灰色；`CHECKER_ERROR` / `SYSTEM_ERROR` 橙色并提示稍后重试。
 

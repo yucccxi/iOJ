@@ -313,7 +313,7 @@ Agent 启动校验通过后立即发一次，之后按服务端返回的 `offlin
 | `data.tasks[].timeLimitMs` | integer | 题目基准时限；运行时限 = 基准 × `languageConfig.timeMultiplier` |
 | `data.tasks[].memoryLimitMb` | integer | 题目内存限制 |
 | `data.tasks[].languageConfig` | object | 主服务器的语言命令快照，见 §9.2 |
-| `data.tasks[].checkerCode` | string / null | 自定义判题器源码；`null` 表示使用内置文本比对 |
+| `data.tasks[].checkerCode` | string / null | 自定义判题器源码；`null` 表示使用内置逐行 token 比较 |
 | `data.tasks[].testcaseRefs` | array | 测试用例引用列表，至少一项；元素字段见 §9.4 |
 | `data.tasks[].testcaseRefs[].id` | integer | 测试用例 id，题目内唯一 |
 | `data.tasks[].testcaseRefs[].ordinal` | integer | 测试用例编号，从 1 开始；允许因删除出现空位 |
@@ -472,7 +472,7 @@ claim 响应中的每个 `testcaseRefs` 元素都通过该接口下载。每个�
 | `timeUsedMs` | integer / null | 否 | `null` | 整体最大耗时（毫秒） |
 | `memoryUsedKb` | integer / null | 否 | `null` | 整体内存峰值（KB） |
 | `compileMessage` | string / null | 否 | `null` | 编译器输出；仅编译错误时有意义 |
-| `judgeMessage` | string / null | 否 | `null` | 系统/判题器错误说明 |
+| `judgeMessage` | string / null | 否 | `null` | 整体结果说明：正常终态为最后一条 `cases[].message`（可能为 `null`）；`SYSTEM_ERROR` 和判题器编译/准备失败为系统错误说明；编译错误为 `null` |
 | `cases` | array | 否 | `[]` | 逐测试点结果；允许为空 |
 
 `cases` 每一项：
@@ -483,7 +483,9 @@ claim 响应中的每个 `testcaseRefs` 元素都通过该接口下载。每个�
 | `status` | string | 是 | — | 终态（不含 `PENDING` / `JUDGING`） |
 | `timeUsedMs` | integer / null | 否 | `null` | 该点耗时，不得为负数 |
 | `memoryUsedKb` | integer / null | 否 | `null` | 该点内存，不得为负数 |
-| `message` | string / null | 否 | `null` | 失败原因，最多 1024 字符 |
+| `message` | string / null | 否 | `null` | 该测试点结果说明（AC/WA 均可能有），最多 1024 字符 |
+
+内置比较器：AC 为 `congratulations!`；WA 为首个不一致 token 的说明，可能包含首个不一致的期望 token。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出为 `Presentation Error`，exit 0/1 无输出为 `null`。
 
 ```json
 {
@@ -492,7 +494,7 @@ claim 响应中的每个 `testcaseRefs` 元素都通过该接口下载。每个�
   "timeUsedMs": 3,
   "memoryUsedKb": 2048,
   "compileMessage": null,
-  "judgeMessage": null,
+  "judgeMessage": "output mismatch",
   "cases": [
     {
       "ordinal": 1,
@@ -531,8 +533,9 @@ claim 响应中的每个 `testcaseRefs` 元素都通过该接口下载。每个�
 - 同一 `claimToken` 且提交已有 `judgedAt` 时，重复回报视为幂等成功，不重复写、不重复增加通过数。
 - `status=ACCEPTED` 时，只有真正写入成功才把 `problems.accepted_count` +1。
 - `compileMessage` / `judgeMessage` 最多保留 65536 字符，`cases[].message` 最多 1024 字符；超长由服务端截断。
+- 正常终态时 Agent 应把最后一条 `cases[].message` 填入 `judgeMessage`；服务端原样保存。`judgeMessage` 非 `null` 不代表失败，AC 也可能有值。
 - `cases` 是本次评测的完整结果：服务端按 `(submission_id, case_ordinal)` upsert，并删除本次结果中不存在的旧序号，所以重判结果更少时不会残留旧点。
-- 结果里的 `cases[].message` 不得包含隐藏测试数据或标准答案。
+- `cases[].message` 只允许包含面向选手的结果说明。内置比较器会返回首个不一致的期望 token（仅对有权查看逐点结果的调用方可见）；自定义 checker 不得输出隐藏测试数据、完整标准答案或仅管理员可见的内部信息。
 - 失败即停是 Agent/引擎的行为：可以只回报已执行的测试点，`cases` 允许少于题目测试点总数。
 
 ## 8. 任务释放

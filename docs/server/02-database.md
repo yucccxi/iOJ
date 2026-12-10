@@ -118,7 +118,7 @@ erDiagram
 | output_format | MEDIUMTEXT | NULL | 输出格式说明 |
 | hint | MEDIUMTEXT | NULL | 提示 |
 | scope_id | BIGINT | FK → scopes.id | 题目 scope；本地题固定为 `LOCAL` 的 id，由服务端在创建/更新时写入（请求体不接收 `scopeId`）。见 4.2 |
-| checker_code | MEDIUMTEXT | NULL | 自定义判题器（Special Judge）源码，C++（兼容 C 风格）；`NULL` 或空白表示用内置的 `OutputComparator` 逐行比对 |
+| checker_code | MEDIUMTEXT | NULL | 自定义判题器（Special Judge）源码，C++（兼容 C 风格）；`NULL` 或空白表示用内置的 `OutputComparator` 逐行 token 比较：按行、按单个空格拆 token，只忽略行尾空格和文末空行，行首/行中空格、Tab 和行数敏感 |
 | time_limit_ms | INT | NOT NULL DEFAULT 1000 | 时间限制（毫秒，基准值） |
 | memory_limit_mb | INT | NOT NULL DEFAULT 256 | 内存限制 |
 | author_id | BIGINT | FK → users.id | 上传者 |
@@ -189,7 +189,7 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | time_used_ms | INT | NULL | 已执行测试点的最大耗时 |
 | memory_used_kb | INT | NULL | 内存峰值（Agent 从 Isolate meta 的 `cg-mem` 写入；meta 未提供该字段时为 `null`，见 03-judge.md） |
 | compile_message | MEDIUMTEXT | NULL | 编译错误输出 |
-| judge_message | TEXT | NULL | 系统错误信息，含判题器编译失败时的编译器输出；不含测试数据 |
+| judge_message | TEXT | NULL | 整体结果说明。正常终态为最后一条 `submission_cases.message`（可能为 `null`，AC 可能为 `congratulations!`，WA 可能包含首个不一致的期望 token）；`SYSTEM_ERROR` 和判题器编译/准备失败为系统错误说明；编译错误为 `null`，编译输出见 `compile_message`。不含完整测试数据或完整标准答案 |
 | judge_key_id | BIGINT | FK → judge_keys.id, SET NULL | 领取任务的 Agent key；用于审计和历史 |
 | judge_node_id | VARCHAR(64) | NULL | 领取任务的节点 id |
 | claim_token | VARCHAR(64) | NULL | 当前租约的 fencing token；结果写入时校验 |
@@ -209,9 +209,11 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | status | VARCHAR(24) | NOT NULL | 单点状态 |
 | time_used_ms | INT | NULL | |
 | memory_used_kb | INT | NULL | |
-| message | VARCHAR(1024) | NULL | 运行错误信息等，**不记录期望输出** |
+| message | VARCHAR(1024) | NULL | 该测试点的结果说明，最多 1024 字符。内置比较器 AC 为 `congratulations!`，WA 为首个不一致 token 的说明（可能包含首个期望 token）；自定义 checker 取 exit 0/1/2 的 stdout。仅对有权限查看逐点结果的调用方返回 |
 
 唯一键 `uk_submission_cases_ordinal (submission_id, case_ordinal)`。`SubmissionCaseWriter` 使用“按 `(submission_id, case_ordinal)` upsert + 删除本次结果中不存在的旧序号”的方式写入，避免重判时先删后插产生的间隙锁死锁；重复回报或重判都幂等。
+
+`judge_message` 和逐点 `message` 只对提交者、题目作者和管理员返回；匿名用户和其他用户的 `judge_message` 为 `null`、`cases` 为 `[]`。
 
 ### 4.9 external_problems —— 外部 OJ 题目（仅元数据）
 

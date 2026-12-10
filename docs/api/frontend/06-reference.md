@@ -18,13 +18,13 @@
 | 统一题库 | `authorId` / `authorNickname` | 外部题恒为 `null`；本地题非空 |
 | 提交详情 | `code` | 无权限查看时为 `null` |
 | 提交详情 | `compileMessage` | 只有编译错误时有值 |
-| 提交详情 | `judgeMessage` | `SYSTEM_ERROR`、判题器编译/准备失败时可能有值 |
+| 提交详情 | `judgeMessage` | 正常终态为最后一条 `cases[].message`（AC 也可能为 `congratulations!`；自定义 checker 的 AC 无输出时为 `null`）；`SYSTEM_ERROR`、判题器编译/准备失败时为系统错误说明；编译错误为 `null`；无权限时为 `null`。非 `null` 不代表失败 |
 | 提交详情 | `timeUsedMs` | 尚未开始评测、编译错误、系统错误、判题器准备失败时可能为 `null` |
 | 提交详情 | `memoryUsedKb` | 该次评测未提供内存统计时为 `null` |
 | 提交详情 | `judgedAt` | 尚未评测完成时为 `null` |
 | 提交详情 | `cases` | 无权限、编译错误、系统错误、判题器准备失败时为 `[]` |
 | 提交详情 | `cases[].memoryUsedKb` | 该测试点没有内存统计时为 `null` |
-| 提交详情 | `cases[].message` | 内置文本比对通过/WA 时一般为 `null`；checker 判定的 WA 可能带说明 |
+| 提交详情 | `cases[].message` | 内置比较器 AC 为 `congratulations!`，WA 为首个 token 错误说明（可能包含首个期望 token）；自定义 checker 取 0/1/2 的 stdout，exit 2 空输出为 `Presentation Error`，exit 0/1 空输出为 `null`。无权限时 `cases=[]` |
 | 列表 | `items` | 无数据或页码超出范围时为 `[]`，此时 `total` 可能不为 0 |
 | 管理员判题节点 | `hostname`、`version`、`isolateVersion`、`lastHeartbeatAt` | Agent 未上报或刚注册时可能为 `null` |
 

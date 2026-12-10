@@ -13,8 +13,10 @@
 | 类别 | 目录 | 启动的进程 | 外部依赖 | 覆盖内容 |
 | --- | --- | --- | --- | --- |
 | 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、限额、权限矩阵、OpenAPI |
-| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | 内部协议、claim、租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、缓存 |
+| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | 内部协议、claim、租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
 | 压力 | `stress/` | server | MySQL | 热点读接口、提交突发、验证码/限流并发 |
+
+压力组还包含 `judge/test_token_comparison_concurrency.py`：文件位于 `judge/`，标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`stress/` 目录本身只启动 server。
 
 设计原则：
 
@@ -72,7 +74,10 @@ server-tests/
 | `judge/test_agent_bootstrap.py` | 工具链探测、缺少 Isolate 时拒绝启动（假 Isolate） |
 | `judge/test_claim_concurrency.py` | 并发 claim，确认无重复领取、无死锁 |
 | `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 租约回收、内存队列顺序/去重、server 重启后的 PENDING/租约恢复 |
-| `judge/test_judge_e2e.py`、`test_program_checker.py`、`test_output_comparator.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、Special Judge、输出比对、缓存刷新、命令行限额 |
+| `judge/test_judge_e2e.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、缓存刷新、命令行限额 |
+| `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；无权限用户消息脱敏；多条 AC case 都有 message |
+| `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
+| `judge/test_token_comparison_concurrency.py` | 并发提交下 token message 隔离；位于 `judge/`，标记 `stress` / `isolate` / `slow` |
 | `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_rate_limits.py` | 热点接口并发、提交突发、验证码限流并发 |
 
 ## 3. 前置条件
@@ -244,6 +249,8 @@ uv run pytest -m 'not e2e and not stress'
 | `isolate` | 需要可执行的 Isolate | 通常与 `e2e` 同时使用 |
 | `slow` | 耗时明显较长 | 不单独增加依赖 |
 | `mysql` | 保留标记，当前用例未使用 | MySQL |
+
+`stress` 标记不绑定目录：`judge/test_token_comparison_concurrency.py` 位于 `judge/`，同样使用 `stress` 标记，并额外带 `isolate`、`slow`。
 
 常用筛选：
 
