@@ -118,12 +118,59 @@ tests/.artifacts/<run-id>/
 
 CI 使用 GitHub-hosted `ubuntu-24.04`：
 
-- `.github/workflows/backend-tests.yml`：构建 jar，并行跑 API/协议测试、e2e，nightly/手动跑 stress。
+- `.github/workflows/backend-tests.yml`：构建 jar，并行跑 API/协议测试、e2e、stress。
 - `.github/workflows/deploy-server.yml`：`main` push 时先复用 `backend-tests.yml`，测试通过后再 SSH 到生产机构建并部署。
 
-下面的步骤与 workflow 中执行的内容一致。
+### 5.1 运行状态图
 
-### 5.1 安装 Isolate
+```mermaid
+stateDiagram-v2
+    [*] --> Trigger
+
+    Trigger --> Build: PR / main push / 手动
+
+    Build --> API: 上传 jar
+    Build --> E2E: 上传 jar
+    Build --> Stress: 上传 jar
+
+    API --> Gate
+    E2E --> Gate
+    Stress --> Gate
+
+    Gate --> Reports: PR / 手动 / 测试失败
+    Gate --> Deploy: main push 且 API + E2E + Stress 通过
+
+    Deploy --> Health: SSH 生产机，拉取同一 SHA 并构建
+    Health --> [*]: HTTP 200
+    Health --> Rollback: 健康检查失败
+    Rollback --> [*]
+
+    Reports --> [*]
+```
+
+说明：
+
+- PR：跑 `build + API + E2E + Stress`，只上传报告，不部署。
+- `main` push：`deploy-server.yml` 通过 `workflow_call` 调用 `backend-tests.yml`，API、E2E、Stress 都通过后才进入 `Deploy`。
+- 手动运行 `backend-tests`：同样跑 API + E2E + Stress，不部署。
+- `Deploy` 只在生产机上构建，不下载 runner 的 jar；健康检查失败自动回滚。
+
+### 5.2 Runner 环境
+
+| 项目 | 要求 |
+| --- | --- |
+| OS | Ubuntu 24.04（GitHub-hosted `ubuntu-24.04`） |
+| CPU / 内存 | 4 vCPU / 16 GB（GitHub-hosted 标准规格） |
+| JDK | Temurin 21 |
+| Python | `uv` + `tests/uv.lock` |
+| Docker | 用于 MySQL 容器；runner 自带 |
+| Isolate | 仅 e2e 需要；见 5.3 |
+| 编译工具 | `g++`、`gcc`、`python3`、`javac`/`java` |
+| 假 SMTP | 测试进程内 `aiosmtpd`，无需外部服务 |
+
+部署密钥只在 `deploy-server` 的 deploy job 中使用；测试 job 不需要生产 secrets。
+
+### 5.3 安装 Isolate
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
@@ -141,32 +188,69 @@ EOF
 
 sudo apt-get update
 sudo apt-get install -y isolate
+
+# Ubuntu 的 isolate 包权限是 root:isolate 4754，runner 用户必须在 isolate 组，
+# 当前 shell 还没有新组时用 sg isolate 执行。
+sudo usermod -aG isolate "$(id -un)"
 sudo systemctl enable --now isolate.service
-isolate --check-config
-isolate --cg --box-id=1 --init
-isolate --cg --box-id=1 --run -- /bin/true
-isolate --cg --box-id=1 --cleanup
+
+sg isolate -c 'isolate --check-config'
+sg isolate -c 'isolate --cg --box-id=1 --init'
+sg isolate -c 'isolate --cg --box-id=1 --run -- /bin/true'
+sg isolate -c 'isolate --cg --box-id=1 --cleanup'
 ```
 
-### 5.2 测试步骤
+### 5.4 测试步骤
 
 ```bash
+# 1. 构建 jar（只构建，不跑测试）
 ./mvnw -B -Dmaven.test.skip=true package
 
+# 2. 安装测试依赖
 cd tests
 uv sync --frozen
 
-# API + 内部协议（不含 e2e / stress）
+# 3. API + 内部协议（不含 e2e / stress）
+mkdir -p reports
 uv run pytest -m "not e2e and not stress" --junitxml=reports/api.xml
 
-# 真实 Isolate e2e
-uv run pytest -m e2e --junitxml=reports/e2e.xml
+# 4. 真实 Isolate e2e
+#    Ubuntu 的 isolate 包需要 isolate 组；当前 shell 用 sg 执行
+sg isolate -c "uv run pytest -m e2e --junitxml=reports/e2e.xml"
 
-# 压力测试（nightly/手动）
+# 5. 压力测试（每次 PR / main push 都跑）
 uv run pytest -m stress --junitxml=reports/stress.xml
 ```
 
-runner 自带 Docker、sudo、systemd 和编译工具链；如果 Isolate 在该 runner 上不可用，需要改用 `--privileged --cgroupns=host` 的 systemd 容器运行 judge-agent，或把 e2e 放到 self-hosted runner。
+workflow 中 API 和 E2E 是并行 job，报告会作为 artifact 上传；上面的顺序只是本地手动执行顺序。
+
+### 5.5 部署门禁
+
+`deploy-server.yml` 的 `deploy` job 使用：
+
+```yaml
+needs: test
+```
+
+其中 `test` 通过 `workflow_call` 复用 `backend-tests.yml`。因此：
+
+- API、E2E 或 Stress 任意一个失败，`deploy` 都不会启动；
+- 部署 job 固定使用当前 workflow 的 `github.sha`，只部署测试过的 commit；
+- 生产机构建使用 `-Dmaven.test.skip=true`，不重复跑测试；
+- 部署后请求 `GET /api/v1/meta/tags`，失败恢复 `server.jar.bak`。
+
+### 5.6 常见问题
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `isolate: Permission denied` / exit 126 | Ubuntu 包权限为 `root:isolate 4754`，runner 不在 `isolate` 组 | `sudo usermod -aG isolate "$(id -un)"`，当前 shell 用 `sg isolate -c '...'` |
+| `isolate.service` 不是 active | 服务未启动或 cgroup 委派失败 | `sudo systemctl enable --now isolate.service`，再执行 `sg isolate -c 'isolate --check-config'` |
+| e2e 被跳过 | 本机找不到 Isolate | 安装 Isolate，或设置 `IOJ_TEST_ISOLATE_BINARY` 指向可执行文件 |
+| Docker 权限错误 | 当前 shell 没有 docker 组 | 重新登录，或本地用 `sg docker -c 'uv run pytest'` |
+| MySQL 容器启动失败 | Docker 不可用或端口被占用 | 查看 `docker compose` 日志；测试会自动选择空闲端口 |
+| 报告没有上传 | pytest 在 `tests/reports/` 下生成；workflow 使用 `if: always()` | 检查 `tests/reports/` 和 `tests/.artifacts/` |
+
+如果 Isolate 在该 runner 上不可用，需要改用 `--privileged --cgroupns=host` 的 systemd 容器运行 judge-agent，或把 e2e 放到 self-hosted runner。当前方案 A 不使用 self-hosted runner。
 
 ## 6. 隔离原则
 

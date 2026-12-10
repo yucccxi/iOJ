@@ -15,9 +15,6 @@ on:
       - ".mvn/**"
       - ".github/workflows/backend-tests.yml"
   workflow_dispatch:
-  schedule:
-    # Daily stress run. 18:00 UTC = 02:00 Asia/Shanghai.
-    - cron: "0 18 * * *"
   workflow_call:
 
 permissions:
@@ -127,11 +124,14 @@ jobs:
           EOF
           sudo apt-get update
           sudo apt-get install -y isolate
+          # The Ubuntu package installs /usr/bin/isolate as root:isolate 4754,
+          # so the runner user must be in the isolate group.
+          sudo usermod -aG isolate "$(id -un)"
           sudo systemctl enable --now isolate.service
-          isolate --check-config
-          isolate --cg --box-id=1 --init
-          isolate --cg --box-id=1 --run -- /bin/true
-          isolate --cg --box-id=1 --cleanup
+          sg isolate -c 'isolate --check-config'
+          sg isolate -c 'isolate --cg --box-id=1 --init'
+          sg isolate -c 'isolate --cg --box-id=1 --run -- /bin/true'
+          sg isolate -c 'isolate --cg --box-id=1 --cleanup'
       - name: Install test dependencies
         working-directory: tests
         run: uv sync --frozen
@@ -139,7 +139,7 @@ jobs:
         working-directory: tests
         run: |
           mkdir -p reports
-          uv run pytest -m e2e --junitxml=reports/e2e.xml
+          sg isolate -c "uv run pytest -m e2e --junitxml=reports/e2e.xml"
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -153,7 +153,6 @@ jobs:
 
   stress:
     name: stress-tests
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 25
