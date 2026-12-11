@@ -187,6 +187,9 @@ pnpm build                                           # 完整构建
 - **No double submit**：后端不防重复提交，请求进行中提交按钮必须禁用（[`submissions.ts`](../../client/src/api/submissions.ts)）。
   - 成功后 invalidate `["submissions"]`，「我的提交」重新拉取并轮询新提交。
   - `3003` / `4002` / `4003` 映射成字典文案，其他错误显示接口返回的 `message`。
+- **Submission filters are ids**：`GET /submissions` 只能按 `userId`、`problemId`、单个 `status` 筛选，所以 `/submissions` 的筛选框输入的是 UID 和题号（`IOJ16` 或 `16`）。
+  - 地址里只存 id；用户筛选框和面包屑的昵称另取 `GET /users/by-id/{id}`（[`users.ts`](../../client/src/api/users.ts)）。
+  - 列表里有 `PENDING` / `JUDGING` 时用 `pollWhileJudging` 每秒轮询，题目页「我的提交」也用它。
 
 ---
 

@@ -9,10 +9,7 @@
 
 > 只留最近三项；更早的工程基建、设计系统与部署记录见 `git log`。
 
-- **题库页 `/problems/`（[`src/routes/problems/index.tsx`](../../client/src/routes/problems/index.tsx)）**：
-  - 搜索框（300ms 防抖、`/` 快捷键聚焦）、来源筛选（`SourceFilter`）、难度筛选（`DifficultyFilter`，含 `UNKNOWN`）、标签筛选（`TagFilter`，草稿模式 + 搜索 + 任一/全部匹配 + 重置/应用）、排序菜单（`SortMenu`，含单来源 `RATING` 限制联动）。
-  - 题目表格（`ProblemTable`，整行点击、`IOJ{id}` 与外部题号格式化、单行自适应标签、难度徽章 + 平台彩色 Rating Tooltip、通过率进度条 + 等宽计数 Tooltip、来源平台图标/作者头像）与分页器（`Pagination`）。
-  - 右侧统计栏：难度分布卡（`DifficultyCard`）、热门标签卡（`PopularTagsCard`）、本站贡献卡（`ContributorsCard`）。
+- **提交记录页 `/submissions`（[`src/routes/submissions/index.tsx`](../../client/src/routes/submissions/index.tsx)）**：用户（UID）/题号/评测状态筛选（筛选值写进地址，带清除按钮与「重置筛选」）、8 列提交表格（整行进入题目，点提交者只看 TA 的提交）、分页；有评测中的提交时每秒轮询；按用户筛选时面包屑第三段显示「{昵称} 的提交」；详情页「查看全部提交记录」带上题目与当前用户。
 - **题目详情页 `/problems/$problemId`（[`$problemId.tsx`](../../client/src/routes/problems/$problemId.tsx)）**：面包屑第三段显示 `IOJ{id}`；左栏题面（`description` 里的 `#`/`##` 标题拆成独立小节，不以标题开头时补「题目描述」）、输入输出格式、样例（复制）、提示，Markdown + KaTeX + `highlight.js` 代码块；右栏题目信息（时间与内存限制、通过率，悬停进度条看通过数/提交数；题解按钮为占位）、标签（可隐藏，存 `ioj-hide-tags`）、我的最近 5 条提交（评测中每秒轮询）；不存在、未发布、加载失败与加载中各有状态。「提交答案」把题面换成提交表单（`?view=submit`，语言下拉记住上次选择、纯文本代码框，结果看「我的提交」），侧栏按钮变为「返回题目」并回到原来的阅读位置；整页滚动，右下角有回到顶部按钮。
 - **登录与注册（[`login.tsx`](../../client/src/routes/login.tsx)、[`register.tsx`](../../client/src/routes/register.tsx)）**：精简顶栏（Logo + 浏览题库）+ 居中 400px 卡片；登录含图形验证码、「7 天内自动登录」（不勾选只存 `sessionStorage`）；注册两步（邮箱 + 图形验证码 + 邮箱验证码 → 用户名、密码强度、确认密码、协议勾选），覆盖 `Sign Up · States` 11 种状态；注册成功即保存返回的 token（存 `localStorage`）并跳回主页 `/`，处于已登录态。GitHub 登录、忘记密码、协议链接为 UI 占位。
 
@@ -39,6 +36,7 @@
 ## 4. 功能路线图（Roadmap）
 
 > Figma 设计稿文件：`OnlineJudge`（fileKey: `iAAS0N8MEpuA730LPqWkP6`，Pages：`Screens · zh-CN`、`Components` `4:18`、`Explorations`）。
+> **设计稿只维护 zh-CN**：新文案照常绑 `Locale` 集合的 `i18n/*` 变量，但只填 zh-CN 值，en 值不维护（插件 API 也写不了第二个 mode）。
 > **Figma MCP 注意**：导出的图片 URL 7 天后失效，必须用 `curl` 下载到 `src/assets/`；读取设计稿时按子 Frame 调用，不要对整页巨型节点直接调 `get_design_context` 以免连接断开。
 
 - [x] **基础工程与题库页**
@@ -58,13 +56,14 @@
   - [x] 题目详情、样例与题面渲染（`/problems/$problemId`）
   - [ ] 题目详情页剩余实测：标签隐藏（线上暂无带标签的本站题）、「我的提交」三种状态、提交视图与回到顶部按钮（见 `client/.review/2026-12-08-problem-submit-view.md`）；三主题、窄屏、公式、高亮、复制和错误态已验证
   - [x] 提交表单：详情页 `?view=submit`，语言下拉 + 纯文本代码框；带高亮的编辑器暂不做，需要时再评估依赖
-  - [ ] 提交结果详情：编译错误信息和逐测试点结果目前看不到，等提交详情页（`GET /submissions/{id}`，`SubmissionDetail` 类型已写好）
+  - [ ] **下一步：提交详情页（`/submissions/$submissionId`）**：设计稿已出（Figma `Submission - Default` `824:6523`、`Submission · Judging (Queued / Compiling)` `826:7178`、`Submission · Judging (Running)` `826:7004`、`Submission · Compile Error` `826:6838`、`Submission · System Error` `826:7353`；评测中每秒轮询：排队和编译时测试点表格下显示加载圆圈，运行测试点时逐行显示结果），接 `GET /submissions/{id}`（`SubmissionDetail` 类型已写好）；做好后提交记录表格的整行链接改为进入提交详情
   - [ ] 题解与讨论：没有接口，详情页「查看题解」置灰
   - [ ] 登录后跳回原页：详情页「我的提交」的登录链接只跳 `/login`，登录页需要支持 `redirect` 参数
-  - [ ] 「查看全部提交记录」带上 `problemId` 与当前用户筛选（等提交记录页做好）
-  - [ ] 提交列表、提交详情、逐测试点结果轮询：
-    - 提交记录页（`/submissions`）：用户/题号/评测状态筛选栏 + 提交列表表格（题号与题名采用 Baseline 对齐）。
-    - 提交后对 `PENDING` / `JUDGING` 状态使用 TanStack Query `refetchInterval` 轮询 `GET /api/v1/submissions/{id}`。
+  - [x] 提交记录页（`/submissions`）：筛选栏 + 提交表格 + 分页，评测中每秒轮询列表
+  - [ ] 提交记录页浏览器实测：对照 Figma `Submissions - Default`（`121:2895`）检查三主题、筛选交互与窄屏（见 `client/.review/2026-12-10-submissions-page.md`）
+  - [ ] 提交记录页窄屏：表格 8 列固定宽约 884px，窄屏会挤没「题目」列，需要按断点隐藏次要列（同题库页表格）
+  - [ ] 按用户名筛选提交：`GET /submissions` 只认 `userId`，目前筛选框输入 UID；后端已提供 `GET /users/by-username/{username}`（不区分大小写，不匹配昵称），可以先查 id 再筛选
+  - [ ] Figma `OJ/Status Badge` 同步代码：加 PND、CHE 变体，OLE 改青色 `#1da09a`、CHE 天蓝 `#128ac0`、SE 品红 `#ad4cb4`（Glass 主题另有覆盖值）；JDG 动画不进设计稿
   - [ ] 我的提交与我的题目
 - [ ] **出题与测试数据**（贡献题目入口 `/problems/new`）
   - [ ] 创建/编辑题目
