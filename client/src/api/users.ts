@@ -6,7 +6,7 @@ import type { UserProfile } from "@/api/types";
 export function userQuery(id: number | undefined) {
   return queryOptions({
     queryKey: ["users", id],
-    queryFn: ({ signal }) => get<UserProfile>(`/users/${id}`, {}, signal),
+    queryFn: ({ signal }) => get<UserProfile>(`/users/by-id/${id}`, {}, signal),
     enabled: id !== undefined,
     staleTime: 5 * 60_000,
   });

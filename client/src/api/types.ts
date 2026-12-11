@@ -134,7 +134,7 @@ export type SubmissionDetail = SubmissionSummary & {
 
 export type Language = { code: string; displayName: string };
 
-/** `GET /users/{id}`; public, so it carries no email or ban state. */
+/** `GET /users/by-id/{id}`; public, so it carries no email or ban state. */
 export type UserProfile = {
   id: number;
   username: string;
