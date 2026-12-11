@@ -37,7 +37,8 @@ export default function StatusBadge({ status, still }: StatusBadgeProps) {
     // CSS starts each flow when its badge turns JDG. Pin it to the page clock so every JDG badge
     // shows the same frame, in a layout effect so the first frame does not jump.
     for (const animation of badge.getAnimations({ subtree: true })) {
-      animation.startTime = 0;
+      // getAnimations also returns the running opacity fade; pinning that to 0 would end it.
+      if (animation instanceof CSSAnimation) animation.startTime = 0;
     }
   }, [flowing]);
 
