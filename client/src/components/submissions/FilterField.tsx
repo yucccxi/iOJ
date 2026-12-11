@@ -8,8 +8,8 @@ type FilterFieldProps = {
   value: string | undefined;
   placeholder: string;
   inputMode?: HTMLAttributes<HTMLInputElement>["inputMode"];
-  /** Applies the typed text; returns false to keep the input open and mark it invalid. */
-  onApply: (text: string) => boolean;
+  /** Applies the trimmed text; returns an error message to keep the input open, or null. */
+  onApply: (text: string) => string | null;
   onClear: () => void;
 };
 
@@ -24,26 +24,24 @@ export default function FilterField({
 }: FilterFieldProps) {
   const copy = useCopy();
   const [draft, setDraft] = useState("");
-  const [invalid, setInvalid] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   // Set by the clear button and spent on the next focus, so the input does not grab focus on
   // page load or when the value is removed some other way (reset, back navigation).
   const [refocus, setRefocus] = useState(false);
 
   function apply() {
-    if (draft.trim() === "") return;
-    if (onApply(draft)) {
-      setDraft("");
-      setInvalid(false);
-    } else {
-      setInvalid(true);
-    }
+    const text = draft.trim();
+    if (text === "") return;
+    const message = onApply(text);
+    if (message === null) setDraft("");
+    setError(message);
   }
 
   return (
     <div
       className={`flex h-9 w-55 shrink-0 items-center gap-2 rounded-control
         border bg-surface pr-0.5 pl-3 ${
-          invalid
+          error !== null
             ? "border-status-wa"
             : `border-line focus-within:border-accent focus-within:ring-3
               focus-within:ring-accent-ring`
@@ -59,12 +57,12 @@ export default function FilterField({
           autoFocus={refocus}
           onFocus={() => setRefocus(false)}
           aria-label={label}
-          aria-invalid={invalid || undefined}
-          title={invalid ? copy.submissions.invalidId : undefined}
+          aria-invalid={error !== null || undefined}
+          title={error ?? undefined}
           placeholder={placeholder}
           onChange={(event) => {
             setDraft(event.target.value);
-            setInvalid(false);
+            setError(null);
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") apply();

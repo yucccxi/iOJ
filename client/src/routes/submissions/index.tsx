@@ -42,7 +42,7 @@ const toDisplayNames = (languages: Language[]) =>
   new Map(languages.map((language) => [language.code, language.displayName]));
 
 function parseUserId(text: string) {
-  const id = /^\d+$/.test(text.trim()) ? Number(text) : 0;
+  const id = /^\d+$/.test(text) ? Number(text) : 0;
   return id > 0 && Number.isSafeInteger(id) ? id : null;
 }
 
@@ -113,8 +113,9 @@ function SubmissionsPage() {
           inputMode="numeric"
           onApply={(text) => {
             const id = parseUserId(text);
-            if (id !== null) setFilters({ userId: id });
-            return id !== null;
+            if (id === null) return copy.submissions.invalidUser;
+            setFilters({ userId: id });
+            return null;
           }}
           onClear={() => setFilters({ userId: undefined })}
         />
@@ -126,8 +127,9 @@ function SubmissionsPage() {
           placeholder={copy.submissions.problemPlaceholder}
           onApply={(text) => {
             const id = parseLocalProblemCode(text);
-            if (id !== null) setFilters({ problemId: id });
-            return id !== null;
+            if (id === null) return copy.submissions.invalidProblem;
+            setFilters({ problemId: id });
+            return null;
           }}
           onClear={() => setFilters({ problemId: undefined })}
         />
