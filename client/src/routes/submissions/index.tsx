@@ -15,6 +15,7 @@ import { formatCount } from "@/lib/format";
 import { localProblemCode, parseLocalProblemCode } from "@/lib/problem";
 
 const PAGE_SIZE = 20;
+const SKELETON_ROWS = 10;
 
 const searchDefaults = { page: 1 };
 const optionalId = z.number().int().positive().optional().catch(undefined);
@@ -36,6 +37,12 @@ export const Route = createFileRoute("/submissions/")({
   validateSearch: searchSchema,
   search: { middlewares: [stripSearchParams(searchDefaults)] },
   component: SubmissionsPage,
+  // Without this the router stays on the previous page until the component chunk downloads,
+  // which is noticeable on a first visit. The page's own loading state has the same layout, so
+  // a zero minimum cannot flash.
+  pendingComponent: Skeleton,
+  pendingMs: 0,
+  pendingMinMs: 0,
 });
 
 const toDisplayNames = (languages: Language[]) =>
@@ -154,7 +161,7 @@ function SubmissionsPage() {
       >
         <SubmissionTable
           items={data?.items}
-          skeletonRows={10}
+          skeletonRows={SKELETON_ROWS}
           message={message}
           languageNames={languageNames}
           onFilterUser={(id) => setFilters({ userId: id })}
@@ -172,6 +179,31 @@ function SubmissionsPage() {
           }
         />
       )}
+    </Card>
+  );
+}
+
+const skeletonBar = "animate-pulse rounded-control bg-layer-inner";
+
+// Same geometry as the page before its data arrives: two filter fields, the status button, the
+// table header and ten skeleton rows.
+function Skeleton() {
+  const copy = useCopy();
+  return (
+    <Card title={copy.submissions.title}>
+      <div className="flex items-center gap-2">
+        <div className={`h-9 w-55 ${skeletonBar}`} />
+        <div className={`h-9 w-55 ${skeletonBar}`} />
+        <div className={`h-9 w-25 ${skeletonBar}`} />
+      </div>
+      <div>
+        <div className="h-8.5 rounded-control bg-layer-inner" />
+        {Array.from({ length: SKELETON_ROWS }, (_, i) => (
+          <div key={i} className="border-b border-line px-3 py-2.5">
+            <div className={`h-5.5 ${skeletonBar}`} />
+          </div>
+        ))}
+      </div>
     </Card>
   );
 }
