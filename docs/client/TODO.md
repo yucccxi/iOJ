@@ -75,9 +75,9 @@
   - [ ] 用户角色与封禁
   - [ ] 标签、scope 管理
   - [ ] 判题机 key 与节点状态
-- [ ] **i18n**
+- [x] **i18n**
   - [x] 运行时切换 zh-CN / en，`en` 词典用 `satisfies Widen<typeof zh>` 保证 key 一致
-  - [ ] 存量硬编码文案迁移（见[第 6 节](#6-i18n-存量迁移backlog)）
+  - [x] 存量硬编码文案全部迁入 `src/i18n/`（题库页、筛选面板、分页、难度徽标）
 - [ ] **前端质量**
   - [ ] **接入 `openapi-typescript`**：用仓库根的 [`openapi/ioj-api-v1.json`](../../openapi/ioj-api-v1.json)（OpenAPI 3.1，后端 `OpenApiSpecificationTest` 保持同步）生成接口类型，替换 `src/api/` 里手写的请求与响应类型。只生成类型，`client.ts` 请求层和 Query hooks 保持手写。之后字段以生成的类型为准，`docs/api/` 只保留错误码与业务语义，这一点需要先和后端商量。
   - [ ] 组件与路由测试
@@ -90,23 +90,3 @@
 
 - [ ] **嵌套下拉按 Esc 会关掉整个账号菜单**：[`InPlaceSelect.tsx`](../../client/src/components/ui/InPlaceSelect.tsx) 与 [`Popover.tsx`](../../client/src/components/ui/Popover.tsx) 都在 `document` 上监听 `keydown`，Popover 先触发，整个菜单关闭、焦点落到 `<body>`。期望只收起下拉；可在 InPlaceSelect 里 `stopImmediatePropagation()`，或改为在自身根节点监听。
 - [ ] **`/auth/me` 非 1002 错误没有错误态**：网络错误或 502 时 `user` 一直是 `undefined`，菜单表头永远显示「加载中」（[`AccountMenu.tsx`](../../client/src/components/AccountMenu.tsx)）。
-
----
-
-## 6. i18n 存量迁移（Backlog）
-
-> 规则见 [`RULES.md` 第 5 节](./RULES.md#5-文案与-i18n)：新增或改动的文案直接走 `src/i18n/`，下列文件随各自的下一次改动逐个销账，不要求一次全量替换。共 60 处。
-> Header、SectionSwitcher、账号菜单与 TagFilter 已接入 `useCopy`；以下 12 个文件仍是硬编码。
-
-- [ ] [`SortMenu.tsx`](../../client/src/components/problems/SortMenu.tsx#L7) — 13 处：排序项、升序/降序、禁用提示
-- [ ] [`routes/problems/index.tsx`](../../client/src/routes/problems/index.tsx#L137) — 8 处：空态、重试、列表标题、搜索占位、计数单位
-- [ ] [`SourceFilter.tsx`](../../client/src/components/problems/SourceFilter.tsx#L39) — 7 处：来源、本站、外部平台
-- [ ] [`ProblemTable.tsx`](../../client/src/components/problems/ProblemTable.tsx#L15) — 7 处：六个表头、外链 `aria-label`
-- [ ] [`Pagination.tsx`](../../client/src/components/ui/Pagination.tsx#L41) — 5 处：分页摘要、上一页/下一页
-- [ ] [`DifficultyBadge.tsx`](../../client/src/components/ui/DifficultyBadge.tsx#L5) — 4 处：简单/中等/困难/未知
-- [ ] [`PopularTagsCard.tsx`](../../client/src/components/problems/PopularTagsCard.tsx#L23) — 4 处：热门标签、全部标签、空态
-- [ ] [`DifficultyFilter.tsx`](../../client/src/components/problems/DifficultyFilter.tsx#L46) — 3 处：按难度筛选、触发器、面板标题
-- [ ] [`ContributorsCard.tsx`](../../client/src/components/problems/ContributorsCard.tsx#L39) — 3 处：本站贡献、题目数
-- [ ] [`FilterPanel.tsx`](../../client/src/components/ui/FilterPanel.tsx#L27) — 2 处：清除、已选摘要
-- [ ] [`DifficultyCard.tsx`](../../client/src/components/problems/DifficultyCard.tsx#L26) — 2 处：难度分布、全部来源
-- [ ] [`PlatformMark.tsx`](../../client/src/components/problems/PlatformMark.tsx#L9) — 2 处：洛谷、力扣

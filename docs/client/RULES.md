@@ -199,10 +199,12 @@ pnpm build                                           # 完整构建
 
 ## 5. 文案与 i18n
 
-- **Copy comes from the dictionary**：新增或改动的用户可见文案从 [`src/i18n/`](../../client/src/i18n/) 取，组件里不写中文字面量，`title`、`aria-label`、`placeholder` 也一样。
-  - 组件里用 `useCopy()`，组件外用 `getCopy()`，不直接 import 字典文件。
+- **Copy comes from the dictionary**：用户可见文案一律从 [`src/i18n/`](../../client/src/i18n/) 取，组件里不写中文或英文字面量，`title`、`aria-label`、`placeholder` 也一样。
+  - 组件里用 `const copy = useCopy()`，组件外用 `getCopy()`，不直接 import 字典文件。
+  - 枚举值的文案用以枚举为键的对象（如 `difficulty`、`sortMenu.sorts`），组件按值取，漏写的键编译期报错。
+  - 后端数据里的名字不算文案：[`PlatformMark.tsx`](../../client/src/components/problems/PlatformMark.tsx) 的 `洛谷`、`力扣` 是匹配 scope 名称的键，不迁入字典。
 - **Whole sentences**：需要插值的文案写成字典里的函数（如 `serviceUnavailable: (status) => ...`），组件只传参数，不拼接语序。
-- **Migrate on touch**：存量硬编码文案在所在文件下次改动时顺手迁移，不做一次性全量替换。
+  - 带数量的英文名词走 `en.ts` 的 `countOf(count, one, many)`，避免 `1 problems`。
 - **Storage keys**：本地存储只经对应模块读写。
 
   | 键                                   | 读写入口                                                |

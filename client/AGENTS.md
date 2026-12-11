@@ -19,7 +19,7 @@ client/
   .githooks/            提交前格式化暂存文件
   src/api/              请求封装、类型、TanStack Query 定义
   src/components/       通用 UI 与题库业务组件
-  src/i18n/             UI 文案字典（当前只有 zh）
+  src/i18n/             UI 文案字典（zh、en）
   src/lib/              纯工具函数
   src/routes/           TanStack Router 文件路由
   src/index.css         Tailwind v4 三主题设计变量
@@ -59,5 +59,5 @@ pnpm exec tsc -b && pnpm lint && pnpm format:check
 - **Tailwind v4 & Prettier**: 禁止拼接动态类名与 `-[...px]` 任意像素值，统一用 `--spacing` 倍数与 `index.css` 的语义 token；提交时 pre-commit hook 自动格式化暂存文件（[细则](../docs/client/RULES.md#2-工具链与代码写法)）。
 - **Glass-only blur & inset Card ring**: 毛玻璃必须加 `glass:` 前缀；`Card` 用 `ring-inset` 替代 `border` 防 1px 偏移（[细则](../docs/client/RULES.md#3-设计系统与界面)）。
 - **API envelope & `scope` model**: 只看 `body.code === 0` 判成功；多值查询拆为重复键 `a=1&a=2`；来源、题号、分页与 RATING 排序的前端规则见[细则](../docs/client/RULES.md#4-接口与状态)。
-- **Locale-owned copy**: 新增或改动的用户可见文案从 `src/i18n/` 取，组件不写中文字面量（含 `title` / `aria-label` / `placeholder`），见[细则](../docs/client/RULES.md#5-文案与-i18n)。
+- **Locale-owned copy**: 用户可见文案一律从 `src/i18n/` 取，组件不写中文或英文字面量（含 `title` / `aria-label` / `placeholder`），见[细则](../docs/client/RULES.md#5-文案与-i18n)。
 - **Small features skip Figma**: 小功能（如提交视图、开关、表单面板）直接用现有组件写代码，不先问要不要出设计稿；只有整页新页面或视觉改版才提 Figma。
