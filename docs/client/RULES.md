@@ -78,6 +78,10 @@ pnpm build                                           # 完整构建
 - **Problem page scrolling**：题目详情页整页滚动，顶栏和侧栏都跟着页面滚走。
   - 右下角放 [`ScrollToTopButton`](../../client/src/components/ui/ScrollToTopButton.tsx)：滚过一屏后出现，开「减少动态效果」时直接跳回顶部。
   - 试过但放弃的做法：侧栏 `sticky`（切换视图时路由滚回顶部，侧栏跟着跳位，鼠标下的按钮就换了）；自动隐藏顶栏 + 题面顶边吸顶（用页面底色遮挡，在 Glass 半透明卡片和投影下会露出直角）；题面卡片内部滚动（鼠标在侧栏上滚动时题面不动，切换视图后的位置恢复也要分宽窄屏两套）。
+- **Pending skeleton for heavy routes**：路由开了 `autoCodeSplitting`，首次进入时路由要等组件代码下载完才切页；代码块大的路由设 `pendingComponent` + `pendingMs: 0`，先切页显示骨架屏。
+  - 目前只有题目详情页：组件代码约 390 kB（KaTeX、marked、highlight.js）。
+  - `pendingComponent` 不在默认的拆分组里，会进首屏主包，所以骨架屏本身不用等下载。
+  - 页面组件在数据到达前显示同一个骨架屏，所以 `pendingMinMs` 设为 0，不会闪。
 
 ### 主题
 

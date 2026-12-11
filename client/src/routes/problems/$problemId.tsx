@@ -47,6 +47,12 @@ export const Route = createFileRoute("/problems/$problemId")({
   search: { middlewares: [stripSearchParams(searchDefaults)] },
   staticData: { narrowLayout: true },
   component: ProblemDetailPage,
+  // The component chunk carries KaTeX and highlight.js; without this the router stays on the
+  // previous page until it downloads. The page then keeps the same skeleton until the problem
+  // loads, so a zero minimum cannot flash.
+  pendingComponent: Skeleton,
+  pendingMs: 0,
+  pendingMinMs: 0,
 });
 
 type ViewSwitch = {
