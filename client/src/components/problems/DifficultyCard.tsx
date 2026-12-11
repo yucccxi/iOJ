@@ -22,6 +22,8 @@ export default function DifficultyCard() {
     ),
   }).map((result) => result.data);
   const max = Math.max(1, ...totals.map((total) => total ?? 0));
+  // Bars mount together once every count is in, so they pop once at their final scale.
+  const ready = totals.every((total) => total !== undefined);
 
   return (
     <Card
@@ -42,10 +44,16 @@ export default function DifficultyCard() {
               className="h-1.5 flex-1 overflow-hidden rounded-full
                 bg-layer-inner"
             >
-              <div
-                className={`h-full rounded-full ${bar}`}
-                style={{ width: `${((totals[i] ?? 0) / max) * 100}%` }}
-              />
+              {ready && (
+                <div
+                  className={`h-full origin-left animate-bar-pop rounded-full
+                  motion-reduce:animate-none ${bar}`}
+                  style={{
+                    width: `${((totals[i] ?? 0) / max) * 100}%`,
+                    animationDelay: `${i * 80}ms`,
+                  }}
+                />
+              )}
             </div>
             <span
               className="w-14 text-right font-mono text-mono-label

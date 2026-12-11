@@ -181,6 +181,20 @@
   --text-mono-meta--line-height: 16px;
   --text-mini: 8px;
   --text-mini--line-height: 16px;
+
+  /* Fill mode both holds the bar at zero width during its stagger delay. */
+  --animate-bar-pop: bar-pop 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  @keyframes bar-pop {
+    from {
+      transform: scaleX(0);
+    }
+    70% {
+      transform: scaleX(1.04);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
 }
 
 :root[data-theme="dark"] {
