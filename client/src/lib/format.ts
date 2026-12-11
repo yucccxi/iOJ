@@ -39,6 +39,12 @@ export function parseServerTime(time: string) {
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
+/** "2026-11-01 21:16" in the viewer's time zone. */
+export function formatDateTime(time: string) {
+  const date = parseServerTime(time);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function startOfDay(date: Date) {
   const day = new Date(date);
   day.setHours(0, 0, 0, 0);

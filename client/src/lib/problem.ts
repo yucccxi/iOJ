@@ -25,3 +25,10 @@ export function problemCode(item: CatalogItem) {
 export function localProblemCode(id: number) {
   return `IOJ${id}`;
 }
+
+/** Reads "IOJ1001" or "1001" back into a local problem id; null for anything else. */
+export function parseLocalProblemCode(text: string) {
+  const match = /^(?:IOJ)?(\d+)$/i.exec(text.trim());
+  const id = match ? Number(match[1]) : 0;
+  return id > 0 && Number.isSafeInteger(id) ? id : null;
+}

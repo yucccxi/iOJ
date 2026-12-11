@@ -1,6 +1,8 @@
 const sizes = {
   /** 12px, next to small mono text in table cells. */
   xs: "size-3 font-mono text-mini leading-none",
+  /** 20px, for the submitter column. */
+  sm: "size-5 font-mono text-badge",
   /** 28px, for name lists. */
   md: "size-7 text-number",
   /** 32px, for the account header and its trigger. */
