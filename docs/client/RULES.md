@@ -104,6 +104,10 @@ pnpm build                                           # 完整构建
   - 等宽 token 还要加 `font-mono`；中文不能用 `font-mono`（规则 T2），所以中文占位符要写 `placeholder:font-sans`。
 - **Chinese ellipsis**：中文里的省略号写三个英文点 `...`，不用 `…`。
   - `Noto Sans SC` 把 `…` 画在垂直居中的位置，不贴底。
+- **Center caps with `text-box-cap`**：固定高度的框里只放大写字母或数字（如状态徽章）时，标签包一层 `text-box-cap`，外框用固定高度加 `items-center`，不靠上下 padding 加行高。
+  - 原因：Chrome 把字体的上伸和下伸分别取整，Linux 上还会从上伸挪 1px 给下伸；11px 的 `JetBrains Mono` 因此大写偏上约 2px，Figma 不取整所以看不出来。
+  - `text-box-cap` 把行框裁到大写字母顶部和基线，居中的就是字形本身；不支持的浏览器（目前是 Firefox）保留整个行框，效果和以前一样。
+  - 这一层必须是块级容器，所以放在 flex 容器里当子项；已用在 [`StatusBadge`](../../client/src/components/ui/StatusBadge.tsx) 和 [`Avatar`](../../client/src/components/ui/Avatar.tsx)。
 
 ### 弹层
 

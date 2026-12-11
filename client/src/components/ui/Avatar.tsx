@@ -17,7 +17,7 @@ export default function Avatar({ name, size }: AvatarProps) {
       className={`flex shrink-0 items-center justify-center rounded-full
         bg-accent-subtle text-accent-strong ${sizes[size]}`}
     >
-      {name.charAt(0).toUpperCase()}
+      <span className="text-box-cap">{name.charAt(0).toUpperCase()}</span>
     </span>
   );
 }

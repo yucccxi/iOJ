@@ -23,10 +23,11 @@ export default function StatusBadge({ status }: { status: SubmissionStatus }) {
   return (
     <span
       title={copy.submissionStatus[status]}
-      className={`flex w-10 shrink-0 justify-center rounded-tile py-0.75
-        font-mono text-badge text-status-on ${className}`}
+      className={`flex h-5.5 w-10 shrink-0 items-center justify-center
+        rounded-tile font-mono text-badge text-status-on ${className}`}
     >
-      {label}
+      {/* A flex item, so it is a block container and text-box can trim it. */}
+      <span className="text-box-cap">{label}</span>
     </span>
   );
 }

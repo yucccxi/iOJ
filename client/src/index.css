@@ -280,6 +280,13 @@
   --blur-tile: 8px;
 }
 
+/* Trims the line box to cap height and baseline, so all-caps text centers on its glyphs
+   instead of the font's ascent and descent, which Chrome rounds separately (on Linux it also
+   moves 1px from ascent to descent). Browsers without text-box keep the full line box. */
+@utility text-box-cap {
+  text-box: trim-both cap alphabetic;
+}
+
 @layer base {
   /* Browser autofill paints its own background and text color on the bare input, which sits
      inside a padded frame, so only part of the field turns blue. The UA rule uses !important,
