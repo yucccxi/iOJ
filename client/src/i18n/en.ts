@@ -66,7 +66,6 @@ export const en = {
     title: "Source",
     trigger: (count: number) => (count > 0 ? `Source · ${count}` : "Source"),
     local: "This site",
-    localMark: "L",
     localName: "User uploads",
     external: "External platforms",
   },

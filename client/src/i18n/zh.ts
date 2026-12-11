@@ -58,7 +58,6 @@ export const zh = {
     title: "来源",
     trigger: (count: number) => (count > 0 ? `来源 · ${count}` : "来源"),
     local: "本站",
-    localMark: "站",
     localName: "用户上传",
     external: "外部平台",
   },

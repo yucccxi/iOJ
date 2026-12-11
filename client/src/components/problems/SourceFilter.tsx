@@ -10,6 +10,7 @@ import {
 import Popover from "@/components/ui/Popover";
 import SelectButton from "@/components/ui/SelectButton";
 import { useCopy } from "@/i18n";
+import logoUrl from "@/assets/logo.svg";
 
 type SourceFilterProps = {
   /** Selected scope ids. */
@@ -62,12 +63,7 @@ export default function SourceFilter({ value, onChange }: SourceFilterProps) {
             onChange={() => toggle(local.id)}
             count={local.problemCount}
           >
-            <span
-              className="flex size-5 shrink-0 items-center justify-center
-                rounded-sm bg-accent text-tag text-accent-on"
-            >
-              {copy.sourceFilter.localMark}
-            </span>
+            <img src={logoUrl} alt="" className="size-5 shrink-0" />
             <span className="truncate text-label text-fg">
               {copy.sourceFilter.localName}
             </span>
