@@ -116,9 +116,15 @@ public class UserService {
     }
 
     public UserProfileVO getProfile(Long id) {
-        User user = requireUser(id);
-        return UserProfileVO.of(user, userMapper.countAcceptedProblems(id),
-                userMapper.countAuthoredProblems(id));
+        return buildProfile(requireUser(id));
+    }
+
+    /**
+     * Looks up a public profile by login name. The lookup is case-insensitive and never uses
+     * the nickname, which is mutable and not unique.
+     */
+    public UserProfileVO getProfileByUsername(String username) {
+        return buildProfile(requireUserByUsername(username));
     }
 
     @Transactional
@@ -219,8 +225,22 @@ public class UserService {
         return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
     }
 
+    private UserProfileVO buildProfile(User user) {
+        Long id = user.getId();
+        return UserProfileVO.of(user, userMapper.countAcceptedProblems(id),
+                userMapper.countAuthoredProblems(id));
+    }
+
     private User requireUser(Long id) {
         User user = userMapper.findById(id);
+        if (user == null) {
+            throw BusinessException.of(ErrorCode.USER_NOT_FOUND);
+        }
+        return user;
+    }
+
+    private User requireUserByUsername(String username) {
+        User user = userMapper.findByUsernameIgnoreCase(username);
         if (user == null) {
             throw BusinessException.of(ErrorCode.USER_NOT_FOUND);
         }

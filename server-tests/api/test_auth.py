@@ -29,7 +29,7 @@ def test_register_login_profile_and_password_change(default_server):
     by_email = login(default_server, email)["token"]
     assert by_email
 
-    public_profile = api.get(f"/api/v1/users/{user_id}").assert_ok()
+    public_profile = api.get(f"/api/v1/users/by-id/{user_id}").assert_ok()
     assert public_profile["username"] == username
     assert public_profile["solvedCount"] == 0
     assert public_profile["contributedCount"] == 0

@@ -2262,6 +2262,99 @@
         "tags" : [ "submission-controller" ]
       }
     },
+    "/api/v1/users/by-id/{id}" : {
+      "get" : {
+        "operationId" : "profileById",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseUserProfileVO"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "properties" : {
+                    "code" : {
+                      "type" : "integer",
+                      "format" : "int32"
+                    },
+                    "message" : {
+                      "type" : "string"
+                    }
+                  },
+                  "required" : [ "code", "message" ]
+                }
+              }
+            },
+            "description" : "统一错误响应"
+          }
+        },
+        "tags" : [ "user-controller" ]
+      }
+    },
+    "/api/v1/users/by-username/{username}" : {
+      "get" : {
+        "operationId" : "profileByUsername",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "username",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseUserProfileVO"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "properties" : {
+                    "code" : {
+                      "type" : "integer",
+                      "format" : "int32"
+                    },
+                    "message" : {
+                      "type" : "string"
+                    }
+                  },
+                  "required" : [ "code", "message" ]
+                }
+              }
+            },
+            "description" : "统一错误响应"
+          }
+        },
+        "tags" : [ "user-controller" ]
+      }
+    },
     "/api/v1/users/me" : {
       "get" : {
         "operationId" : "me",
@@ -2365,53 +2458,6 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ApiResponseVoid"
-                }
-              }
-            },
-            "description" : "OK"
-          },
-          "default" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "type" : "object",
-                  "properties" : {
-                    "code" : {
-                      "type" : "integer",
-                      "format" : "int32"
-                    },
-                    "message" : {
-                      "type" : "string"
-                    }
-                  },
-                  "required" : [ "code", "message" ]
-                }
-              }
-            },
-            "description" : "统一错误响应"
-          }
-        },
-        "tags" : [ "user-controller" ]
-      }
-    },
-    "/api/v1/users/{id}" : {
-      "get" : {
-        "operationId" : "profile",
-        "parameters" : [ {
-          "in" : "path",
-          "name" : "id",
-          "required" : true,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ApiResponseUserProfileVO"
                 }
               }
             },

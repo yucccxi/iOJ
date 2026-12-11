@@ -19,7 +19,7 @@ def test_full_anonymous_to_pending_submission_flow(default_server):
     assert default_server.db.scalar(
         "SELECT last_login_at FROM users WHERE id = %s", (author_id,)
     ) is not None
-    profile = api.get(f"/api/v1/users/{author_id}").assert_ok()
+    profile = api.get(f"/api/v1/users/by-id/{author_id}").assert_ok()
     assert profile["contributedCount"] == 0
 
     tag = api.get("/api/v1/meta/tags").assert_ok()[0]
@@ -57,7 +57,7 @@ def test_full_anonymous_to_pending_submission_flow(default_server):
     assert catalog["total"] == 1
     assert catalog["items"][0]["submitCount"] == 0
 
-    assert api.get(f"/api/v1/users/{author_id}").assert_ok()["contributedCount"] == 1
+    assert api.get(f"/api/v1/users/by-id/{author_id}").assert_ok()["contributedCount"] == 1
 
     submission = submit(
         default_server,

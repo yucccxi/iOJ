@@ -19,6 +19,11 @@ public interface UserMapper {
 
     User findByUsername(@Param("username") String username);
 
+    /**
+     * Case-insensitive lookup used by the public profile endpoint, so MySQL and H2 behave the same.
+     */
+    User findByUsernameIgnoreCase(@Param("username") String username);
+
     User findByEmail(@Param("email") String email);
 
     /**

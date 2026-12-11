@@ -22,6 +22,17 @@ def test_openapi_matches_committed_contract(auth_server):
     assert generated["info"]["title"] == "iOJ API"
     assert "/api/v1/catalog" in generated["paths"]
     assert "/api/v1/problems/{id}" in generated["paths"]
+    assert "/api/v1/users/by-id/{id}" in generated["paths"]
+    assert "/api/v1/users/by-username/{username}" in generated["paths"]
+    assert "/api/v1/users/{id}" not in generated["paths"]
+    assert (
+        generated["paths"]["/api/v1/users/by-id/{id}"]["get"]["operationId"]
+        == "profileById"
+    )
+    assert (
+        generated["paths"]["/api/v1/users/by-username/{username}"]["get"]["operationId"]
+        == "profileByUsername"
+    )
     assert "/internal/judge/config" not in generated["paths"]
     assert "security" not in generated
     login = generated["paths"]["/api/v1/auth/login"]["post"]

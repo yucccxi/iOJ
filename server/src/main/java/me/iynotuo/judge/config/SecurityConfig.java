@@ -87,7 +87,11 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/v1/problems/*").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/catalog").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/meta/**").permitAll()
+                        // Keep unmatched single-segment user paths public so the removed
+                        // /users/{id} route returns 404 instead of 401 for anonymous callers.
                         .requestMatchers(HttpMethod.GET, "/api/v1/users/*").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/users/by-id/*",
+                                "/api/v1/users/by-username/*").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/submissions", "/api/v1/submissions/*").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())

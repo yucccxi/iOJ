@@ -97,7 +97,7 @@ def test_accepted_languages_run_through_real_isolate(e2e_server, judge_agent, la
     profile = wait_until(
         lambda: (
             lambda value: value if value["solvedCount"] == 1 else False
-        )(e2e_server.api().get(f"/api/v1/users/{author['id']}").assert_ok()),
+        )(e2e_server.api().get(f"/api/v1/users/by-id/{author['id']}").assert_ok()),
         timeout=5,
         description="solvedCount projection",
     )

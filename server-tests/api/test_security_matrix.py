@@ -10,6 +10,8 @@ def test_public_and_protected_endpoint_matrix(default_server):
     api = default_server.api()
     user = register_user(default_server, username=unique("matrix"))
 
+    assert api.get(f"/api/v1/users/by-id/{user['id']}").code == 0
+    assert api.get(f"/api/v1/users/by-username/{user['username']}").code == 0
     assert api.get("/api/v1/meta/languages").code == 0
     assert api.get("/api/v1/meta/tags").code == 0
     assert api.get("/api/v1/meta/scopes").code == 0

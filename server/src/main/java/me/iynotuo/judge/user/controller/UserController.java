@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>Self-service endpoints address the caller as {@code /me} and therefore never take
  * a user id from the path, which removes any chance of modifying somebody else's
- * profile. Only the public profile lookup accepts an id, and it is read-only.</p>
+ * profile. The public profile lookups accept an id or a username, and they are read-only.</p>
  */
 @RestController
 @RequestMapping("/api/v1/users")
@@ -35,14 +35,27 @@ public class UserController {
     }
 
     /**
-     * Returns the public profile of any user, including the number of solved problems.
+     * Returns the public profile of a user by id, including the number of solved problems.
      *
      * @param id user id
      * @return the public profile
      */
-    @GetMapping("/{id}")
-    public ApiResponse<UserProfileVO> profile(@PathVariable Long id) {
+    @GetMapping("/by-id/{id}")
+    public ApiResponse<UserProfileVO> profileById(@PathVariable Long id) {
         return ApiResponse.ok(userService.getProfile(id));
+    }
+
+    /**
+     * Returns the public profile of a user by login name, including the number of solved problems.
+     *
+     * <p>The username lookup is case-insensitive and never falls back to the nickname.</p>
+     *
+     * @param username login name
+     * @return the public profile
+     */
+    @GetMapping("/by-username/{username}")
+    public ApiResponse<UserProfileVO> profileByUsername(@PathVariable String username) {
+        return ApiResponse.ok(userService.getProfileByUsername(username));
     }
 
     /**
