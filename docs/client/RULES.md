@@ -104,7 +104,7 @@ pnpm build                                           # 完整构建
 ### 文字
 
 - **Text tokens**：只用 `index.css` 里的 22 个 `text-*` token（自带行高和默认字重），同字号要加粗时叠加 `font-bold` / `font-medium`。
-  - 等宽 token 还要加 `font-mono`；中文不能用 `font-mono`（规则 T2），所以中文占位符要写 `placeholder:font-sans`。
+  - 等宽 token 还要加 `font-mono`。
 - **Chinese ellipsis**：中文里的省略号写三个英文点 `...`，不用 `…`。
   - `Noto Sans SC` 把 `…` 画在垂直居中的位置，不贴底。
 - **Center caps with `text-box-cap`**：固定高度的框里只放大写字母或数字（如状态徽章）时，标签包一层 `text-box-cap`，外框用固定高度加 `items-center`，不靠上下 padding 加行高。
