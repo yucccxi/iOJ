@@ -23,7 +23,7 @@ const cell = "pl-4 first:pl-3 last:pr-3";
 
 // Makes the whole row the link's hit area while other cells keep their own hover.
 const stretchedLink =
-  "truncate text-field text-fg group-hover/row:text-accent-strong after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-control focus-visible:after:ring-2 focus-visible:after:ring-accent-ring";
+  "truncate text-field text-fg group-hover/row:text-accent-strong after:absolute after:inset-0 after:z-1 focus-visible:outline-none focus-visible:after:rounded-control focus-visible:after:ring-2 focus-visible:after:ring-accent-ring";
 
 function TitleCell({ item }: { item: CatalogItem }) {
   if (item.url) {

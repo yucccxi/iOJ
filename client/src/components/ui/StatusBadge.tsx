@@ -1,8 +1,10 @@
+import { useLayoutEffect, useRef } from "react";
 import type { SubmissionStatus } from "@/api/types";
 import { useCopy } from "@/i18n";
 
 const badges: Record<SubmissionStatus, { label: string; className: string }> = {
   PENDING: { label: "PND", className: "bg-status-pending" },
+  // Gray under the flow layer, so PND -> JDG fades in from the same gray.
   JUDGING: { label: "JDG", className: "bg-status-pending" },
   ACCEPTED: { label: "AC", className: "bg-status-ac" },
   WRONG_ANSWER: { label: "WA", className: "bg-status-wa" },
@@ -15,18 +17,46 @@ const badges: Record<SubmissionStatus, { label: string; className: string }> = {
   SYSTEM_ERROR: { label: "SE", className: "bg-status-se" },
 };
 
+type StatusBadgeProps = {
+  status: SubmissionStatus;
+  /** For legends: JDG shows one still frame of its flow. */
+  still?: boolean;
+};
+
 /** Abbreviated verdict; the full name shows on hover. */
-export default function StatusBadge({ status }: { status: SubmissionStatus }) {
+export default function StatusBadge({ status, still }: StatusBadgeProps) {
   const copy = useCopy();
+  const ref = useRef<HTMLSpanElement>(null);
   const { label, className } = badges[status];
+  const judging = status === "JUDGING";
+  const flowing = judging && !still;
+
+  useLayoutEffect(() => {
+    const badge = ref.current;
+    if (!flowing || !badge) return;
+    // CSS starts each flow when its badge turns JDG. Pin it to the page clock so every JDG badge
+    // shows the same frame, in a layout effect so the first frame does not jump.
+    for (const animation of badge.getAnimations({ subtree: true })) {
+      animation.startTime = 0;
+    }
+  }, [flowing]);
+
   return (
     <span
+      ref={ref}
       title={copy.submissionStatus[status]}
-      className={`flex h-5.5 w-10 shrink-0 items-center justify-center
-        rounded-tile font-mono text-badge text-status-on ${className}`}
+      className={`relative flex h-5.5 w-10 shrink-0 cursor-default items-center
+        justify-center overflow-hidden rounded-tile font-mono text-badge
+        text-status-on ${className}`}
     >
+      <span
+        aria-hidden="true"
+        data-flowing={flowing || undefined}
+        className={`judging-flow absolute inset-0 transition-opacity
+          duration-300 ${judging ? "" : "opacity-0"}`}
+      />
       {/* A flex item, so it is a block container and text-box can trim it. */}
-      <span className="text-box-cap">{label}</span>
+      <span className="relative text-box-cap">{label}</span>
     </span>
   );
 }

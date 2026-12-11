@@ -305,6 +305,72 @@
 }
 
 @layer components {
+  /* JDG fill: verdict colors in hue order drifting left, with a copy showing through moving
+     blobs above, so the number of colors in view keeps changing. */
+  .judging-flow {
+    &::before,
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      /* Amber to green passes through lime, so that stretch is kept short. */
+      background: linear-gradient(
+          90deg in oklch,
+          var(--color-status-wa) 0,
+          var(--color-status-mle) 37px,
+          var(--color-status-tle) 75px,
+          var(--color-status-ac) 97px,
+          var(--color-status-ole) 134px,
+          var(--color-status-che) 171px,
+          var(--color-status-ce) 209px,
+          var(--color-status-se) 246px,
+          var(--color-status-re) 283px,
+          var(--color-status-wa) 320px
+        )
+        0 0 / 320px 100% repeat-x;
+      animation: judging-band 12.8s linear infinite;
+    }
+    /* Two colors ahead of the band beneath: blobs over a complementary color would composite
+       to gray. */
+    &::after {
+      mask:
+        radial-gradient(circle closest-side, #000 35%, transparent) 0 0 / 64px
+          44px,
+        radial-gradient(circle closest-side, #000 35%, transparent) 0 0 / 84px
+          56px;
+      animation:
+        judging-band 12.8s linear -3.2s infinite,
+        judging-blobs 7.2s linear infinite;
+    }
+    /* Legends and settled badges keep a still frame. */
+    &:not([data-flowing])::before,
+    &:not([data-flowing])::after {
+      animation-play-state: paused;
+    }
+  }
+  @keyframes judging-band {
+    to {
+      background-position-x: -320px;
+    }
+  }
+  @keyframes judging-blobs {
+    to {
+      mask-position:
+        -64px 44px,
+        84px -56px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .judging-flow::before,
+    .judging-flow::after {
+      animation: none;
+    }
+    /* The frame a paused flow shows: the upper copy two colors ahead. */
+    .judging-flow::after {
+      background-position-x: -80px;
+    }
+  }
+
   /* HTML rendered from statement Markdown (src/lib/markdown.ts). Its top-level elements are
      flex items spaced by the gap on .markdown, so only nested spacing is set here. */
   .markdown {

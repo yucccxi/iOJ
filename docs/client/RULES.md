@@ -88,6 +88,9 @@ pnpm build                                           # 完整构建
 - **Don't borrow state tokens as fills**：`--color-hover` 只用于 `hover:` 状态；浮层里的底色用 `--color-popover-inset`（[`InPlaceSelect`](../../client/src/components/ui/InPlaceSelect.tsx) 展开面板）。
   - hover 要叠在 layer 和 surface 两种底色上，所以深色主题里是半透明；浮层底色是半透明的话，会透出下面的行。
   - 深色主题的 `--color-popover-inset` 是把 hover 叠在 `--color-surface` 上算出的不透明色；浅色和 Glass 主题直接引用 hover（Glass 面板有毛玻璃，半透明也不会透出下面的内容）。
+- **Status colors**：每种评测结果一个 `--color-status-*`（PND 和 JDG 共用灰色底）；新增或改动非灰色的状态色，要同步改 Glass 主题的覆盖值和 `.judging-flow` 的色带（按色相排）。
+  - JDG 的色带在所有非灰色状态色之间流动，漏改会让 JDG 少一种颜色或留着旧颜色。
+  - 图例里的徽章（如状态筛选菜单）传 `still`，JDG 只显示静止的一帧。
 - **Glass-only blur**：毛玻璃只写 `glass:backdrop-blur-layer`，不写无前缀的 `backdrop-blur-layer`。
   - 哪怕是 `blur(0px)`，`backdrop-filter` 也会让 Chrome 建合成层，窗口缩窄、侧栏下移时可能不重绘，显示成空白。
 
@@ -132,7 +135,8 @@ pnpm build                                           # 完整构建
   - 顶层代码块渲染成 `CodeBlock`；嵌在列表或引用里的代码块只有 `.markdown pre` 的纯色样式。
 - **Code highlighting**：[`highlight.ts`](../../client/src/lib/highlight.ts) 只注册判题机支持的 C、C++、Java、Python（别名 `python3`），新语言也在这里注册。
   - token 颜色映射到 `--color-code-*`，不引入 highlight.js 的主题 CSS。
-- **Whole-row links**：表格行的标题链接用 `after:absolute after:inset-0` 铺满整行（[`ProblemTable.tsx`](../../client/src/components/problems/ProblemTable.tsx)）。
+- **Whole-row links**：表格行的标题链接用 `after:absolute after:inset-0 after:z-1` 铺满整行（[`ProblemTable.tsx`](../../client/src/components/problems/ProblemTable.tsx)）。
+  - `after:z-1` 不能省：行里定位过的元素（如 `StatusBadge`）排在链接后面，会盖住它，点上去不跳转。
   - 浮在上面的悬停元素（难度 Tooltip、`RateBar`）要加 `z-10 cursor-default`，否则光标退回 `auto`，在文字上显示成 I 形。
 
 ---
