@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { useSession } from "@/api/auth";
 import { languagesQuery } from "@/api/catalog";
-import { isJudging, submissionsQuery } from "@/api/submissions";
+import { pollWhileJudging, submissionsQuery } from "@/api/submissions";
 import type { Language, SubmissionSummary } from "@/api/types";
 import Card from "@/components/ui/Card";
 import StatusBadge from "@/components/ui/StatusBadge";
@@ -11,7 +11,6 @@ import { useCopy } from "@/i18n";
 import { formatMemory, formatRelativeTime, formatSeconds } from "@/lib/format";
 
 const RECENT = 5;
-const JUDGING_POLL_MS = 1000;
 
 const toDisplayNames = (languages: Language[]) =>
   new Map(languages.map((language) => [language.code, language.displayName]));
@@ -45,10 +44,7 @@ export default function RecentSubmissionsCard({
   const { data: page } = useQuery({
     ...submissionsQuery({ problemId, userId: user?.id, size: RECENT }),
     enabled: user !== undefined,
-    refetchInterval: (query) =>
-      query.state.data?.items.some((item) => isJudging(item.status))
-        ? JUDGING_POLL_MS
-        : false,
+    refetchInterval: (query) => pollWhileJudging(query.state.data),
   });
 
   return (
@@ -107,6 +103,7 @@ export default function RecentSubmissionsCard({
           </ul>
           <Link
             to="/submissions"
+            search={{ problemId, userId: user?.id }}
             className="flex items-center justify-center gap-1 text-label
               text-accent-strong hover:underline"
           >

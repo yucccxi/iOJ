@@ -133,3 +133,16 @@ export type SubmissionDetail = SubmissionSummary & {
 };
 
 export type Language = { code: string; displayName: string };
+
+/** `GET /users/{id}`; public, so it carries no email or ban state. */
+export type UserProfile = {
+  id: number;
+  username: string;
+  nickname: string;
+  role: "USER" | "ADMIN";
+  createdAt: string;
+  /** Distinct problems solved. */
+  solvedCount: number;
+  /** Published problems only. */
+  contributedCount: number;
+};

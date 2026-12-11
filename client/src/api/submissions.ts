@@ -43,3 +43,8 @@ export function submissionsQuery(params: SubmissionParams) {
 export function isJudging(status: SubmissionStatus) {
   return status === "PENDING" || status === "JUDGING";
 }
+
+/** `refetchInterval` for a list: poll every second while any row is still being judged. */
+export function pollWhileJudging(page: Page<SubmissionSummary> | undefined) {
+  return page?.items.some((item) => isJudging(item.status)) ? 1000 : false;
+}
