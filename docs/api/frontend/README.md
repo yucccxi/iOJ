@@ -40,7 +40,7 @@
 | 上传 / 编辑题目 | `GET /meta/tags`、`GET /meta/languages`、`POST /problems`、`PUT /problems/{id}` |
 | 测试数据管理 | `GET/POST/PUT/DELETE /problems/{problemId}/testcases`、`GET/DELETE .../{testcaseId}` |
 | 判题器管理 | `GET /problems/{id}/checker`、`PUT /problems/{id}/checker`（作者/管理员） |
-| 个人主页 | `GET /users/{id}`、`GET /submissions?userId={id}` |
+| 个人主页 | `GET /users/by-id/{id}`、`GET /users/by-username/{username}`、`GET /submissions?userId={id}` |
 | 账号设置 | `PATCH /users/me`、`PUT /users/me/password`、`POST /auth/logout-all` |
 | 后台 · 审核 | `GET /admin/problems?status=PENDING_REVIEW`、`GET /problems/{id}`、`PATCH /admin/problems/{id}/status` |
 | 后台 · 用户 | `GET /admin/users`、`PATCH /admin/users/{id}/role`、`PATCH /admin/users/{id}/status` |
@@ -78,6 +78,7 @@
 ## 5. 容易踩的契约点
 
 - 旧版 `GET /api/v1/problems` 列表接口已废弃：登录状态下调用返回 `405` + `1000`，未登录时可能先被安全过滤器拦截为 `401`；公开列表改用 `GET /api/v1/catalog`。
+- 旧版 `GET /api/v1/users/{id}` 已删除：调用返回 `404` + `1004`；按 id 查询改用 `GET /api/v1/users/by-id/{id}`，按登录名查询改用 `GET /api/v1/users/by-username/{username}`（大小写不敏感，不匹配昵称）。
 - `POST/PUT /problems` 不接受 `scopeId`；本地题一律使用保留 scope `LOCAL`，传了也会被忽略。
 - `PUT /problems/{id}` 是**整体替换**：未传的 `rating`、样例、标签会被清空，时限/内存恢复默认值；它不会改变发布状态，也不会改变判题器。
 - `rating` 未评分时接口返回 `-1`（数据库为 `NULL`），按 `rating` 精确筛选不会命中未评分题。
