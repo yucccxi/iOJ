@@ -7,18 +7,19 @@ import DifficultyBadge from "@/components/ui/DifficultyBadge";
 import RateBar from "@/components/ui/RateBar";
 import Tag from "@/components/ui/Tag";
 import Tooltip from "@/components/ui/Tooltip";
+import { useCopy } from "@/i18n";
 import { problemCode } from "@/lib/problem";
 import { ratingColor } from "@/lib/rating";
 
 // Widths include the 16px column gap (12px row inset on the outer edges).
 const columns = [
-  { label: "题号", className: "w-24" },
-  { label: "题目", className: "" },
-  { label: "标签", className: "w-44" },
-  { label: "难度", className: "w-22.75" },
-  { label: "通过率", className: "w-35" },
-  { label: "来源", className: "w-37" },
-];
+  { key: "code", className: "w-24" },
+  { key: "title", className: "" },
+  { key: "tags", className: "w-44" },
+  { key: "difficulty", className: "w-22.75" },
+  { key: "acceptanceRate", className: "w-35" },
+  { key: "source", className: "w-37" },
+] as const;
 const cell = "pl-4 first:pl-3 last:pr-3";
 
 // Makes the whole row the link's hit area while other cells keep their own hover.
@@ -26,6 +27,7 @@ const stretchedLink =
   "truncate text-field text-fg group-hover/row:text-accent-strong after:absolute after:inset-0 after:z-1 focus-visible:outline-none focus-visible:after:rounded-control focus-visible:after:ring-2 focus-visible:after:ring-accent-ring";
 
 function TitleCell({ item }: { item: CatalogItem }) {
+  const copy = useCopy();
   if (item.url) {
     return (
       <div className="flex min-w-0 items-center gap-1.5">
@@ -39,7 +41,7 @@ function TitleCell({ item }: { item: CatalogItem }) {
         </a>
         <ExternalLink
           size={13}
-          aria-label="外部链接"
+          aria-label={copy.catalog.externalLink}
           className="shrink-0 text-fg-subtle"
         />
       </div>
@@ -89,23 +91,24 @@ export default function ProblemTable({
   skeletonRows,
   message,
 }: ProblemTableProps) {
+  const copy = useCopy();
   return (
     <table className="w-full table-fixed border-separate border-spacing-0">
       <colgroup>
         {columns.map((column) => (
-          <col key={column.label} className={column.className} />
+          <col key={column.key} className={column.className} />
         ))}
       </colgroup>
       <thead>
         <tr className="text-left text-caption text-fg-subtle">
           {columns.map((column) => (
             <th
-              key={column.label}
+              key={column.key}
               scope="col"
               className={`bg-layer-inner py-2 font-normal
               first:rounded-l-control last:rounded-r-control ${cell}`}
             >
-              {column.label}
+              {copy.catalog.columns[column.key]}
             </th>
           ))}
         </tr>

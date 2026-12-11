@@ -21,6 +21,7 @@ import TagFilter from "@/components/problems/TagFilter";
 import Card from "@/components/ui/Card";
 import Pagination from "@/components/ui/Pagination";
 import SearchInput from "@/components/ui/SearchInput";
+import { useCopy } from "@/i18n";
 import { formatCount } from "@/lib/format";
 
 const PAGE_SIZE = 20;
@@ -83,6 +84,7 @@ export const Route = createFileRoute("/problems/")({
 });
 
 function ProblemsPage() {
+  const copy = useCopy();
   const { page, keyword, scopeId, difficulty, tagId, tagMatch, sort, order } =
     Route.useSearch();
   const navigate = Route.useNavigate();
@@ -134,27 +136,27 @@ function ProblemsPage() {
         onClick={() => refetch()}
         className="ml-2 text-accent-strong hover:underline"
       >
-        重试
+        {copy.catalog.retry}
       </button>
     </>
   ) : data && data.items.length === 0 ? (
     filtered ? (
-      "没有符合当前筛选条件的题目"
+      copy.catalog.noMatch
     ) : keyword ? (
-      `没有标题包含「${keyword}」的题目`
+      copy.catalog.noKeywordMatch(keyword)
     ) : (
-      "题库里还没有题目"
+      copy.catalog.empty
     )
   ) : undefined;
 
   return (
     <div className="flex items-start gap-5 max-lg:flex-col">
       <Card
-        title="题目列表"
+        title={copy.catalog.title}
         meta={
           data && (
             <span className="text-meta text-fg-muted">
-              找到 {formatCount(data.total)} 道题目
+              {copy.catalog.found(formatCount(data.total))}
             </span>
           )
         }
@@ -165,7 +167,7 @@ function ProblemsPage() {
           <SearchInput
             value={draft}
             onChange={setDraft}
-            placeholder="搜索题目名称..."
+            placeholder={copy.catalog.searchPlaceholder}
             className="min-w-0 flex-1"
           />
           <SourceFilter
@@ -214,7 +216,7 @@ function ProblemsPage() {
             page={page}
             size={PAGE_SIZE}
             total={data.total}
-            unit="题"
+            unit={copy.catalog.unit}
             onPageChange={(next) =>
               navigate({ search: (prev) => ({ ...prev, page: next }) })
             }

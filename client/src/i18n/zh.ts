@@ -11,6 +11,7 @@ export const zh = {
     login: "登录",
     browseProblems: "浏览题库",
     backToTop: "回到顶部",
+    breadcrumb: "当前位置",
   },
   account: {
     menuLabel: "账号菜单",
@@ -51,6 +52,89 @@ export const zh = {
     selected: (count: number) => `已选 ${count} 个标签`,
     reset: "重置",
     apply: "应用",
+  },
+  sourceFilter: {
+    label: "按来源筛选",
+    title: "来源",
+    trigger: (count: number) => (count > 0 ? `来源 · ${count}` : "来源"),
+    local: "本站",
+    localMark: "站",
+    localName: "用户上传",
+    external: "外部平台",
+  },
+  difficultyFilter: {
+    label: "按难度筛选",
+    title: "难度",
+    trigger: (count: number) => (count > 0 ? `难度 · ${count}` : "难度"),
+  },
+  filterPanel: {
+    clear: "清除",
+    summary: (selected: number, total: string) =>
+      selected > 0
+        ? `已选 ${selected} 项 · 共 ${total} 道题目`
+        : `共 ${total} 道题目`,
+  },
+  sortMenu: {
+    label: "排序",
+    sortBy: "排序依据",
+    sorts: {
+      DEFAULT: "默认",
+      RATING: "难度",
+      ACCEPTED: "通过数",
+      SUBMISSIONS: "提交数",
+      ACCEPTANCE_RATE: "通过率",
+    },
+    order: "顺序",
+    orders: { DESC: "降序", ASC: "升序" },
+    ratingDisabled: "先在来源中只选一个，才能按难度排序",
+  },
+  catalog: {
+    title: "题目列表",
+    found: (count: string) => `找到 ${count} 道题目`,
+    searchPlaceholder: "搜索题目名称...",
+    columns: {
+      code: "题号",
+      title: "题目",
+      tags: "标签",
+      difficulty: "难度",
+      acceptanceRate: "通过率",
+      source: "来源",
+    },
+    externalLink: "外部链接",
+    empty: "题库里还没有题目",
+    noMatch: "没有符合当前筛选条件的题目",
+    noKeywordMatch: (keyword: string) => `没有标题包含「${keyword}」的题目`,
+    retry: "重试",
+    unit: "题",
+  },
+  difficulty: {
+    EASY: "简单",
+    MEDIUM: "中等",
+    HARD: "困难",
+    UNKNOWN: "未知",
+  },
+  difficultyCard: {
+    title: "难度分布",
+    allSources: "全部来源",
+  },
+  popularTags: {
+    title: "热门标签",
+    all: "全部标签",
+    comingSoon: "筛选功能即将开放",
+    empty: "还没有题目使用标签",
+  },
+  contributors: {
+    title: "本站贡献",
+    total: (count: string) => `${count} 道用户题目`,
+    problems: (count: number) => `${count} 题`,
+  },
+  pagination: {
+    label: "分页",
+    previous: "上一页",
+    next: "下一页",
+    range: (first: string, last: string, total: string, unit: string) =>
+      `第 ${first}–${last} ${unit}，共 ${total} ${unit}`,
+    empty: (unit: string) => `共 0 ${unit}`,
   },
   page: {
     problemDetail: "题目详情",

@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/FilterPanel";
 import Popover from "@/components/ui/Popover";
 import SelectButton from "@/components/ui/SelectButton";
+import { useCopy } from "@/i18n";
 
 type SourceFilterProps = {
   /** Selected scope ids. */
@@ -18,6 +19,7 @@ type SourceFilterProps = {
 
 /** The local scope first, then one option per external platform from `/meta/scopes`. */
 export default function SourceFilter({ value, onChange }: SourceFilterProps) {
+  const copy = useCopy();
   const { data: scopes = [] } = useQuery(scopesQuery);
   const local = scopes.find((scope) => scope.name === LOCAL_SCOPE);
   const external = scopes.filter((scope) => scope !== local);
@@ -36,25 +38,25 @@ export default function SourceFilter({ value, onChange }: SourceFilterProps) {
 
   return (
     <Popover
-      label="按来源筛选"
+      label={copy.sourceFilter.label}
       className="flex w-70 flex-col gap-1 p-2"
       trigger={(props) => (
         <SelectButton
           {...props}
-          label={value.length > 0 ? `来源 · ${value.length}` : "来源"}
+          label={copy.sourceFilter.trigger(value.length)}
           active={value.length > 0}
         />
       )}
     >
       <FilterHeader
-        title="来源"
+        title={copy.sourceFilter.title}
         onClear={() => onChange([])}
         className="px-2 pt-1 pb-1.5"
       />
 
       {local && (
         <>
-          <FilterGroupLabel>本站</FilterGroupLabel>
+          <FilterGroupLabel>{copy.sourceFilter.local}</FilterGroupLabel>
           <FilterOption
             checked={value.includes(local.id)}
             onChange={() => toggle(local.id)}
@@ -64,14 +66,16 @@ export default function SourceFilter({ value, onChange }: SourceFilterProps) {
               className="flex size-5 shrink-0 items-center justify-center
                 rounded-sm bg-accent text-tag text-accent-on"
             >
-              站
+              {copy.sourceFilter.localMark}
             </span>
-            <span className="truncate text-label text-fg">用户上传</span>
+            <span className="truncate text-label text-fg">
+              {copy.sourceFilter.localName}
+            </span>
           </FilterOption>
         </>
       )}
 
-      <FilterGroupLabel>外部平台</FilterGroupLabel>
+      <FilterGroupLabel>{copy.sourceFilter.external}</FilterGroupLabel>
       {external.map((scope) => (
         <FilterOption
           key={scope.id}

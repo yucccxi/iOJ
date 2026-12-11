@@ -3,12 +3,14 @@ import { ArrowRight } from "lucide-react";
 import { tagsQuery } from "@/api/catalog";
 import Card from "@/components/ui/Card";
 import Tag from "@/components/ui/Tag";
+import { useCopy } from "@/i18n";
 import { formatCompact } from "@/lib/format";
 
 const SHOWN = 9;
 
 /** The most used tags with their problem counts. */
 export default function PopularTagsCard() {
+  const copy = useCopy();
   const { data: tags } = useQuery({
     ...tagsQuery,
     select: (all) =>
@@ -20,14 +22,14 @@ export default function PopularTagsCard() {
 
   return (
     <Card
-      title="热门标签"
+      title={copy.popularTags.title}
       action={
         // Opens the tag filter once the catalog supports it.
         <button
           type="button"
           disabled
-          aria-label="全部标签"
-          title="筛选功能即将开放"
+          aria-label={copy.popularTags.all}
+          title={copy.popularTags.comingSoon}
           className="flex size-7 items-center justify-center rounded-control
             text-fg-subtle disabled:cursor-not-allowed"
         >
@@ -36,7 +38,7 @@ export default function PopularTagsCard() {
       }
     >
       {tags && tags.length === 0 ? (
-        <p className="text-meta text-fg-subtle">还没有题目使用标签</p>
+        <p className="text-meta text-fg-subtle">{copy.popularTags.empty}</p>
       ) : (
         <div className="flex flex-wrap gap-2">
           {tags?.map((tag) => (

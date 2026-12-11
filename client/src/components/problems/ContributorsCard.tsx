@@ -3,6 +3,7 @@ import { catalogQuery, localScopeQuery } from "@/api/catalog";
 import type { CatalogItem } from "@/api/types";
 import Card from "@/components/ui/Card";
 import UserChip from "@/components/ui/UserChip";
+import { useCopy } from "@/i18n";
 import { formatCount } from "@/lib/format";
 
 const SHOWN = 5;
@@ -25,6 +26,7 @@ function topAuthors(items: CatalogItem[]) {
 
 /** Problems uploaded here and who uploaded the most. */
 export default function ContributorsCard() {
+  const copy = useCopy();
   const { data: local } = useQuery(localScopeQuery);
   const { data } = useQuery({
     ...catalogQuery({ scopeId: local ? [local.id] : [] }),
@@ -36,10 +38,10 @@ export default function ContributorsCard() {
 
   return (
     <Card
-      title="本站贡献"
+      title={copy.contributors.title}
       meta={
         <span className="text-caption text-fg-subtle">
-          {data ? `${formatCount(data.total)} 道用户题目` : "—"}
+          {data ? copy.contributors.total(formatCount(data.total)) : "—"}
         </span>
       }
     >
@@ -49,7 +51,7 @@ export default function ContributorsCard() {
             <li key={id} className="flex items-center justify-between gap-3">
               <UserChip name={name} />
               <span className="shrink-0 text-meta text-fg-muted">
-                {count} 题
+                {copy.contributors.problems(count)}
               </span>
             </li>
           ))}

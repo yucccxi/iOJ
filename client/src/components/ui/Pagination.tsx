@@ -1,10 +1,11 @@
+import { useCopy } from "@/i18n";
 import { formatCount } from "@/lib/format";
 
 type PaginationProps = {
   page: number;
   size: number;
   total: number;
-  /** Counted thing in the summary, e.g. "题". */
+  /** Plural noun for the counted rows, from the page's own copy. */
   unit: string;
   onPageChange: (page: number) => void;
 };
@@ -33,21 +34,30 @@ export default function Pagination({
   unit,
   onPageChange,
 }: PaginationProps) {
+  const copy = useCopy();
   const count = Math.max(1, Math.ceil(total / size));
   const first = total === 0 ? 0 : (page - 1) * size + 1;
   const last = Math.min(page * size, total);
 
   return (
-    <nav aria-label="分页" className="flex items-center justify-between">
+    <nav
+      aria-label={copy.pagination.label}
+      className="flex items-center justify-between"
+    >
       <p className="text-caption text-fg-subtle">
         {total === 0
-          ? `共 0 ${unit}`
-          : `第 ${formatCount(first)}–${formatCount(last)} ${unit}，共 ${formatCount(total)} ${unit}`}
+          ? copy.pagination.empty(unit)
+          : copy.pagination.range(
+              formatCount(first),
+              formatCount(last),
+              formatCount(total),
+              unit,
+            )}
       </p>
       <div className="flex items-center gap-1.5">
         <button
           type="button"
-          aria-label="上一页"
+          aria-label={copy.pagination.previous}
           disabled={page <= 1}
           onClick={() => onPageChange(page - 1)}
           className={`${buttonClass} border border-line text-fg-muted
@@ -82,7 +92,7 @@ export default function Pagination({
         )}
         <button
           type="button"
-          aria-label="下一页"
+          aria-label={copy.pagination.next}
           disabled={page >= count}
           onClick={() => onPageChange(page + 1)}
           className={`${buttonClass} border border-line text-fg-muted

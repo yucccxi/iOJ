@@ -46,7 +46,10 @@ export default function Header() {
   });
   return (
     <header className="flex h-11 items-center justify-between">
-      <nav aria-label="breadcrumb" className="flex items-center gap-2.5">
+      <nav
+        aria-label={copy.nav.breadcrumb}
+        className="flex items-center gap-2.5"
+      >
         <Link
           to="/"
           className="flex items-center gap-2 text-card tracking-tight text-fg"

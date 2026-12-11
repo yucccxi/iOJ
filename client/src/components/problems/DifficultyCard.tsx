@@ -3,6 +3,7 @@ import { catalogTotalQuery } from "@/api/catalog";
 import type { Difficulty } from "@/api/types";
 import Card from "@/components/ui/Card";
 import DifficultyBadge from "@/components/ui/DifficultyBadge";
+import { useCopy } from "@/i18n";
 import { formatCount } from "@/lib/format";
 
 const levels: { level: Difficulty; bar: string }[] = [
@@ -14,6 +15,7 @@ const levels: { level: Difficulty; bar: string }[] = [
 
 /** Bars are scaled to the largest level. */
 export default function DifficultyCard() {
+  const copy = useCopy();
   const totals = useQueries({
     queries: levels.map(({ level }) =>
       catalogTotalQuery({ difficulty: [level] }),
@@ -23,8 +25,12 @@ export default function DifficultyCard() {
 
   return (
     <Card
-      title="难度分布"
-      meta={<span className="text-caption text-fg-subtle">全部来源</span>}
+      title={copy.difficultyCard.title}
+      meta={
+        <span className="text-caption text-fg-subtle">
+          {copy.difficultyCard.allSources}
+        </span>
+      }
     >
       <div className="flex flex-col gap-card-row-gap">
         {levels.map(({ level, bar }, i) => (

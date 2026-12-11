@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/FilterPanel";
 import Popover from "@/components/ui/Popover";
 import SelectButton from "@/components/ui/SelectButton";
+import { useCopy } from "@/i18n";
 
 type DifficultyFilterProps = {
   value: Difficulty[];
@@ -20,6 +21,7 @@ export default function DifficultyFilter({
   value,
   onChange,
 }: DifficultyFilterProps) {
+  const copy = useCopy();
   const totals = useQueries({
     queries: difficulties.map((level) =>
       catalogTotalQuery({ difficulty: [level] }),
@@ -43,18 +45,18 @@ export default function DifficultyFilter({
 
   return (
     <Popover
-      label="按难度筛选"
+      label={copy.difficultyFilter.label}
       className="flex w-55 -translate-x-1 flex-col gap-2.5 p-2"
       trigger={(props) => (
         <SelectButton
           {...props}
-          label={value.length > 0 ? `难度 · ${value.length}` : "难度"}
+          label={copy.difficultyFilter.trigger(value.length)}
           active={value.length > 0}
         />
       )}
     >
       <FilterHeader
-        title="难度"
+        title={copy.difficultyFilter.title}
         onClear={() => onChange([])}
         className="px-2 pt-1"
       />

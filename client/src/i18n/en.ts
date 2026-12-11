@@ -1,6 +1,10 @@
 import type { Widen } from "./types";
 import type { zh } from "./zh";
 
+// Counts arrive already formatted, so "1" is the only singular.
+const countOf = (count: string, one: string, many: string) =>
+  `${count} ${count === "1" ? one : many}`;
+
 /** User-visible copy for the en locale. */
 export const en = {
   nav: {
@@ -14,6 +18,7 @@ export const en = {
     login: "Sign in",
     browseProblems: "Browse problems",
     backToTop: "Back to top",
+    breadcrumb: "Breadcrumb",
   },
   account: {
     menuLabel: "Account menu",
@@ -55,6 +60,92 @@ export const en = {
     selected: (count: number) => `${count} tags selected`,
     reset: "Reset",
     apply: "Apply",
+  },
+  sourceFilter: {
+    label: "Filter by source",
+    title: "Source",
+    trigger: (count: number) => (count > 0 ? `Source · ${count}` : "Source"),
+    local: "This site",
+    localMark: "L",
+    localName: "User uploads",
+    external: "External platforms",
+  },
+  difficultyFilter: {
+    label: "Filter by difficulty",
+    title: "Difficulty",
+    trigger: (count: number) =>
+      count > 0 ? `Difficulty · ${count}` : "Difficulty",
+  },
+  filterPanel: {
+    clear: "Clear",
+    summary: (selected: number, total: string) =>
+      selected > 0
+        ? `${selected} selected · ${countOf(total, "problem", "problems")}`
+        : countOf(total, "problem", "problems"),
+  },
+  sortMenu: {
+    label: "Sort",
+    sortBy: "Sort by",
+    sorts: {
+      DEFAULT: "Default",
+      RATING: "Difficulty",
+      ACCEPTED: "Accepted",
+      SUBMISSIONS: "Submissions",
+      ACCEPTANCE_RATE: "Acceptance",
+    },
+    order: "Order",
+    orders: { DESC: "Desc", ASC: "Asc" },
+    ratingDisabled: "Select exactly one source to sort by difficulty",
+  },
+  catalog: {
+    title: "Problems",
+    found: (count: string) => `${countOf(count, "problem", "problems")} found`,
+    searchPlaceholder: "Search problem titles...",
+    columns: {
+      code: "ID",
+      title: "Title",
+      tags: "Tags",
+      difficulty: "Difficulty",
+      acceptanceRate: "Acceptance",
+      source: "Source",
+    },
+    externalLink: "External link",
+    empty: "No problems yet",
+    noMatch: "No problems match these filters",
+    noKeywordMatch: (keyword: string) =>
+      `No problem titles contain "${keyword}"`,
+    retry: "Retry",
+    unit: "problems",
+  },
+  difficulty: {
+    EASY: "Easy",
+    MEDIUM: "Medium",
+    HARD: "Hard",
+    UNKNOWN: "Unknown",
+  },
+  difficultyCard: {
+    title: "Difficulty",
+    allSources: "All sources",
+  },
+  popularTags: {
+    title: "Popular tags",
+    all: "All tags",
+    comingSoon: "Tag filtering is coming soon",
+    empty: "No problems are tagged yet",
+  },
+  contributors: {
+    title: "Contributions",
+    total: (count: string) => countOf(count, "user problem", "user problems"),
+    problems: (count: number) => countOf(String(count), "problem", "problems"),
+  },
+  pagination: {
+    label: "Pagination",
+    previous: "Previous page",
+    next: "Next page",
+    // The unit is left out: "1–20 of 100" reads complete in English.
+    range: (first: string, last: string, total: string) =>
+      `${first}–${last} of ${total}`,
+    empty: (unit: string) => `0 ${unit}`,
   },
   page: {
     problemDetail: "Problem details",
@@ -187,7 +278,7 @@ export const en = {
   },
   submissions: {
     title: "Submissions",
-    total: (count: string) => `${count} submissions`,
+    total: (count: string) => countOf(count, "submission", "submissions"),
     byUser: (name: string) => `${name}'s submissions`,
     user: "User",
     userPlaceholder: "UID, e.g. 12",

@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import Checkbox from "@/components/ui/Checkbox";
+import { useCopy } from "@/i18n";
 import { formatCount } from "@/lib/format";
 
 type FilterHeaderProps = {
   title: string;
-  /** Shows a 清除 action on the right. */
+  /** Shows a clear action on the right. */
   onClear?: () => void;
   className?: string;
 };
@@ -15,6 +16,7 @@ export function FilterHeader({
   onClear,
   className = "",
 }: FilterHeaderProps) {
+  const copy = useCopy();
   return (
     <div className={`flex items-center justify-between ${className}`}>
       <span className="text-field font-bold text-fg">{title}</span>
@@ -24,7 +26,7 @@ export function FilterHeader({
           onClick={onClear}
           className="text-caption text-accent-strong hover:underline"
         >
-          清除
+          {copy.filterPanel.clear}
         </button>
       )}
     </div>
@@ -75,9 +77,10 @@ type FilterSummaryProps = {
 };
 
 export function FilterSummary({ selected, total }: FilterSummaryProps) {
+  const copy = useCopy();
   return (
     <p className="px-2 pb-1 text-caption text-fg-subtle">
-      {selected > 0 && `已选 ${selected} 项 · `}共 {formatCount(total)} 道题目
+      {copy.filterPanel.summary(selected, formatCount(total))}
     </p>
   );
 }
