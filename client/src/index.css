@@ -50,8 +50,11 @@
   --color-status-wa: #ef4743;
   --color-status-tle: #ffa116;
   --color-status-mle: #e8742a;
+  --color-status-ole: #1da09a;
   --color-status-re: #d1407e;
   --color-status-ce: #8e7cc3;
+  --color-status-che: #128ac0;
+  --color-status-se: #ad4cb4;
   --color-status-pending: #a3a3a3;
   --color-status-on: #ffffff;
 
@@ -259,7 +262,10 @@
   --color-status-wa: #e5534b;
   --color-status-tle: #d9822b;
   --color-status-mle: #c9622b;
+  --color-status-ole: #438f8a;
   --color-status-re: #b5487a;
+  --color-status-che: #337da5;
+  --color-status-se: #994b9e;
   --color-status-pending: #959ba6;
 
   --color-blob-periwinkle: #9cacee;
