@@ -57,8 +57,11 @@ class ServerOptions:
     smtp_host: str = "127.0.0.1"
     smtp_port: int | None = None
     auto_publish: bool = True
-    lease_seconds: int = 300
-    reaper_interval_ms: int = 30_000
+    initial_lease_ms: int = 20_000
+    lease_scan_interval_ms: int = 1_000
+    progress_lease_extra_ms: int = 10_000
+    completed_progress_retention_ms: int = 60_000
+    progress_cleanup_interval_ms: int = 10_000
     max_attempts: int = 3
     node_offline_seconds: int = 90
     jwt_expiration: str = "7d"
@@ -127,6 +130,7 @@ class Server:
                     },
                 },
                 "lifecycle": {"timeout-per-shutdown-phase": "20s"},
+                "task": {"scheduling": {"pool": {"size": 4}}},
             },
             "springdoc": {"api-docs": {"enabled": options.openapi}},
             "ioj": {
@@ -150,9 +154,12 @@ class Server:
                 },
                 "judge": {
                     "dispatch": {
-                        "lease-seconds": options.lease_seconds,
+                        "initial-lease-ms": options.initial_lease_ms,
+                        "lease-scan-interval-ms": options.lease_scan_interval_ms,
+                        "progress-lease-extra-ms": options.progress_lease_extra_ms,
+                        "completed-progress-retention-ms": options.completed_progress_retention_ms,
+                        "progress-cleanup-interval-ms": options.progress_cleanup_interval_ms,
                         "max-attempts": options.max_attempts,
-                        "reaper-interval-ms": options.reaper_interval_ms,
                         "node-offline-seconds": options.node_offline_seconds,
                     },
                     "checker": {"enabled": True},

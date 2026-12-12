@@ -28,6 +28,11 @@ public class ServerJudgeProperties {
     private Dispatch dispatch = new Dispatch();
 
     /**
+     * WebSocket transport settings for the agent connection.
+     */
+    private Ws ws = new Ws();
+
+    /**
      * Language command snapshots sent to agents in each claim and shown by the public meta endpoint.
      */
     private Map<Language, LanguageConfig> languages = new EnumMap<>(Language.class);
@@ -98,9 +103,44 @@ public class ServerJudgeProperties {
     public static class Dispatch {
 
         /**
-         * Lease duration granted to a judge agent. The agent renews it with a heartbeat.
+         * Initial in-memory lease granted when a task is pushed to an agent.
          */
-        private int leaseSeconds = 300;
+        private long initialLeaseMs = 20_000;
+
+        /**
+         * Multiplier applied to the effective problem time limit after each completed test case.
+         */
+        private double progressLeaseMultiplier = 2.0;
+
+        /**
+         * Extra lease time added after each completed test case.
+         */
+        private long progressLeaseExtraMs = 10_000;
+
+        /**
+         * How often the server expires in-memory leases, in milliseconds.
+         */
+        private long leaseScanIntervalMs = 1_000;
+
+        /**
+         * Fallback dispatch interval when no event wakes the dispatcher.
+         */
+        private long dispatchIntervalMs = 1_000;
+
+        /**
+         * Safety-net interval for re-reading PENDING ids from the database.
+         */
+        private long reconcileIntervalMs = 30_000;
+
+        /**
+         * How long a completed submission remains visible through the progress endpoint.
+         */
+        private long completedProgressRetentionMs = 60_000;
+
+        /**
+         * How often the completed progress cache is purged.
+         */
+        private long progressCleanupIntervalMs = 10_000;
 
         /**
          * How many times a task may be claimed before it is failed instead of requeued.
@@ -108,19 +148,9 @@ public class ServerJudgeProperties {
         private int maxAttempts = 3;
 
         /**
-         * How often the server looks for expired leases, in milliseconds.
-         */
-        private long reaperIntervalMs = 30_000;
-
-        /**
-         * A node whose last heartbeat is older than this is shown as offline.
+         * A node whose last WebSocket activity is older than this is marked offline.
          */
         private long nodeOfflineSeconds = 90;
-
-        /**
-         * Upper bound on tasks returned by one claim request.
-         */
-        private int maxClaimBatch = 10;
 
         /**
          * How many submissions one startup-recovery page reads. Recovery runs before claims are
@@ -133,6 +163,39 @@ public class ServerJudgeProperties {
          * processes that only serve metadata or generate documentation and have no database access.
          */
         private boolean startupRecoveryEnabled = true;
+    }
+
+    /**
+     * WebSocket transport settings for the agent connection.
+     */
+    @Getter
+    @Setter
+    public static class Ws {
+
+        /**
+         * How often the server sends an application-level ping.
+         */
+        private long pingIntervalMs = 15_000;
+
+        /**
+         * Maximum inbound text message size.
+         */
+        private int maxMessageBytes = 1_048_576;
+
+        /**
+         * Outbound buffer limit used by the concurrent WebSocket session decorator.
+         */
+        private int sendBufferBytes = 4_194_304;
+
+        /**
+         * How long one outbound send may block before the session is closed.
+         */
+        private long sendTimeLimitMs = 10_000;
+
+        /**
+         * How long a new connection may wait before sending hello.
+         */
+        private long helloTimeoutMs = 5_000;
     }
 
     /**

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import pytest
+from websockets.exceptions import InvalidStatus
 
 from support.factories import unique
-
-
-ALL_LANGUAGES = ["JAVA", "CPP", "C", "PYTHON3"]
+from support.proc import wait_until
+from support.ws import JudgeWs
 
 
 @pytest.mark.api
@@ -39,29 +39,64 @@ def test_admin_judge_key_lifecycle_and_node_registry(default_server, admin_token
     assert api.get("/internal/judge/config", token=key).code == 0
 
     node_id = unique("lifecycle-node-")
-    api.post(
-        "/internal/judge/nodes/heartbeat",
-        token=key,
-        json={
-            "nodeId": node_id,
-            "hostname": "lifecycle-host",
-            "version": "0.0.1",
-            "languages": ALL_LANGUAGES,
-            "maxConcurrency": 2,
-            "runningTasks": 1,
-            "isolateVersion": "2.7",
-        },
-    ).assert_ok()
-    nodes = api.get("/api/v1/admin/judge-nodes", token=admin_token).assert_ok()
-    node = next(item for item in nodes if item["nodeId"] == node_id)
-    assert node["status"] == "ONLINE"
-    assert node["maxConcurrency"] == 2
-    assert node["runningTasks"] == 1
-    assert node["languages"] == ALL_LANGUAGES
-    assert node["isolateVersion"] == "2.7"
+    ws = JudgeWs(default_server, key, node_id, max_concurrency=2)
+    ws.__enter__()
+    try:
+        nodes = api.get("/api/v1/admin/judge-nodes", token=admin_token).assert_ok()
+        node = next(item for item in nodes if item["nodeId"] == node_id)
+        assert node["status"] == "ONLINE"
+        assert node["maxConcurrency"] == 2
+        assert node["runningTasks"] == 0
+        assert node["languages"] == ["JAVA", "CPP", "C", "PYTHON3"]
+    finally:
+        ws.close()
 
     api.delete(f"/api/v1/admin/judge-keys/{created['id']}", token=admin_token).assert_ok()
     api.get("/internal/judge/config", token=key).assert_error(1002, status=401)
+
+
+@pytest.mark.api
+def test_disabling_key_closes_live_connection(default_server, admin_token):
+    api = default_server.api()
+    created = api.post(
+        "/api/v1/admin/judge-keys", token=admin_token, json={"name": unique("disable-")}
+    ).assert_ok()
+    key = created["key"]
+    node_id = unique("disable-node-")
+    ws = JudgeWs(default_server, key, node_id)
+    ws.__enter__()
+    try:
+        wait_until(
+            lambda: any(
+                item["nodeId"] == node_id and item["status"] == "ONLINE"
+                for item in api.get("/api/v1/admin/judge-nodes", token=admin_token).assert_ok()
+            ),
+            timeout=5,
+            description="node online",
+        )
+        api.patch(
+            f"/api/v1/admin/judge-keys/{created['id']}",
+            token=admin_token,
+            json={"enabled": False},
+        ).assert_ok()
+        wait_until(
+            lambda: any(
+                item["nodeId"] == node_id and item["status"] == "OFFLINE"
+                for item in api.get("/api/v1/admin/judge-nodes", token=admin_token).assert_ok()
+            ),
+            timeout=5,
+            description="node offline after key disable",
+        )
+    finally:
+        ws.close()
+
+
+@pytest.mark.api
+def test_websocket_handshake_rejects_invalid_key(default_server):
+    ws = JudgeWs(default_server, "jsk_invalid", unique("invalid-node-"))
+    with pytest.raises(InvalidStatus) as error:
+        ws.connect()
+    assert error.value.response.status_code == 401
 
 
 @pytest.mark.api

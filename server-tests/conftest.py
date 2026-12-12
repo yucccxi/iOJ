@@ -98,15 +98,29 @@ def auth_server(server_factory: ServerFactory, smtp_server: FakeSmtp) -> Server:
     )
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture()
 def lease_server(server_factory: ServerFactory) -> Server:
     return server_factory.start(
         ServerOptions(
             name="lease",
             db_name=settings.test_db_name("lease"),
-            lease_seconds=2,
-            reaper_interval_ms=250,
+            initial_lease_ms=2_000,
+            lease_scan_interval_ms=250,
             max_attempts=3,
+        )
+    )
+
+
+@pytest.fixture(scope="session")
+def progress_server(server_factory: ServerFactory) -> Server:
+    return server_factory.start(
+        ServerOptions(
+            name="progress",
+            db_name=settings.test_db_name("progress"),
+            initial_lease_ms=5_000,
+            lease_scan_interval_ms=200,
+            completed_progress_retention_ms=1_000,
+            progress_cleanup_interval_ms=100,
         )
     )
 
@@ -154,14 +168,14 @@ def captcha_limit_server(server_factory: ServerFactory) -> Server:
     )
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture()
 def stress_server(server_factory: ServerFactory) -> Server:
     return server_factory.start(
         ServerOptions(
             name="stress",
             db_name=settings.test_db_name("stress"),
-            lease_seconds=300,
-            reaper_interval_ms=30_000,
+            initial_lease_ms=300_000,
+            lease_scan_interval_ms=30_000,
         )
     )
 

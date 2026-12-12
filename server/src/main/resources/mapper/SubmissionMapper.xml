@@ -2,10 +2,11 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="me.iynotuo.judge.submission.mapper.SubmissionMapper">
 
+    <!-- lease_expires_at is intentionally not selected: the column is kept for rollback only. -->
     <sql id="columns">
         id, problem_id, user_id, language, code, status, time_used_ms, memory_used_kb,
         compile_message, judge_message, judge_key_id, judge_node_id, claim_token, claimed_at,
-        lease_expires_at, attempt_count, created_at, judged_at
+        attempt_count, created_at, judged_at
     </sql>
 
     <sql id="pageWhere">
@@ -73,7 +74,6 @@
             judge_node_id = #{judgeNodeId},
             claim_token = #{claimToken},
             claimed_at = #{claimedAt},
-            lease_expires_at = #{leaseExpiresAt},
             attempt_count = attempt_count + 1
         WHERE id = #{id}
           AND status = 'PENDING'
@@ -92,23 +92,13 @@
           AND status = 'JUDGING'
     </update>
 
-    <update id="extendLease">
-        UPDATE submissions
-        SET lease_expires_at = #{leaseExpiresAt}
-        WHERE id = #{id}
-          AND claim_token = #{claimToken}
-          AND status = 'JUDGING'
-          AND lease_expires_at &gt; #{now}
-    </update>
-
     <update id="releaseClaim">
         UPDATE submissions
         SET status = 'PENDING',
             judge_key_id = NULL,
             judge_node_id = NULL,
             claim_token = NULL,
-            claimed_at = NULL,
-            lease_expires_at = NULL
+            claimed_at = NULL
         WHERE id = #{id}
           AND claim_token = #{claimToken}
           AND status = 'JUDGING'
@@ -122,25 +112,16 @@
             judge_key_id = NULL,
             judge_node_id = NULL,
             claim_token = NULL,
-            claimed_at = NULL,
-            lease_expires_at = NULL
+            claimed_at = NULL
         WHERE id = #{id}
           AND claim_token = #{claimToken}
           AND status = 'JUDGING'
     </update>
 
-    <select id="findExpiredLeases" resultType="me.iynotuo.judge.submission.mapper.ExpiredLeaseRow">
-        SELECT id, attempt_count
+    <select id="findJudgingIdsAfter" resultType="me.iynotuo.judge.submission.mapper.JudgingSubmissionRow">
+        SELECT id, claim_token, attempt_count
         FROM submissions
         WHERE status = 'JUDGING'
-          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
-    </select>
-
-    <select id="findExpiredLeasesAfter" resultType="me.iynotuo.judge.submission.mapper.ExpiredLeaseRow">
-        SELECT id, attempt_count
-        FROM submissions
-        WHERE status = 'JUDGING'
-          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
           AND id &gt; #{afterId}
         ORDER BY id
         LIMIT #{limit}
@@ -155,21 +136,20 @@
         LIMIT #{limit}
     </select>
 
-    <update id="requeueExpiredLease">
+    <update id="requeueClaim">
         UPDATE submissions
         SET status = 'PENDING',
             judge_key_id = NULL,
             judge_node_id = NULL,
             claim_token = NULL,
-            claimed_at = NULL,
-            lease_expires_at = NULL
+            claimed_at = NULL
         WHERE id = #{id}
+          AND claim_token = #{claimToken}
           AND status = 'JUDGING'
-          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
           AND attempt_count &lt; #{maxAttempts}
     </update>
 
-    <update id="failExpiredLease">
+    <update id="failClaimAsExpired">
         UPDATE submissions
         SET status = 'SYSTEM_ERROR',
             judge_message = #{message},
@@ -177,11 +157,10 @@
             judge_key_id = NULL,
             judge_node_id = NULL,
             claim_token = NULL,
-            claimed_at = NULL,
-            lease_expires_at = NULL
+            claimed_at = NULL
         WHERE id = #{id}
+          AND claim_token = #{claimToken}
           AND status = 'JUDGING'
-          AND (lease_expires_at IS NULL OR lease_expires_at &lt;= #{now})
           AND attempt_count &gt;= #{maxAttempts}
     </update>
 
@@ -193,8 +172,7 @@
             judge_key_id = NULL,
             judge_node_id = NULL,
             claim_token = NULL,
-            claimed_at = NULL,
-            lease_expires_at = NULL
+            claimed_at = NULL
         WHERE id = #{id}
           AND status = 'PENDING'
           AND attempt_count &gt;= #{maxAttempts}

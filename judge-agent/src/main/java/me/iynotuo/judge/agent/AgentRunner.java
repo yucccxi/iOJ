@@ -3,68 +3,68 @@ package me.iynotuo.judge.agent;
 import jakarta.annotation.PreDestroy;
 import me.iynotuo.judge.core.JudgeOutcome;
 import me.iynotuo.judge.core.engine.JudgeEngine;
-import me.iynotuo.judge.protocol.JudgeHeartbeatResponse;
-import me.iynotuo.judge.protocol.JudgeNodeHeartbeatResponse;
-import me.iynotuo.judge.protocol.JudgeNodeInfo;
+import me.iynotuo.judge.protocol.JudgeCaseProgress;
+import me.iynotuo.judge.protocol.JudgeHello;
+import me.iynotuo.judge.protocol.JudgeHelloAck;
+import me.iynotuo.judge.protocol.JudgePing;
+import me.iynotuo.judge.protocol.JudgePong;
 import me.iynotuo.judge.protocol.JudgeResult;
+import me.iynotuo.judge.protocol.ProtocolVersion;
 import me.iynotuo.judge.protocol.JudgeTask;
+import me.iynotuo.judge.protocol.JudgeTaskRelease;
+import me.iynotuo.judge.protocol.JudgeTaskResult;
+import me.iynotuo.judge.protocol.JudgeTaskResultAck;
+import me.iynotuo.judge.protocol.JudgeWsMessage;
+import me.iynotuo.judge.protocol.JudgeWsMessageType;
 import me.iynotuo.judge.protocol.Language;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Polls the main server, executes claimed tasks in judge-core and reports results back.
- *
- * <p>The loop is bounded by a semaphore, so an agent never holds more tasks than its configured
- * concurrency. Empty polls back off with jitter instead of hammering the server.</p>
+ * Executes tasks pushed over the WebSocket and reports progress and the final result.
  */
 @Component
 public class AgentRunner {
 
     private static final Logger log = LoggerFactory.getLogger(AgentRunner.class);
-
-    private static final int DEFAULT_TASK_LEASE_SECONDS = 300;
-    private static final long MIN_HEARTBEAT_INTERVAL_MS = 1_000L;
+    private static final long RESULT_RETRY_WINDOW_NANOS = TimeUnit.MINUTES.toNanos(2);
 
     private final AgentProperties properties;
-    private final JudgeAgentClient client;
+    private final JudgeAgentWebSocketClient client;
     private final AgentTaskMapper taskMapper;
     private final TestcaseCache testcaseCache;
     private final JudgeEngine judgeEngine;
     private final AgentBootstrap bootstrap;
+
     private final Semaphore slots;
     private final ExecutorService executor;
     private final ConcurrentHashMap<Long, JudgeTask> activeTasks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Long> taskHeartbeatDeadlines = new ConcurrentHashMap<>();
     private final Set<Long> cancelledTasks = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, CompletableFuture<JudgeTaskResultAck>> resultAcks =
+            new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(true);
-    private final AtomicInteger emptyPolls = new AtomicInteger();
-    private final String hostname;
 
-    private Thread loopThread;
     private volatile List<Language> languages = List.of();
     private volatile String configVersion = "";
-    private volatile long nodeHeartbeatIntervalMs;
-    private volatile long nextNodeHeartbeatAtNanos = Long.MAX_VALUE;
+    private Thread eventThread;
 
     public AgentRunner(AgentProperties properties,
-                       JudgeAgentClient client,
+                       JudgeAgentWebSocketClient client,
                        AgentTaskMapper taskMapper,
                        TestcaseCache testcaseCache,
                        JudgeEngine judgeEngine,
@@ -75,16 +75,12 @@ public class AgentRunner {
         this.testcaseCache = testcaseCache;
         this.judgeEngine = judgeEngine;
         this.bootstrap = bootstrap;
-        this.nodeHeartbeatIntervalMs = Math.max(MIN_HEARTBEAT_INTERVAL_MS,
-                properties.getNodeHeartbeatIntervalMs());
         this.slots = new Semaphore(Math.max(1, properties.getConcurrency()));
-        AtomicInteger counter = new AtomicInteger();
         this.executor = Executors.newFixedThreadPool(Math.max(1, properties.getConcurrency()), runnable -> {
-            Thread thread = new Thread(runnable, "judge-agent-task-" + counter.incrementAndGet());
+            Thread thread = new Thread(runnable, "judge-agent-task");
             thread.setDaemon(true);
             return thread;
         });
-        this.hostname = resolveHostname();
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -104,85 +100,107 @@ public class AgentRunner {
         }
         languages = bootstrapResult.config().requiredLanguages();
         configVersion = bootstrapResult.config().configVersion();
-        safeNodeHeartbeat();
-        loopThread = new Thread(this::runLoop, "judge-agent-loop");
-        loopThread.start();
-        log.info("判题 Agent 已启动 nodeId={} server={} concurrency={} languages={} configVersion={} "
-                        + "nodeHeartbeatIntervalMs={}",
+        JudgeHello hello = new JudgeHello(
+                ProtocolVersion.CURRENT,
+                properties.getNodeId(),
+                hostname(),
+                properties.getVersion(),
+                languages,
+                Math.max(1, properties.getConcurrency()),
+                null);
+        client.start(hello);
+        eventThread = new Thread(this::eventLoop, "judge-agent-events");
+        eventThread.setDaemon(true);
+        eventThread.start();
+        log.info("判题 Agent 已启动 nodeId={} server={} concurrency={} languages={} configVersion={}",
                 properties.getNodeId(), properties.getServerUrl(), properties.getConcurrency(),
-                languages, configVersion, nodeHeartbeatIntervalMs);
+                languages, configVersion);
     }
 
-    @Scheduled(fixedDelayString = "${ioj.agent.heartbeat-tick-ms:1000}")
-    public void heartbeat() {
-        if (!running.get() || languages.isEmpty()) {
-            return;
-        }
-        if (System.nanoTime() >= nextNodeHeartbeatAtNanos) {
-            safeNodeHeartbeat();
-        }
-        long now = System.nanoTime();
-        for (JudgeTask task : activeTasks.values()) {
-            Long deadline = taskHeartbeatDeadlines.get(task.taskId());
-            if (deadline == null) {
-                taskHeartbeatDeadlines.put(task.taskId(),
-                        now + taskHeartbeatIntervalNanos(task.leaseSeconds()));
-                continue;
-            }
-            if (now < deadline) {
-                continue;
-            }
-            try {
-                JudgeHeartbeatResponse response = client.heartbeatTask(task.taskId(), task.claimToken());
-                if (response == null || response.cancel()) {
-                    cancelledTasks.add(task.taskId());
-                    activeTasks.remove(task.taskId());
-                    taskHeartbeatDeadlines.remove(task.taskId());
-                    log.warn("主服务器要求取消任务 submissionId={}", task.taskId());
-                } else {
-                    taskHeartbeatDeadlines.put(task.taskId(), System.nanoTime()
-                            + taskHeartbeatIntervalNanos(response.leaseSeconds(), task.leaseSeconds()));
-                }
-            } catch (Exception ex) {
-                log.warn("任务心跳失败 submissionId={}: {}", task.taskId(), ex.getMessage());
-                long retryNanos = Math.min(taskHeartbeatIntervalNanos(task.leaseSeconds()),
-                        TimeUnit.SECONDS.toNanos(5));
-                taskHeartbeatDeadlines.put(task.taskId(), System.nanoTime()
-                        + Math.max(TimeUnit.SECONDS.toNanos(1), retryNanos));
-            }
-        }
-    }
-
-    private void runLoop() {
+    private void eventLoop() {
         while (running.get()) {
-            int free = slots.availablePermits();
-            if (free <= 0) {
-                pause(200);
-                continue;
-            }
             try {
-                int batch = Math.min(free, Math.max(1, properties.getMaxClaimBatch()));
-                List<JudgeTask> tasks = client.claim(batch, languages);
-                if (tasks.isEmpty()) {
-                    pause(backoff(emptyPolls.incrementAndGet()));
+                JudgeAgentEvent event = client.nextEvent();
+                if (event.disconnected()) {
+                    if (client.isFatal()) {
+                        log.error("主服务器拒绝判题机认证，退出");
+                        System.exit(78);
+                        return;
+                    }
+                    cancelAllTasks("WebSocket disconnected");
                     continue;
                 }
-                emptyPolls.set(0);
-                for (JudgeTask task : tasks) {
-                    if (!slots.tryAcquire()) {
-                        safeRelease(task, "no free slot");
-                        continue;
-                    }
-                    activeTasks.put(task.taskId(), task);
-                    taskHeartbeatDeadlines.put(task.taskId(),
-                            System.nanoTime() + taskHeartbeatIntervalNanos(task.leaseSeconds()));
-                    executor.execute(() -> execute(task));
-                }
-            } catch (Exception ex) {
-                log.warn("领取判题任务失败: {}", ex.getMessage());
-                pause(backoff(emptyPolls.incrementAndGet()));
+                handle(event.message());
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (RuntimeException ex) {
+                log.warn("处理主服务器 WebSocket 消息失败: {}", ex.getMessage());
             }
         }
+    }
+
+    private void handle(JudgeWsMessage message) {
+        if (message == null || message.type() == null) {
+            return;
+        }
+        switch (message.type()) {
+            case JudgeWsMessageType.HELLO_ACK -> {
+                JudgeHelloAck ack = convert(message, JudgeHelloAck.class);
+                if (ack != null) {
+                    log.info("主服务器确认节点 nodeId={} initialLeaseMs={} pingIntervalMs={}",
+                            ack.nodeId(), ack.initialLeaseMs(), ack.pingIntervalMs());
+                }
+            }
+            case JudgeWsMessageType.TASK -> acceptTask(convert(message, JudgeTask.class));
+            case JudgeWsMessageType.TASK_CANCELLED -> {
+                var cancelled = convert(message, me.iynotuo.judge.protocol.JudgeTaskCancelled.class);
+                if (cancelled != null && cancelled.submissionId() != null) {
+                    cancelledTasks.add(cancelled.submissionId());
+                    log.warn("主服务器取消任务 submissionId={} reason={}",
+                            cancelled.submissionId(), cancelled.reason());
+                }
+            }
+            case JudgeWsMessageType.TASK_RESULT_ACK -> {
+                JudgeTaskResultAck ack = convert(message, JudgeTaskResultAck.class);
+                if (ack != null) {
+                    CompletableFuture<JudgeTaskResultAck> future =
+                            resultAcks.remove(ackKey(ack.submissionId(), ack.claimToken()));
+                    if (future != null) {
+                        future.complete(ack);
+                    }
+                }
+            }
+            case JudgeWsMessageType.PING -> {
+                JudgePing ping = convert(message, JudgePing.class);
+                if (ping != null) {
+                    client.send(JudgeWsMessageType.PONG, new JudgePong(ping.nonce()));
+                }
+            }
+            case JudgeWsMessageType.ERROR -> log.warn("主服务器返回 WebSocket 错误: {}",
+                    message.payload());
+            default -> log.debug("忽略未知 WebSocket 消息 type={}", message.type());
+        }
+    }
+
+    private void acceptTask(JudgeTask task) {
+        if (task == null || task.taskId() == null) {
+            return;
+        }
+        if (cancelledTasks.contains(task.taskId())) {
+            client.send(JudgeWsMessageType.TASK_RELEASE,
+                    new JudgeTaskRelease(
+                            task.submissionId(), task.claimToken(), "cancelled before start"));
+            return;
+        }
+        if (!slots.tryAcquire()) {
+            client.send(JudgeWsMessageType.TASK_RELEASE,
+                    new JudgeTaskRelease(
+                            task.submissionId(), task.claimToken(), "no free slot"));
+            return;
+        }
+        activeTasks.put(task.taskId(), task);
+        executor.execute(() -> execute(task));
     }
 
     private void execute(JudgeTask task) {
@@ -191,104 +209,122 @@ public class AgentRunner {
                 return;
             }
             List<AgentTestcase> testcases = testcaseCache.loadOrFetch(task);
-            JudgeOutcome outcome = judgeEngine.judge(taskMapper.toContext(task, testcases));
+            JudgeOutcome outcome = judgeEngine.judge(
+                    taskMapper.toContext(task, testcases, () -> cancelledTasks.contains(task.taskId())),
+                    result -> reportProgress(task, result));
             if (cancelledTasks.remove(task.taskId())) {
                 return;
             }
-            reportWithRetry(task, taskMapper.toResult(task, outcome));
+            reportResultWithRetry(task, taskMapper.toResult(task, outcome));
         } catch (TestcaseChangedException ex) {
-            log.warn("测试用例已更新，释放任务等待重新领取 submissionId={}: {}",
-                    task.taskId(), ex.getMessage());
-            try {
-                client.release(task.taskId(), task.claimToken(), "testcase changed");
-            } catch (Exception releaseEx) {
-                log.warn("释放任务失败 submissionId={}: {}", task.taskId(), releaseEx.getMessage());
-            }
+            log.warn("测试用例已更新，释放任务 submissionId={}: {}", task.taskId(), ex.getMessage());
+            client.send(JudgeWsMessageType.TASK_RELEASE,
+                    new JudgeTaskRelease(
+                            task.submissionId(), task.claimToken(), "testcase changed"));
         } catch (Exception ex) {
             log.error("判题执行失败 submissionId={}", task.taskId(), ex);
-            reportWithRetry(task, taskMapper.systemError(task, "判题机执行失败: " + ex.getMessage()));
+            if (!cancelledTasks.contains(task.taskId())) {
+                reportResultWithRetry(task, taskMapper.systemError(task,
+                        "判题机执行失败: " + ex.getMessage()));
+            }
         } finally {
             activeTasks.remove(task.taskId());
-            taskHeartbeatDeadlines.remove(task.taskId());
+            cancelledTasks.remove(task.taskId());
             slots.release();
         }
     }
 
-    private void reportWithRetry(JudgeTask task, JudgeResult result) {
-        long[] delays = {1_000L, 2_000L, 5_000L};
-        for (int attempt = 0; attempt < delays.length; attempt++) {
+    private void reportProgress(JudgeTask task, JudgeOutcome.CaseResult result) {
+        if (cancelledTasks.contains(task.taskId())) {
+            return;
+        }
+        JudgeCaseProgress progress = taskMapper.toCaseProgress(task, result);
+        client.send(JudgeWsMessageType.CASE_PROGRESS, progress);
+    }
+
+    private void reportResultWithRetry(JudgeTask task, JudgeResult result) {
+        long deadline = System.nanoTime() + RESULT_RETRY_WINDOW_NANOS;
+        JudgeTaskResult payload = new JudgeTaskResult(
+                task.submissionId(), result.claimToken(), result.status(), result.timeUsedMs(),
+                result.memoryUsedKb(), result.compileMessage(), result.judgeMessage(), result.cases());
+        while (running.get() && client.isConnected() && System.nanoTime() < deadline
+                && !cancelledTasks.contains(task.taskId())) {
+            CompletableFuture<JudgeTaskResultAck> future = new CompletableFuture<>();
+            String key = ackKey(task.submissionId(), result.claimToken());
+            resultAcks.put(key, future);
+            if (!client.send(JudgeWsMessageType.TASK_RESULT, payload)) {
+                resultAcks.remove(key);
+                return;
+            }
             try {
-                client.reportResult(task.taskId(), result);
+                JudgeTaskResultAck ack = future.get(
+                        Math.max(1, properties.getResultAckTimeoutSeconds()), TimeUnit.SECONDS);
+                if (ack == null) {
+                    return;
+                }
+                if (ack.success()) {
+                    return;
+                }
+                if (!ack.retryable()) {
+                    log.warn("判题结果被拒绝 submissionId={} code={} message={}",
+                            task.taskId(), ack.code(), ack.message());
+                    return;
+                }
+                log.warn("判题结果暂时失败，准备重试 submissionId={}: {}", task.taskId(), ack.message());
+            } catch (TimeoutException ex) {
+                log.warn("等待判题结果确认超时 submissionId={}", task.taskId());
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
                 return;
             } catch (Exception ex) {
-                log.warn("回报判题结果失败 submissionId={} attempt={}: {}",
-                        task.taskId(), attempt + 1, ex.getMessage());
-                if (attempt < delays.length - 1) {
-                    pause(delays[attempt]);
-                }
+                log.warn("等待判题结果确认失败 submissionId={}: {}", task.taskId(), ex.getMessage());
+                return;
+            } finally {
+                resultAcks.remove(key, future);
             }
+            pause(1_000);
         }
-        log.error("回报判题结果最终失败 submissionId={}，等待租约过期后重领", task.taskId());
+        if (running.get() && !cancelledTasks.contains(task.taskId())) {
+            log.error("判题结果最终未确认 submissionId={}", task.taskId());
+        }
     }
 
-    private void safeNodeHeartbeat() {
+    private void cancelAllTasks(String reason) {
+        if (activeTasks.isEmpty()) {
+            return;
+        }
+        log.warn("{}，停止 {} 个本地任务", reason, activeTasks.size());
+        for (Long submissionId : activeTasks.keySet()) {
+            cancelledTasks.add(submissionId);
+        }
+        for (CompletableFuture<JudgeTaskResultAck> future : resultAcks.values()) {
+            future.complete(null);
+        }
+    }
+
+    private String ackKey(Long submissionId, String claimToken) {
+        return submissionId + ":" + claimToken;
+    }
+
+    private <T> T convert(JudgeWsMessage message, Class<T> type) {
+        Object payload = message.payload();
+        if (payload == null) {
+            return null;
+        }
         try {
-            JudgeNodeHeartbeatResponse response = client.heartbeatNode(nodeInfo());
-            if (response != null && response.offlineSeconds() > 0) {
-                long interval = heartbeatIntervalMs(response.offlineSeconds());
-                if (interval != nodeHeartbeatIntervalMs) {
-                    log.info("节点心跳间隔更新 offlineSeconds={} heartbeatIntervalMs={}",
-                            response.offlineSeconds(), interval);
-                    nodeHeartbeatIntervalMs = interval;
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("节点心跳失败: {}", ex.getMessage());
-        } finally {
-            nextNodeHeartbeatAtNanos = System.nanoTime()
-                    + TimeUnit.MILLISECONDS.toNanos(nodeHeartbeatIntervalMs);
+            return client.convert(payload, type);
+        } catch (RuntimeException ex) {
+            log.warn("转换 WebSocket payload 失败 type={}: {}", type.getSimpleName(), ex.getMessage());
+            return null;
         }
     }
 
-    private long heartbeatIntervalMs(int seconds) {
-        return Math.max(MIN_HEARTBEAT_INTERVAL_MS, seconds * 1000L / 3);
-    }
-
-    private long taskHeartbeatIntervalNanos(int leaseSeconds) {
-        return taskHeartbeatIntervalNanos(leaseSeconds, DEFAULT_TASK_LEASE_SECONDS);
-    }
-
-    private long taskHeartbeatIntervalNanos(int responseLeaseSeconds, int taskLeaseSeconds) {
-        int leaseSeconds = responseLeaseSeconds > 0 ? responseLeaseSeconds : taskLeaseSeconds;
-        int effectiveLease = leaseSeconds > 0 ? leaseSeconds : DEFAULT_TASK_LEASE_SECONDS;
-        return TimeUnit.MILLISECONDS.toNanos(heartbeatIntervalMs(effectiveLease));
-    }
-
-    private JudgeNodeInfo nodeInfo() {
-        return new JudgeNodeInfo(
-                properties.getNodeId(),
-                hostname,
-                properties.getVersion(),
-                languages,
-                Math.max(1, properties.getConcurrency()),
-                activeTasks.size(),
-                null);
-    }
-
-    private void safeRelease(JudgeTask task, String reason) {
+    private String hostname() {
         try {
-            client.release(task.taskId(), task.claimToken(), reason);
+            return InetAddress.getLocalHost().getHostName();
         } catch (Exception ex) {
-            log.warn("释放任务失败 submissionId={} reason={}: {}",
-                    task.taskId(), reason, ex.getMessage());
+            return "unknown";
         }
-    }
-
-    private long backoff(int empty) {
-        long base = Math.max(100, properties.getPollIntervalMs());
-        long max = Math.max(base, properties.getMaxPollIntervalMs());
-        long delay = Math.min(max, base * Math.min(5, Math.max(1, empty)));
-        return delay + ThreadLocalRandom.current().nextLong(0, 300);
     }
 
     private void pause(long millis) {
@@ -299,24 +335,17 @@ public class AgentRunner {
         }
     }
 
-    private String resolveHostname() {
-        try {
-            return InetAddress.getLocalHost().getHostName();
-        } catch (Exception ex) {
-            return "unknown";
-        }
-    }
-
     @PreDestroy
     public void shutdown() {
         running.set(false);
-        if (loopThread != null) {
-            loopThread.interrupt();
+        client.stop();
+        cancelAllTasks("agent shutdown");
+        if (eventThread != null) {
+            eventThread.interrupt();
         }
         executor.shutdown();
         try {
             if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
-                activeTasks.values().forEach(task -> safeRelease(task, "agent shutdown"));
                 executor.shutdownNow();
             }
         } catch (InterruptedException ex) {
@@ -325,4 +354,5 @@ public class AgentRunner {
         }
         log.info("判题 Agent 已停止 nodeId={}", properties.getNodeId());
     }
+
 }

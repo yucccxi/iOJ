@@ -12,13 +12,10 @@ ioj:
     key: ${IOJ_JUDGE_KEY:}
     node-id: ${IOJ_JUDGE_NODE_ID:judge-1}
     concurrency: ${IOJ_JUDGE_CONCURRENCY:1}
-    poll-interval-ms: ${IOJ_JUDGE_POLL_INTERVAL_MS:1000}
-    max-poll-interval-ms: ${IOJ_JUDGE_MAX_POLL_INTERVAL_MS:5000}
-    max-claim-batch: ${IOJ_JUDGE_MAX_CLAIM_BATCH:1}
-    # Initial value only. After the first node heartbeat the agent uses
-    # one third of the server's node-offline-seconds.
-    node-heartbeat-interval-ms: ${IOJ_JUDGE_NODE_HEARTBEAT_INTERVAL_MS:30000}
-    heartbeat-tick-ms: ${IOJ_JUDGE_HEARTBEAT_TICK_MS:1000}
+    ws-connect-timeout-seconds: ${IOJ_JUDGE_WS_CONNECT_TIMEOUT_SECONDS:10}
+    ws-reconnect-min-ms: ${IOJ_JUDGE_WS_RECONNECT_MIN_MS:1000}
+    ws-reconnect-max-ms: ${IOJ_JUDGE_WS_RECONNECT_MAX_MS:30000}
+    result-ack-timeout-seconds: ${IOJ_JUDGE_RESULT_ACK_TIMEOUT_SECONDS:10}
     request-timeout-seconds: ${IOJ_JUDGE_REQUEST_TIMEOUT_SECONDS:30}
     config-fetch-retries: ${IOJ_JUDGE_CONFIG_FETCH_RETRIES:5}
     config-fetch-retry-delay-ms: ${IOJ_JUDGE_CONFIG_FETCH_RETRY_DELAY_MS:2000}
@@ -30,7 +27,7 @@ ioj:
       max-bytes: ${IOJ_TESTCASE_CACHE_MAX_BYTES:2147483648}
 
   judge:
-    # Language source-file/compile-command/run-command come from the main server in each claim.
+    # Language source-file/compile-command/run-command come from the main server with each task.
     max-output-bytes: 16777216
     max-compile-output-bytes: 65536
     isolate:

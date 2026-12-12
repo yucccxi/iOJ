@@ -59,7 +59,7 @@ public class IsolateJudgeEngine implements JudgeEngine {
     }
 
     @Override
-    public JudgeOutcome judge(JudgeContext context) {
+    public JudgeOutcome judge(JudgeContext context, JudgeProgressListener listener) {
         Path work = null;
         try {
             work = Files.createTempDirectory("ioj-isolate-");
@@ -96,6 +96,9 @@ public class IsolateJudgeEngine implements JudgeEngine {
             SubmissionStatus overall = SubmissionStatus.ACCEPTED;
 
             for (JudgeTestcase testcase : context.testcases()) {
+                if (context.isCancelled()) {
+                    break;
+                }
                 Path runDir = SandboxFiles.createDir(work.resolve("run-" + testcase.ordinal()));
                 boolean skipSource = StringUtils.hasText(language.getCompileCommand())
                         && !language.isCopySourceToRun();
@@ -116,8 +119,14 @@ public class IsolateJudgeEngine implements JudgeEngine {
 
                 maxTimeMs = Math.max(maxTimeMs, run.timeMs());
                 maxMemoryKb = Math.max(maxMemoryKb, run.memoryKb());
-                results.add(new JudgeOutcome.CaseResult(testcase.ordinal(), status, run.timeMs(),
-                        run.memoryKb() > 0 ? run.memoryKb() : null, message));
+                JudgeOutcome.CaseResult caseResult = new JudgeOutcome.CaseResult(
+                        testcase.ordinal(), status, run.timeMs(),
+                        run.memoryKb() > 0 ? run.memoryKb() : null, message);
+                results.add(caseResult);
+                notifyProgress(listener, caseResult);
+                if (context.isCancelled()) {
+                    break;
+                }
                 if (status != SubmissionStatus.ACCEPTED) {
                     overall = status;
                     break;
@@ -135,6 +144,17 @@ public class IsolateJudgeEngine implements JudgeEngine {
             return JudgeOutcome.systemError("isolate judge error: " + ex.getClass().getSimpleName());
         } finally {
             SandboxFiles.deleteRecursively(work);
+        }
+    }
+
+    private void notifyProgress(JudgeProgressListener listener, JudgeOutcome.CaseResult result) {
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onCaseCompleted(result);
+        } catch (RuntimeException ex) {
+            log.warn("逐点进度回调失败 ordinal={}: {}", result.ordinal(), ex.getMessage());
         }
     }
 

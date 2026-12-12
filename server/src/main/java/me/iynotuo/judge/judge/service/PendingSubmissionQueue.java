@@ -26,11 +26,11 @@ public class PendingSubmissionQueue {
 
     /**
      * Adds one candidate. Duplicate adds are ignored.
+     *
+     * @return whether the id was newly added
      */
-    public void add(Long id) {
-        if (id != null) {
-            ids.add(id);
-        }
+    public boolean add(Long id) {
+        return id != null && ids.add(id);
     }
 
     /**
@@ -47,6 +47,13 @@ public class PendingSubmissionQueue {
      */
     public Long pollFirst() {
         return ids.pollFirst();
+    }
+
+    /**
+     * Whether the id is currently a pending candidate in memory.
+     */
+    public boolean contains(Long id) {
+        return id != null && ids.contains(id);
     }
 
     /**

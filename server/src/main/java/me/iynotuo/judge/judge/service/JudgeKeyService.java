@@ -3,7 +3,9 @@ package me.iynotuo.judge.judge.service;
 import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
 import me.iynotuo.judge.judge.entity.JudgeKey;
+import me.iynotuo.judge.judge.event.JudgeKeyInvalidatedEvent;
 import me.iynotuo.judge.judge.mapper.JudgeKeyMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,9 +31,12 @@ public class JudgeKeyService {
     private static final String PREFIX = "jsk_";
 
     private final JudgeKeyMapper judgeKeyMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public JudgeKeyService(JudgeKeyMapper judgeKeyMapper) {
+    public JudgeKeyService(JudgeKeyMapper judgeKeyMapper,
+                           ApplicationEventPublisher eventPublisher) {
         this.judgeKeyMapper = judgeKeyMapper;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
@@ -94,12 +99,16 @@ public class JudgeKeyService {
     public void setEnabled(Long id, boolean enabled) {
         require(id);
         judgeKeyMapper.updateEnabled(id, enabled);
+        if (!enabled) {
+            eventPublisher.publishEvent(new JudgeKeyInvalidatedEvent(id));
+        }
     }
 
     @Transactional
     public void delete(Long id) {
         require(id);
         judgeKeyMapper.deleteById(id);
+        eventPublisher.publishEvent(new JudgeKeyInvalidatedEvent(id));
     }
 
     /**

@@ -19,9 +19,10 @@ public interface JudgeEngine {
     /**
      * Compiles and runs one submission, returning the per-test-case results.
      *
-     * @param context the full input of one judging run: the submission (source code and language),
-     *                the problem (time/memory/output limits), the ordered test cases, the resolved
-     *                language configuration and the optional custom checker source; never {@code null}
+     * @param context  the full input of one judging run: the submission (source code and language),
+     *                 the problem (time/memory/output limits), the ordered test cases, the resolved
+     *                 language configuration and the optional custom checker source; never {@code null}
+     * @param listener receives each completed test case as soon as its status is known
      * @return the judging outcome, never {@code null}. {@code cases} holds the test cases that were
      *         actually executed, in test-case order; it may be shorter than the test case list because
      *         judging stops at the first failing case. {@code compileMessage} is non-null only for a
@@ -30,5 +31,12 @@ public interface JudgeEngine {
      *         system/checker preparation errors keep their own message. {@code memoryUsedKb} may be
      *         {@code null} when the engine cannot measure memory
      */
-    JudgeOutcome judge(JudgeContext context);
+    JudgeOutcome judge(JudgeContext context, JudgeProgressListener listener);
+
+    /**
+     * Convenience overload for callers that do not need live progress.
+     */
+    default JudgeOutcome judge(JudgeContext context) {
+        return judge(context, JudgeProgressListener.NOOP);
+    }
 }

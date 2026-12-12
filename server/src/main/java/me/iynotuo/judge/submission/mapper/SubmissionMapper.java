@@ -37,8 +37,7 @@ public interface SubmissionMapper {
                     @Param("judgeKeyId") Long judgeKeyId,
                     @Param("judgeNodeId") String judgeNodeId,
                     @Param("claimToken") String claimToken,
-                    @Param("claimedAt") LocalDateTime claimedAt,
-                    @Param("leaseExpiresAt") LocalDateTime leaseExpiresAt);
+                    @Param("claimedAt") LocalDateTime claimedAt);
 
     /**
      * Applies a remote result only if the claim is still current. Returns 1 when applied, 0 when the
@@ -54,14 +53,6 @@ public interface SubmissionMapper {
                     @Param("judgedAt") LocalDateTime judgedAt);
 
     /**
-     * Extends the lease of a still-current claim. Returns 0 when the claim is gone.
-     */
-    int extendLease(@Param("id") Long id,
-                    @Param("claimToken") String claimToken,
-                    @Param("now") LocalDateTime now,
-                    @Param("leaseExpiresAt") LocalDateTime leaseExpiresAt);
-
-    /**
      * Returns a claimed task to the queue when the agent cannot execute it or shuts down.
      */
     int releaseClaim(@Param("id") Long id, @Param("claimToken") String claimToken);
@@ -75,16 +66,10 @@ public interface SubmissionMapper {
                   @Param("judgedAt") LocalDateTime judgedAt);
 
     /**
-     * Returns submissions whose judge lease has expired.
+     * Returns one page of JUDGING submissions, used by startup recovery.
      */
-    List<ExpiredLeaseRow> findExpiredLeases(@Param("now") LocalDateTime now);
-
-    /**
-     * Returns one page of submissions whose judge lease has expired, used by startup recovery.
-     */
-    List<ExpiredLeaseRow> findExpiredLeasesAfter(@Param("now") LocalDateTime now,
-                                                 @Param("afterId") Long afterId,
-                                                 @Param("limit") int limit);
+    List<JudgingSubmissionRow> findJudgingIdsAfter(@Param("afterId") Long afterId,
+                                                    @Param("limit") int limit);
 
     /**
      * Returns one page of PENDING submissions, used to rebuild the in-memory dispatch queue.
@@ -104,15 +89,16 @@ public interface SubmissionMapper {
     /**
      * Requeues one expired claim that still has retry budget.
      */
-    int requeueExpiredLease(@Param("id") Long id,
-                            @Param("now") LocalDateTime now,
-                            @Param("maxAttempts") int maxAttempts);
+    int requeueClaim(@Param("id") Long id,
+                     @Param("claimToken") String claimToken,
+                     @Param("maxAttempts") int maxAttempts);
 
     /**
      * Fails one expired claim that exhausted its retry budget.
      */
-    int failExpiredLease(@Param("id") Long id,
-                         @Param("now") LocalDateTime now,
-                         @Param("maxAttempts") int maxAttempts,
-                         @Param("message") String message);
+    int failClaimAsExpired(@Param("id") Long id,
+                           @Param("claimToken") String claimToken,
+                           @Param("now") LocalDateTime now,
+                           @Param("maxAttempts") int maxAttempts,
+                           @Param("message") String message);
 }

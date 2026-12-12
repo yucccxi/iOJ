@@ -2,14 +2,12 @@ package me.iynotuo.judge.judge.service;
 
 import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
-import me.iynotuo.judge.config.ServerJudgeProperties;
 import me.iynotuo.judge.judge.entity.JudgeNode;
 import me.iynotuo.judge.judge.mapper.JudgeNodeMapper;
-import me.iynotuo.judge.protocol.JudgeNodeInfo;
+import me.iynotuo.judge.protocol.JudgeHello;
 import me.iynotuo.judge.protocol.Language;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,7 +17,8 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Maintains the judge node registry and offline detection.
+ * Maintains the judge node registry. Liveness itself lives in the WebSocket session registry;
+ * this service only mirrors connection transitions and capabilities into the database.
  */
 @Service
 public class JudgeNodeService {
@@ -27,72 +26,42 @@ public class JudgeNodeService {
     private static final Logger log = LoggerFactory.getLogger(JudgeNodeService.class);
 
     private final JudgeNodeMapper judgeNodeMapper;
-    private final ServerJudgeProperties judgeProperties;
 
-    public JudgeNodeService(JudgeNodeMapper judgeNodeMapper, ServerJudgeProperties judgeProperties) {
+    public JudgeNodeService(JudgeNodeMapper judgeNodeMapper) {
         this.judgeNodeMapper = judgeNodeMapper;
-        this.judgeProperties = judgeProperties;
     }
 
     /**
-     * Records a node heartbeat and refreshes its capabilities.
+     * Registers or refreshes a node after a successful hello.
      */
     @Transactional
-    public void heartbeat(JudgeNodeInfo info, Long keyId) {
-        if (info == null || info.nodeId() == null || info.nodeId().isBlank()) {
+    public void connect(JudgeHello hello, Long keyId) {
+        if (hello == null || hello.nodeId() == null || hello.nodeId().isBlank()) {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "nodeId 不能为空");
         }
-        LocalDateTime now = LocalDateTime.now();
-        JudgeNode existing = judgeNodeMapper.findById(info.nodeId());
-        if (existing != null && !Objects.equals(existing.getKeyId(), keyId)) {
-            throw BusinessException.of(ErrorCode.CONFLICT, "该 nodeId 已被其他 key 注册");
-        }
-        JudgeNode node = existing == null ? new JudgeNode() : existing;
-        node.setId(info.nodeId().trim());
-        node.setKeyId(keyId);
-        node.setHostname(info.hostname());
-        node.setVersion(info.version());
-        node.setLanguages(joinLanguages(info.languages()));
-        node.setMaxConcurrency(Math.max(1, info.maxConcurrency()));
-        node.setRunningTasks(Math.max(0, info.runningTasks()));
-        node.setIsolateVersion(info.isolateVersion());
-        node.setStatus("ONLINE");
-        node.setLastHeartbeatAt(now);
-        node.setUpdatedAt(now);
-        if (existing == null) {
-            node.setCreatedAt(now);
-            judgeNodeMapper.insert(node);
-        } else {
-            judgeNodeMapper.updateHeartbeat(node);
-        }
-    }
-
-    /**
-     * Ensures a node exists when it claims work, even if its first heartbeat has not arrived yet.
-     */
-    @Transactional
-    public void ensureNode(String nodeId, Long keyId, List<Language> languages) {
-        if (nodeId == null || nodeId.isBlank()) {
-            throw BusinessException.of(ErrorCode.BAD_REQUEST, "nodeId 不能为空");
-        }
-        LocalDateTime now = LocalDateTime.now();
+        String nodeId = hello.nodeId().trim();
         JudgeNode existing = judgeNodeMapper.findById(nodeId);
         if (existing != null && !Objects.equals(existing.getKeyId(), keyId)) {
             throw BusinessException.of(ErrorCode.CONFLICT, "该 nodeId 已被其他 key 注册");
         }
+        JudgeNode keyOwner = judgeNodeMapper.findByKeyId(keyId);
+        if (keyOwner != null && !Objects.equals(keyOwner.getId(), nodeId)) {
+            throw BusinessException.of(ErrorCode.CONFLICT, "一个判题 key 只能绑定一个 nodeId");
+        }
+        LocalDateTime now = LocalDateTime.now();
         JudgeNode node = existing == null ? new JudgeNode() : existing;
-        node.setId(nodeId.trim());
+        node.setId(nodeId);
         node.setKeyId(keyId);
-        node.setLanguages(joinLanguages(languages));
+        node.setHostname(hello.hostname());
+        node.setVersion(hello.version());
+        node.setLanguages(joinLanguages(hello.languages()));
+        node.setMaxConcurrency(Math.max(1, hello.maxConcurrency()));
+        node.setRunningTasks(0);
+        node.setIsolateVersion(hello.isolateVersion());
         node.setStatus("ONLINE");
         node.setLastHeartbeatAt(now);
         node.setUpdatedAt(now);
         if (existing == null) {
-            node.setHostname(null);
-            node.setVersion(null);
-            node.setMaxConcurrency(1);
-            node.setRunningTasks(0);
-            node.setIsolateVersion(null);
             node.setCreatedAt(now);
             judgeNodeMapper.insert(node);
         } else {
@@ -100,37 +69,34 @@ public class JudgeNodeService {
         }
     }
 
-    public List<JudgeNode> list() {
-        return judgeNodeMapper.findAll();
-    }
-
-    @Scheduled(fixedDelayString = "${ioj.judge.dispatch.node-monitor-interval-ms:30000}")
-    public void markOfflineNodes() {
+    /**
+     * Marks a node offline when its WebSocket connection closes.
+     */
+    @Transactional
+    public void disconnect(String nodeId) {
+        JudgeNode node = judgeNodeMapper.findById(nodeId);
+        if (node == null) {
+            return;
+        }
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime threshold = now.minusSeconds(nodeOfflineSeconds());
-        int changed = 0;
-        // Read the ids without locking, then update each row by primary key. Updating with a range
-        // on last_heartbeat_at takes secondary-index locks before the row lock, which deadlocks
-        // with heartbeats that lock the row first and then update the same secondary index.
-        for (String id : judgeNodeMapper.findStaleOnlineIds(threshold)) {
-            changed += judgeNodeMapper.markOffline(id, threshold, now);
-        }
-        if (changed > 0) {
-            log.info("标记 {} 个判题节点为离线", changed);
-        }
+        node.setStatus("OFFLINE");
+        node.setRunningTasks(0);
+        node.setLastHeartbeatAt(now);
+        node.setUpdatedAt(now);
+        judgeNodeMapper.updateHeartbeat(node);
+        log.info("判题节点离线 nodeId={}", nodeId);
     }
 
     /**
-     * Effective node offline threshold returned to agents and used by the offline monitor.
-     *
-     * <p>The lower bound avoids a heartbeat interval that would hammer the server when the
-     * configuration is accidentally set to a few seconds.</p>
-     *
-     * @return offline threshold in seconds, at least 30
+     * Marks every node offline at server startup; no WebSocket connection survives a restart.
      */
-    public int nodeOfflineSeconds() {
-        long configured = judgeProperties.getDispatch().getNodeOfflineSeconds();
-        return (int) Math.max(30, Math.min(Integer.MAX_VALUE, configured));
+    @Transactional
+    public void markAllOffline() {
+        judgeNodeMapper.markAllOffline(LocalDateTime.now());
+    }
+
+    public List<JudgeNode> list() {
+        return judgeNodeMapper.findAll();
     }
 
     private String joinLanguages(List<Language> languages) {

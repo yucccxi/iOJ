@@ -12,8 +12,7 @@ import java.util.List;
  * @param taskId         submission id used as the task id in the current implementation
  * @param submissionId   submission being judged
  * @param problemId      problem whose test data is used; database id
- * @param claimToken     fencing token that must be sent back with heartbeats and the result
- * @param leaseSeconds   how long the claim is valid without a heartbeat
+ * @param claimToken     fencing token that must be sent back with progress and the result
  * @param language       language selected for the submission
  * @param code           source code
  * @param timeLimitMs    base time limit in milliseconds
@@ -26,7 +25,6 @@ public record JudgeTask(Long taskId,
                         Long submissionId,
                         Long problemId,
                         String claimToken,
-                        int leaseSeconds,
                         Language language,
                         String code,
                         int timeLimitMs,

@@ -2215,6 +2215,56 @@
         "tags" : [ "submission-controller" ]
       }
     },
+    "/api/v1/submissions/progress" : {
+      "get" : {
+        "operationId" : "progress",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "ids",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "integer",
+              "format" : "int64"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseSubmissionProgressVO"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "properties" : {
+                    "code" : {
+                      "type" : "integer",
+                      "format" : "int32"
+                    },
+                    "message" : {
+                      "type" : "string"
+                    }
+                  },
+                  "required" : [ "code", "message" ]
+                }
+              }
+            },
+            "description" : "统一错误响应"
+          }
+        },
+        "tags" : [ "submission-controller" ]
+      }
+    },
     "/api/v1/submissions/{id}" : {
       "get" : {
         "operationId" : "detail_1",
@@ -2805,6 +2855,22 @@
           },
           "data" : {
             "$ref" : "#/components/schemas/SubmissionDetailVO"
+          },
+          "message" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "code", "data", "message" ]
+      },
+      "ApiResponseSubmissionProgressVO" : {
+        "type" : "object",
+        "properties" : {
+          "code" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "data" : {
+            "$ref" : "#/components/schemas/SubmissionProgressVO"
           },
           "message" : {
             "type" : "string"
@@ -3799,6 +3865,58 @@
           }
         },
         "required" : [ "cases", "code", "compileMessage", "createdAt", "id", "judgeMessage", "judgedAt", "language", "memoryUsedKb", "problemId", "problemTitle", "status", "timeUsedMs", "userId", "userNickname" ]
+      },
+      "SubmissionProgressItemVO" : {
+        "type" : "object",
+        "properties" : {
+          "cases" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SubmissionCaseVO"
+            }
+          },
+          "executedCases" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "memoryUsedKb" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "PENDING", "JUDGING", "ACCEPTED", "WRONG_ANSWER", "TIME_LIMIT_EXCEEDED", "MEMORY_LIMIT_EXCEEDED", "OUTPUT_LIMIT_EXCEEDED", "RUNTIME_ERROR", "COMPILATION_ERROR", "CHECKER_ERROR", "SYSTEM_ERROR" ]
+          },
+          "submissionId" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "timeUsedMs" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          },
+          "totalCases" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32"
+          },
+          "updatedAt" : {
+            "type" : [ "string", "null" ],
+            "format" : "date-time"
+          }
+        },
+        "required" : [ "cases", "executedCases", "memoryUsedKb", "status", "submissionId", "timeUsedMs", "totalCases", "updatedAt" ]
+      },
+      "SubmissionProgressVO" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SubmissionProgressItemVO"
+            }
+          }
+        },
+        "required" : [ "items" ]
       },
       "SubmissionSummaryVO" : {
         "type" : "object",

@@ -11,6 +11,10 @@
         SELECT <include refid="columns"/> FROM judge_nodes WHERE id = #{id}
     </select>
 
+    <select id="findByKeyId" resultType="me.iynotuo.judge.judge.entity.JudgeNode">
+        SELECT <include refid="columns"/> FROM judge_nodes WHERE key_id = #{keyId} ORDER BY id LIMIT 1
+    </select>
+
     <select id="findAll" resultType="me.iynotuo.judge.judge.entity.JudgeNode">
         SELECT <include refid="columns"/> FROM judge_nodes ORDER BY id
     </select>
@@ -39,21 +43,12 @@
         WHERE id = #{id}
     </update>
 
-    <select id="findStaleOnlineIds" resultType="java.lang.String">
-        SELECT id
-        FROM judge_nodes
-        WHERE status = 'ONLINE'
-          AND last_heartbeat_at &lt; #{threshold}
-        ORDER BY id
-    </select>
-
-    <update id="markOffline">
+    <update id="markAllOffline">
         UPDATE judge_nodes
         SET status = 'OFFLINE',
+            running_tasks = 0,
             updated_at = #{updatedAt}
-        WHERE id = #{id}
-          AND status = 'ONLINE'
-          AND last_heartbeat_at &lt; #{threshold}
+        WHERE status = 'ONLINE'
     </update>
 
 </mapper>

@@ -1,5 +1,6 @@
 package me.iynotuo.judge.submission.controller;
 
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import me.iynotuo.judge.common.api.ApiResponse;
 import me.iynotuo.judge.common.api.PageQuery;
@@ -7,8 +8,10 @@ import me.iynotuo.judge.common.api.PageResult;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import me.iynotuo.judge.security.LoginUser;
 import me.iynotuo.judge.submission.dto.SubmissionDetailVO;
+import me.iynotuo.judge.submission.dto.SubmissionProgressVO;
 import me.iynotuo.judge.submission.dto.SubmissionSummaryVO;
 import me.iynotuo.judge.submission.dto.SubmitRequest;
+import me.iynotuo.judge.submission.service.SubmissionProgressService;
 import me.iynotuo.judge.submission.service.SubmissionService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +21,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * Code submission endpoints.
@@ -32,17 +37,20 @@ import org.springframework.web.bind.annotation.RestController;
 public class SubmissionController {
 
     private final SubmissionService submissionService;
+    private final SubmissionProgressService progressService;
 
-    public SubmissionController(SubmissionService submissionService) {
+    public SubmissionController(SubmissionService submissionService,
+                                SubmissionProgressService progressService) {
         this.submissionService = submissionService;
+        this.progressService = progressService;
     }
 
     /**
      * Submits code for judging.
      *
      * <p>The submission is stored in PENDING state and judged asynchronously by a remote judge agent,
-     * so the client should poll the detail endpoint until the status is no longer PENDING or
-     * JUDGING.</p>
+     * so the client should poll the progress endpoint while the status is PENDING or JUDGING, then
+     * read the detail endpoint for the final record.</p>
      *
      * @param current the authenticated user, recorded as the submitter
      * @param request problem id, language and source code
@@ -68,6 +76,23 @@ public class SubmissionController {
     public ApiResponse<SubmissionDetailVO> detail(@PathVariable Long id,
                                                   @AuthenticationPrincipal LoginUser current) {
         return ApiResponse.ok(submissionService.getDetail(id, current));
+    }
+
+    /**
+     * Returns in-memory judging progress for a batch of submissions.
+     *
+     * <p>The endpoint never reads the database. Ids that are not currently in the active,
+     * completed or pending in-memory structures are omitted from {@code items}.</p>
+     *
+     * @param ids  comma-separated or repeated submission ids; at most 100
+     * @param response used to disable caching
+     * @return progress items for the ids that are in memory
+     */
+    @GetMapping("/progress")
+    public ApiResponse<SubmissionProgressVO> progress(@RequestParam(name = "ids", required = false) List<Long> ids,
+                                                      HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return ApiResponse.ok(progressService.list(ids));
     }
 
     /**

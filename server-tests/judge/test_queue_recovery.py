@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from datetime import timedelta
-
 import pytest
 
-from support import settings
 from support import settings
 from support.factories import (
     create_problem_with_case,
@@ -13,38 +10,7 @@ from support.factories import (
     unique,
 )
 from support.server import ServerOptions
-
-
-ALL_LANGUAGES = ["JAVA", "CPP", "C", "PYTHON3"]
-
-
-def _claim(server, key: str, node_id: str):
-    return server.api().post(
-        "/internal/judge/tasks/claim",
-        token=key,
-        json={
-            "nodeId": node_id,
-            "maxTasks": 1,
-            "languages": ALL_LANGUAGES,
-            "protocolVersion": 5,
-        },
-    ).assert_ok()["tasks"]
-
-
-def _heartbeat(server, key: str, node_id: str):
-    server.api().post(
-        "/internal/judge/nodes/heartbeat",
-        token=key,
-        json={
-            "nodeId": node_id,
-            "hostname": "recovery-host",
-            "version": "0.0.1",
-            "languages": ALL_LANGUAGES,
-            "maxConcurrency": 1,
-            "runningTasks": 0,
-            "isolateVersion": "test",
-        },
-    ).assert_ok()
+from support.ws import JudgeWs
 
 
 @pytest.mark.judge
@@ -65,14 +31,13 @@ def test_pending_submission_survives_server_restart(server_factory):
     server.start(reuse_database=True)
 
     node_id = unique("recover-node-")
-    _heartbeat(server, key, node_id)
-    tasks = _claim(server, key, node_id)
-    assert tasks
+    with JudgeWs(server, key, node_id) as ws:
+        tasks = [ws.wait_task()]
     assert tasks[0]["submissionId"] == submission["id"]
 
 
 @pytest.mark.judge
-def test_expired_judging_lease_is_recovered_on_startup(server_factory):
+def test_all_judging_rows_are_recovered_on_startup(server_factory):
     server = server_factory.start(
         ServerOptions(name="queue-recovery-judging", db_name=settings.test_db_name("queue_recovery_judging"))
     )
@@ -85,20 +50,20 @@ def test_expired_judging_lease_is_recovered_on_startup(server_factory):
         json={"name": unique("recoverj-key-")},
     ).assert_ok()["key"]
     node_id = unique("recoverj-node-")
-    _heartbeat(server, key, node_id)
-    task = _claim(server, key, node_id)[0]
-    assert task["submissionId"] == submission["id"]
 
-    server.db.execute(
-        "UPDATE submissions SET lease_expires_at = %s WHERE id = %s",
-        (settings.now_local() - timedelta(seconds=5), submission["id"]),
-    )
+    with JudgeWs(server, key, node_id) as ws:
+        task = ws.wait_task()
+        assert task["submissionId"] == submission["id"]
+
     server.stop()
+    # Simulate a crashed server that left the row JUDGING. The WebSocket lease is gone.
+    server.db.execute(
+        "UPDATE submissions SET status = 'JUDGING', claim_token = 'stale-token', attempt_count = 1 WHERE id = %s",
+        (submission["id"],),
+    )
     server.start(reuse_database=True)
 
-    # A judge key is bound to one node id; a restarted agent keeps its node id.
-    _heartbeat(server, key, node_id)
-    tasks = _claim(server, key, node_id)
-    assert tasks
-    assert tasks[0]["submissionId"] == submission["id"]
-    assert tasks[0]["claimToken"] != task["claimToken"]
+    with JudgeWs(server, key, node_id) as ws:
+        reclaimed = ws.wait_task()
+    assert reclaimed["submissionId"] == submission["id"]
+    assert reclaimed["claimToken"] != "stale-token"

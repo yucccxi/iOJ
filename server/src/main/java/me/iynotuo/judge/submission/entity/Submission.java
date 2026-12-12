@@ -57,8 +57,6 @@ public class Submission {
 
     private LocalDateTime claimedAt;
 
-    private LocalDateTime leaseExpiresAt;
-
     /**
      * How many times a remote judge has claimed this submission.
      */

@@ -32,12 +32,11 @@ public class JudgeTaskClaimer {
      *         already claimed or removed it
      */
     @Transactional
-    public ClaimedTask claimOne(Long id, Long keyId, String nodeId, int leaseSeconds) {
+    public ClaimedTask claimOne(Long id, Long keyId, String nodeId) {
         String claimToken = UUID.randomUUID().toString().replace("-", "");
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime leaseExpiresAt = now.plusSeconds(leaseSeconds);
 
-        int updated = submissionMapper.markClaimed(id, keyId, nodeId, claimToken, now, leaseExpiresAt);
+        int updated = submissionMapper.markClaimed(id, keyId, nodeId, claimToken, now);
         if (updated == 0) {
             return null;
         }
@@ -50,7 +49,7 @@ public class JudgeTaskClaimer {
     }
 
     /**
-     * A successfully claimed submission and the token needed by later lease operations.
+     * A successfully claimed submission and the fencing token for progress and results.
      */
     public record ClaimedTask(Submission submission, String claimToken) {
     }

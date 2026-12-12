@@ -12,15 +12,13 @@ public interface JudgeNodeMapper {
 
     JudgeNode findById(@Param("id") String id);
 
+    JudgeNode findByKeyId(@Param("keyId") Long keyId);
+
     List<JudgeNode> findAll();
 
     int insert(JudgeNode node);
 
     int updateHeartbeat(JudgeNode node);
 
-    List<String> findStaleOnlineIds(@Param("threshold") LocalDateTime threshold);
-
-    int markOffline(@Param("id") String id,
-                    @Param("threshold") LocalDateTime threshold,
-                    @Param("updatedAt") LocalDateTime updatedAt);
+    int markAllOffline(@Param("updatedAt") LocalDateTime updatedAt);
 }

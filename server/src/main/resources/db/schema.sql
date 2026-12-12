@@ -177,6 +177,7 @@ CREATE TABLE submissions (
     judge_node_id    VARCHAR(64)  NULL,
     claim_token      VARCHAR(64)  NULL,
     claimed_at       DATETIME     NULL,
+    -- Deprecated: task leases now live in server memory. Kept for rollback only; do not read/write.
     lease_expires_at DATETIME     NULL,
     attempt_count    INT          NOT NULL DEFAULT 0,
     created_at      DATETIME     NOT NULL,
@@ -239,6 +240,7 @@ CREATE INDEX idx_external_problem_tags_tag ON external_problem_tags (tag_id);
 CREATE INDEX idx_submissions_problem ON submissions (problem_id, id);
 CREATE INDEX idx_submissions_user ON submissions (user_id, id);
 CREATE INDEX idx_submissions_status ON submissions (status, id);
+-- Deprecated with lease_expires_at; kept for rollback only.
 CREATE INDEX idx_submissions_lease ON submissions (status, lease_expires_at);
 CREATE INDEX idx_submissions_judge_key ON submissions (judge_key_id, status);
 CREATE INDEX idx_email_verification_codes_email ON email_verification_codes (email, purpose, id);

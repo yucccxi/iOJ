@@ -33,25 +33,24 @@ public class AgentProperties {
     private int concurrency = 1;
 
     /**
-     * Idle poll interval.
+     * WebSocket connect timeout.
      */
-    private long pollIntervalMs = 1000;
+    private int wsConnectTimeoutSeconds = 10;
 
     /**
-     * Maximum backoff when the queue stays empty.
+     * Minimum delay between WebSocket reconnect attempts.
      */
-    private long maxPollIntervalMs = 5000;
+    private long wsReconnectMinMs = 1_000;
 
     /**
-     * Maximum tasks requested in one claim call. Capped again by the server.
+     * Maximum delay between WebSocket reconnect attempts.
      */
-    private int maxClaimBatch = 1;
+    private long wsReconnectMaxMs = 30_000;
 
     /**
-     * Initial node heartbeat interval, used until the first node heartbeat response provides the
-     * server's offline threshold. The effective interval is one third of that threshold.
+     * How long to wait for a task_result_ack before retrying the result.
      */
-    private long nodeHeartbeatIntervalMs = 30_000;
+    private int resultAckTimeoutSeconds = 10;
 
     /**
      * HTTP timeout for one internal API request.

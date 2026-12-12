@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from support.factories import (
     create_problem_with_case,
     register_user,
+    replace_testcases,
     submit,
     unique,
     wait_submission,
@@ -171,6 +174,50 @@ def test_time_limit_exceeded(e2e_server, judge_agent):
     )
     assert detail["status"] == "TIME_LIMIT_EXCEEDED", detail
     assert detail["judgeMessage"] == "Time Limit Exceeded"
+
+
+@pytest.mark.e2e
+@pytest.mark.isolate
+def test_agent_reports_live_progress_through_websocket(e2e_server, judge_agent):
+    author, problem = _problem(e2e_server)
+    replace_testcases(
+        e2e_server,
+        author["token"],
+        problem["id"],
+        [
+            {"input": "1 2\n", "output": "3\n"},
+            {"input": "2 3\n", "output": "5\n"},
+            {"input": "3 4\n", "output": "7\n"},
+        ],
+    )
+    code = (
+        "#include <iostream>\n"
+        "#include <thread>\n"
+        "#include <chrono>\n"
+        "int main(){int a,b;std::cin>>a>>b;"
+        "std::this_thread::sleep_for(std::chrono::milliseconds(250));"
+        "std::cout<<a+b<<'\\n';}\n"
+    )
+    submission = submit(
+        e2e_server, author["token"], problem["id"], language="CPP", code=code
+    )
+    saw_active_cases = False
+    for _ in range(300):
+        progress = e2e_server.api().get(
+            "/api/v1/submissions/progress", params={"ids": submission["id"]}
+        ).assert_ok()
+        if progress["items"]:
+            item = progress["items"][0]
+            if item["status"] == "JUDGING" and item["cases"]:
+                saw_active_cases = True
+        detail = e2e_server.api().get(
+            f"/api/v1/submissions/{submission['id']}", token=author["token"]
+        ).assert_ok()
+        if detail["status"] not in {"PENDING", "JUDGING"}:
+            break
+        time.sleep(0.1)
+    assert detail["status"] == "ACCEPTED", detail
+    assert saw_active_cases, "progress endpoint never exposed a live case"
 
 
 @pytest.mark.e2e

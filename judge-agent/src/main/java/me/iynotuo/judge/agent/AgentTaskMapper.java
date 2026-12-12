@@ -6,6 +6,7 @@ import me.iynotuo.judge.core.JudgeProblem;
 import me.iynotuo.judge.core.JudgeSubmission;
 import me.iynotuo.judge.core.JudgeTestcase;
 import me.iynotuo.judge.core.config.JudgeProperties;
+import me.iynotuo.judge.protocol.JudgeCaseProgress;
 import me.iynotuo.judge.protocol.JudgeCaseResult;
 import me.iynotuo.judge.protocol.JudgeLanguageConfig;
 import me.iynotuo.judge.protocol.JudgeResult;
@@ -13,6 +14,7 @@ import me.iynotuo.judge.protocol.JudgeTask;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * Converts protocol objects into the judge-core context and back.
@@ -23,7 +25,8 @@ public class AgentTaskMapper {
     /**
      * Builds the execution context for one claimed task with test data supplied separately.
      */
-    public JudgeContext toContext(JudgeTask task, List<AgentTestcase> testcases) {
+    public JudgeContext toContext(JudgeTask task, List<AgentTestcase> testcases,
+                                  BooleanSupplier cancelled) {
         if (testcases == null || testcases.isEmpty()) {
             throw new IllegalStateException("任务没有测试数据");
         }
@@ -36,7 +39,8 @@ public class AgentTaskMapper {
                 new JudgeProblem(task.problemId(), task.timeLimitMs(), task.memoryLimitMb()),
                 judgeTestcases,
                 language,
-                task.checkerCode());
+                task.checkerCode(),
+                cancelled);
     }
 
     /**
@@ -49,6 +53,14 @@ public class AgentTaskMapper {
                 .toList();
         return new JudgeResult(task.claimToken(), outcome.status(), outcome.timeUsedMs(),
                 outcome.memoryUsedKb(), outcome.compileMessage(), outcome.judgeMessage(), cases);
+    }
+
+    /**
+     * Converts one engine case result into a progress message.
+     */
+    public JudgeCaseProgress toCaseProgress(JudgeTask task, JudgeOutcome.CaseResult result) {
+        return new JudgeCaseProgress(task.submissionId(), task.claimToken(), result.ordinal(),
+                result.status(), result.timeUsedMs(), result.memoryUsedKb(), result.message());
     }
 
     /**

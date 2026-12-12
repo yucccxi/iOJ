@@ -10,7 +10,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 
 /**
- * Moves expired claims back to PENDING, or fails them once the retry budget is exhausted.
+ * Moves a claim back to PENDING after lease expiry or disconnect, or fails it once the retry budget
+ * is exhausted.
  *
  * <p>Each row is handled in its own transaction. The pending event is published inside that
  * transaction so the queue is updated before commit; a rollback can only leave a stale id, which
@@ -37,17 +38,18 @@ public class JudgeTaskRequeuer {
      * Requeues one expired claim, or marks it SYSTEM_ERROR when it has no attempts left.
      *
      * @param id           submission id
-     * @param attemptCount value read together with the expired lease
-     * @param now          server time used by the conditional updates
+     * @param claimToken   fencing token of the claim being expired
+     * @param attemptCount value read together with the claim
+     * @param now          server time used by the conditional update
      * @return what happened, for reaper logging
      */
     @Transactional
-    public Outcome requeueOrFail(Long id, Integer attemptCount, LocalDateTime now) {
+    public Outcome requeueOrFail(Long id, String claimToken, Integer attemptCount, LocalDateTime now) {
         int attempts = attemptCount == null ? 0 : attemptCount;
         int maxAttempts = Math.max(1, judgeProperties.getDispatch().getMaxAttempts());
 
         if (attempts < maxAttempts) {
-            int updated = submissionMapper.requeueExpiredLease(id, now, maxAttempts);
+            int updated = submissionMapper.requeueClaim(id, claimToken, maxAttempts);
             if (updated == 0) {
                 return Outcome.SKIPPED;
             }
@@ -55,7 +57,8 @@ public class JudgeTaskRequeuer {
             return Outcome.REQUEUED;
         }
 
-        int updated = submissionMapper.failExpiredLease(id, now, maxAttempts, EXHAUSTED_MESSAGE);
+        int updated = submissionMapper.failClaimAsExpired(id, claimToken, now, maxAttempts,
+                EXHAUSTED_MESSAGE);
         return updated == 0 ? Outcome.SKIPPED : Outcome.FAILED;
     }
 

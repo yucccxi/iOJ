@@ -1,7 +1,7 @@
 package me.iynotuo.judge.judge.service;
 
 import me.iynotuo.judge.config.ServerJudgeProperties;
-import me.iynotuo.judge.submission.mapper.ExpiredLeaseRow;
+import me.iynotuo.judge.submission.mapper.JudgingSubmissionRow;
 import me.iynotuo.judge.submission.mapper.PendingSubmissionRow;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
 import org.slf4j.Logger;
@@ -19,10 +19,9 @@ import java.util.List;
 /**
  * Rebuilds the in-memory dispatch queue at startup.
  *
- * <p>Only expired JUDGING leases are reset. Claims whose lease has not expired are left alone: the
- * agent that owns them may still be running, and {@link JudgeLeaseReaper} will recover them after
- * the lease expires. This avoids stealing work from live agents while still rebuilding the queue
- * before any new claim is served.</p>
+ * <p>All JUDGING rows are reset: task leases live in memory and are lost when the server restarts,
+ * and every agent WebSocket connection is closed at the same time. Old agents can no longer report
+ * a result that matches a fresh claim token.</p>
  *
  * <p>This design assumes a single main server. Running multiple server instances would let two
  * startup recoveries reset each other's in-flight claims; multi-instance deployment needs a leader
@@ -39,15 +38,18 @@ public class PendingSubmissionRecovery implements ApplicationRunner {
     private final SubmissionMapper submissionMapper;
     private final JudgeTaskRequeuer requeuer;
     private final PendingSubmissionQueue queue;
+    private final JudgeNodeService judgeNodeService;
     private final ServerJudgeProperties judgeProperties;
 
     public PendingSubmissionRecovery(SubmissionMapper submissionMapper,
                                      JudgeTaskRequeuer requeuer,
                                      PendingSubmissionQueue queue,
+                                     JudgeNodeService judgeNodeService,
                                      ServerJudgeProperties judgeProperties) {
         this.submissionMapper = submissionMapper;
         this.requeuer = requeuer;
         this.queue = queue;
+        this.judgeNodeService = judgeNodeService;
         this.judgeProperties = judgeProperties;
     }
 
@@ -65,6 +67,7 @@ public class PendingSubmissionRecovery implements ApplicationRunner {
      * Rebuilds the queue and marks it ready. Exposed for tests and for an explicit operator rebuild.
      */
     public void recover() {
+        judgeNodeService.markAllOffline();
         LocalDateTime now = LocalDateTime.now();
         int maxAttempts = Math.max(1, judgeProperties.getDispatch().getMaxAttempts());
         int batchSize = Math.max(1, judgeProperties.getDispatch().getRecoveryBatchSize());
@@ -74,13 +77,13 @@ public class PendingSubmissionRecovery implements ApplicationRunner {
         int skipped = 0;
         long afterId = 0L;
         while (true) {
-            List<ExpiredLeaseRow> expired = submissionMapper.findExpiredLeasesAfter(now, afterId, batchSize);
-            if (expired.isEmpty()) {
+            List<JudgingSubmissionRow> judging = submissionMapper.findJudgingIdsAfter(afterId, batchSize);
+            if (judging.isEmpty()) {
                 break;
             }
-            for (ExpiredLeaseRow row : expired) {
+            for (JudgingSubmissionRow row : judging) {
                 JudgeTaskRequeuer.Outcome outcome = requeuer.requeueOrFail(
-                        row.getId(), row.getAttemptCount(), now);
+                        row.getId(), row.getClaimToken(), row.getAttemptCount(), now);
                 switch (outcome) {
                     case REQUEUED -> requeued++;
                     case FAILED -> failed++;

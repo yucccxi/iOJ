@@ -6,16 +6,12 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
- * Adds submissions to the dispatch queue before their transaction commits.
+ * Adds submissions to the dispatch queue after their transaction commits.
  *
- * <p>{@code BEFORE_COMMIT} is intentional. With an {@code AFTER_COMMIT} listener, a successful
- * commit followed by a JVM crash would leave a PENDING row that the queue never knew about; since
- * the claim path only reads the queue and there is no periodic reconciliation, that row would stay
- * stuck until the next server start. Enqueueing first may leave a stale id after a rollback, which
- * the claim's conditional update safely discards.</p>
- *
- * <p>The listener is synchronous: if enqueueing itself fails, the exception propagates and the
- * transaction rolls back, so the database cannot contain a PENDING row that was never enqueued.</p>
+ * <p>The dispatcher may run immediately when the queue changes. Adding the id before commit would
+ * let it attempt a CAS while the row is still invisible, discard the candidate, and lose the task.
+ * A committed row that misses this listener is picked up by periodic reconciliation and by startup
+ * recovery.</p>
  */
 @Component
 public class PendingSubmissionListener {
@@ -27,7 +23,7 @@ public class PendingSubmissionListener {
     }
 
     @TransactionalEventListener(
-            phase = TransactionPhase.BEFORE_COMMIT,
+            phase = TransactionPhase.AFTER_COMMIT,
             fallbackExecution = true)
     public void onSubmissionPending(SubmissionPendingEvent event) {
         queue.add(event.submissionId());

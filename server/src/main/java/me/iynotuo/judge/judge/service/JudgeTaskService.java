@@ -3,14 +3,12 @@ package me.iynotuo.judge.judge.service;
 import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
 import me.iynotuo.judge.config.ServerJudgeProperties;
+import me.iynotuo.judge.judge.ws.JudgeActiveTaskRegistry;
 import me.iynotuo.judge.problem.entity.Problem;
 import me.iynotuo.judge.problem.mapper.ProblemMapper;
-import me.iynotuo.judge.protocol.JudgeHeartbeatResponse;
 import me.iynotuo.judge.protocol.JudgeLanguageConfig;
 import me.iynotuo.judge.protocol.JudgeTask;
-import me.iynotuo.judge.protocol.JudgeTaskClaimRequest;
 import me.iynotuo.judge.protocol.JudgeTestcaseRef;
-import me.iynotuo.judge.protocol.Language;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import me.iynotuo.judge.submission.entity.Submission;
 import me.iynotuo.judge.submission.event.SubmissionPendingEvent;
@@ -26,18 +24,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
- * Claim, heartbeat and release operations for remote judge agents.
- *
- * <p>Claims take their candidate ids from {@link PendingSubmissionQueue}. The database update is a
- * conditional CAS on {@code id + status = 'PENDING'}; no range {@code SELECT ... FOR UPDATE} is
- * used, so concurrent claims do not form the REPEATABLE READ gap-lock cycle that the old batch scan
- * could produce.</p>
+ * Claim, release and task-construction operations for the WebSocket dispatcher.
  */
 @Service
 public class JudgeTaskService {
@@ -45,134 +35,44 @@ public class JudgeTaskService {
     private static final Logger log = LoggerFactory.getLogger(JudgeTaskService.class);
 
     private static final int CLAIM_MAX_ATTEMPTS = 3;
-    private static final String TASK_UNAVAILABLE_MESSAGE = "题目或测试数据已不可用，无法判题";
+    public static final String TASK_UNAVAILABLE_MESSAGE = "题目或测试数据已不可用，无法判题";
 
     private final SubmissionMapper submissionMapper;
     private final ProblemMapper problemMapper;
     private final ServerJudgeProperties judgeProperties;
-    private final JudgeKeyService judgeKeyService;
-    private final JudgeNodeService judgeNodeService;
     private final TestcaseRepository testcaseRepository;
     private final PendingSubmissionQueue pendingQueue;
     private final JudgeTaskClaimer judgeTaskClaimer;
+    private final JudgeActiveTaskRegistry activeTasks;
     private final ApplicationEventPublisher eventPublisher;
 
     public JudgeTaskService(SubmissionMapper submissionMapper,
                             ProblemMapper problemMapper,
                             ServerJudgeProperties judgeProperties,
-                            JudgeKeyService judgeKeyService,
-                            JudgeNodeService judgeNodeService,
                             TestcaseRepository testcaseRepository,
                             PendingSubmissionQueue pendingQueue,
                             JudgeTaskClaimer judgeTaskClaimer,
+                            JudgeActiveTaskRegistry activeTasks,
                             ApplicationEventPublisher eventPublisher) {
         this.submissionMapper = submissionMapper;
         this.problemMapper = problemMapper;
         this.judgeProperties = judgeProperties;
-        this.judgeKeyService = judgeKeyService;
-        this.judgeNodeService = judgeNodeService;
         this.testcaseRepository = testcaseRepository;
         this.pendingQueue = pendingQueue;
         this.judgeTaskClaimer = judgeTaskClaimer;
+        this.activeTasks = activeTasks;
         this.eventPublisher = eventPublisher;
     }
 
     /**
-     * Claims up to {@code maxTasks} pending submissions for one agent.
+     * Tries to claim one candidate for a specific node.
      *
-     * <p>Candidates come only from the in-memory queue. Each candidate is claimed in its own short
-     * transaction, and task construction (including testcase manifest reads) happens after that
-     * transaction commits, so a claim never holds submission row locks while doing file I/O.</p>
+     * @return the claimed task, or {@code null} when the candidate is stale or could not be claimed
      */
-    public List<JudgeTask> claim(Long keyId, JudgeTaskClaimRequest request) {
-        if (request == null || request.nodeId() == null || request.nodeId().isBlank()) {
-            throw BusinessException.of(ErrorCode.BAD_REQUEST, "nodeId 不能为空");
-        }
-        if (!pendingQueue.isReady()) {
-            log.debug("待判题队列尚未就绪，暂不领取任务 keyId={}", keyId);
-            return List.of();
-        }
-
-        List<Language> languages = request.languages();
-        Set<Language> required = judgeProperties.getLanguages().keySet();
-        Set<Language> supported = new HashSet<>(languages);
-        if (!supported.containsAll(required)) {
-            List<String> missing = required.stream()
-                    .filter(language -> !supported.contains(language))
-                    .map(Enum::name)
-                    .sorted()
-                    .toList();
-            throw BusinessException.of(ErrorCode.CONFLICT,
-                    "判题机缺少服务器要求的语言: " + String.join(",", missing));
-        }
-
-        String nodeId = request.nodeId().trim();
-        judgeNodeService.ensureNode(nodeId, keyId, languages);
-
-        int limit = Math.min(Math.max(1, request.maxTasks()),
-                Math.max(1, judgeProperties.getDispatch().getMaxClaimBatch()));
-        int leaseSeconds = Math.max(30, judgeProperties.getDispatch().getLeaseSeconds());
-        List<JudgeTask> tasks = new ArrayList<>(limit);
-        int candidatesTried = 0;
-        int maxCandidates = Math.max(limit * 3, limit + 10);
-
-        while (tasks.size() < limit && candidatesTried++ < maxCandidates) {
-            Long id = pendingQueue.pollFirst();
-            if (id == null) {
-                break;
-            }
-            JudgeTaskClaimer.ClaimedTask claimed = claimOneWithRetry(id, keyId, nodeId, leaseSeconds);
-            if (claimed == null) {
-                continue;
-            }
-            JudgeTask task = buildTaskSafely(claimed, leaseSeconds);
-            if (task != null) {
-                tasks.add(task);
-            }
-        }
-
-        if (!tasks.isEmpty()) {
-            touchBestEffort(keyId);
-            log.info("判题任务领取 keyId={} nodeId={} tasks={}", keyId, nodeId, tasks.size());
-        }
-        return tasks;
-    }
-
-    /**
-     * Renews a task lease. Returns {@code cancel=true} when the claim is no longer current.
-     */
-    @Transactional
-    public JudgeHeartbeatResponse heartbeat(Long submissionId, String claimToken) {
-        int leaseSeconds = Math.max(30, judgeProperties.getDispatch().getLeaseSeconds());
-        if (claimToken == null || claimToken.isBlank()) {
-            return new JudgeHeartbeatResponse(0, true);
-        }
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime expiresAt = now.plusSeconds(leaseSeconds);
-        int updated = submissionMapper.extendLease(submissionId, claimToken, now, expiresAt);
-        if (updated == 0) {
-            return new JudgeHeartbeatResponse(0, true);
-        }
-        return new JudgeHeartbeatResponse(leaseSeconds, false);
-    }
-
-    /**
-     * Returns an unstarted task to the queue when the agent cannot execute it or shuts down.
-     */
-    @Transactional
-    public void release(Long submissionId, String claimToken) {
-        if (claimToken == null || claimToken.isBlank()) {
-            return;
-        }
-        if (submissionMapper.releaseClaim(submissionId, claimToken) > 0) {
-            eventPublisher.publishEvent(new SubmissionPendingEvent(submissionId));
-        }
-    }
-
-    private JudgeTaskClaimer.ClaimedTask claimOneWithRetry(Long id, Long keyId, String nodeId, int leaseSeconds) {
+    public JudgeTaskClaimer.ClaimedTask claimOne(Long id, Long keyId, String nodeId) {
         for (int attempt = 1; attempt <= CLAIM_MAX_ATTEMPTS; attempt++) {
             try {
-                return judgeTaskClaimer.claimOne(id, keyId, nodeId, leaseSeconds);
+                return judgeTaskClaimer.claimOne(id, keyId, nodeId);
             } catch (PessimisticLockingFailureException ex) {
                 log.warn("领取任务锁冲突 submissionId={} keyId={} nodeId={} attempt={}",
                         id, keyId, nodeId, attempt);
@@ -192,21 +92,13 @@ public class JudgeTaskService {
         return null;
     }
 
-    private JudgeTask buildTaskSafely(JudgeTaskClaimer.ClaimedTask claimed, int leaseSeconds) {
-        try {
-            JudgeTask task = buildTask(claimed.submission(), claimed.claimToken(), leaseSeconds);
-            if (task == null) {
-                failClaimSafely(claimed.submission().getId(), claimed.claimToken(), TASK_UNAVAILABLE_MESSAGE);
-            }
-            return task;
-        } catch (RuntimeException ex) {
-            log.error("构建判题任务失败 submissionId={}", claimed.submission().getId(), ex);
-            failClaimSafely(claimed.submission().getId(), claimed.claimToken(), TASK_UNAVAILABLE_MESSAGE);
-            return null;
-        }
-    }
-
-    private JudgeTask buildTask(Submission submission, String claimToken, int leaseSeconds) {
+    /**
+     * Builds a task snapshot after the claim transaction has committed.
+     *
+     * @return the task, or {@code null} when the problem, language or test data no longer exists
+     */
+    public JudgeTask buildTask(JudgeTaskClaimer.ClaimedTask claimed) {
+        Submission submission = claimed.submission();
         Problem problem = problemMapper.findById(submission.getProblemId());
         if (problem == null) {
             return null;
@@ -224,21 +116,20 @@ public class JudgeTaskService {
                 .toList();
         String checkerCode = problemMapper.findCheckerCode(problem.getId());
         JudgeLanguageConfig languageConfig = new JudgeLanguageConfig(
-                language.getSourceFile(),
-                language.getCompileCommand(),
-                language.getRunCommand(),
-                language.getRunWrapper(),
-                language.getTimeMultiplier(),
-                language.getIsolateProcesses(),
-                language.getIsolateMemoryExtraMb(),
-                language.isCopySourceToRun(),
-                language.getProbeCommands());
+                        language.getSourceFile(),
+                        language.getCompileCommand(),
+                        language.getRunCommand(),
+                        language.getRunWrapper(),
+                        language.getTimeMultiplier(),
+                        language.getIsolateProcesses(),
+                        language.getIsolateMemoryExtraMb(),
+                        language.isCopySourceToRun(),
+                        language.getProbeCommands());
         return new JudgeTask(
                 submission.getId(),
                 submission.getId(),
                 problem.getId(),
-                claimToken,
-                leaseSeconds,
+                claimed.claimToken(),
                 submission.getLanguage(),
                 submission.getCode(),
                 problem.getTimeLimitMs() == null ? 1000 : problem.getTimeLimitMs(),
@@ -248,7 +139,10 @@ public class JudgeTaskService {
                 testcaseRefs);
     }
 
-    private void failClaimSafely(Long submissionId, String claimToken, String message) {
+    /**
+     * Marks a claimed task as a system error when its data became unavailable during task build.
+     */
+    public void failClaim(Long submissionId, String claimToken, String message) {
         try {
             int updated = submissionMapper.failClaim(submissionId, claimToken, message, LocalDateTime.now());
             if (updated == 0) {
@@ -259,35 +153,35 @@ public class JudgeTaskService {
         }
     }
 
-    private void touchBestEffort(Long keyId) {
-        try {
-            judgeKeyService.touch(keyId);
-        } catch (RuntimeException ex) {
-            log.warn("更新判题 key 最近使用时间失败 keyId={}", keyId, ex);
+    /**
+     * Returns an unstarted task to the queue when the agent cannot execute it or shuts down.
+     */
+    @Transactional
+    public void release(Long submissionId, String claimToken) {
+        if (claimToken == null || claimToken.isBlank()) {
+            return;
         }
-    }
-
-    private void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
+        if (submissionMapper.releaseClaim(submissionId, claimToken) > 0) {
+            eventPublisher.publishEvent(new SubmissionPendingEvent(submissionId));
         }
     }
 
     /**
-     * Returns one test case bundle for a claimed task.
+     * Returns one test case bundle for a live claim.
      *
-     * <p>The expected hash fences against test cases being replaced after the task was claimed.
-     * A mismatch returns 409 so the agent can claim the task again.</p>
+     * <p>The in-memory lease is checked first, then the database claim is used as the durable
+     * fencing check. The expected hash protects against test case replacement after dispatch.</p>
      */
-    public TestcaseBundle testcaseBundle(Long submissionId, String claimToken,
+    public TestcaseBundle testcaseBundle(Long submissionId, Long keyId, String claimToken,
                                          Long testcaseId, String expectedSha256) {
         if (claimToken == null || claimToken.isBlank()) {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "claimToken 不能为空");
         }
         if (expectedSha256 == null || expectedSha256.isBlank()) {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "sha256 不能为空");
+        }
+        if (!activeTasks.isActive(submissionId, keyId, claimToken)) {
+            throw BusinessException.of(ErrorCode.CONFLICT, "判题任务已被重新领取或已失效");
         }
         Submission submission = submissionMapper.findById(submissionId);
         if (submission == null) {
@@ -308,5 +202,13 @@ public class JudgeTaskService {
             throw BusinessException.of(ErrorCode.CONFLICT, "测试用例已更新，请重新领取任务");
         }
         return bundle;
+    }
+
+    private void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

@@ -16,9 +16,11 @@ public final class ProtocolVersion {
      * was removed. Version 3 adds the problem id to every task and the SHA-256 of the ZIP bundle so
      * agents can cache test data. Version 4 removes the always-empty inline {@code testcases} and
      * redundant {@code testcaseBundleUrl} fields. Version 5 replaces the whole-problem bundle with
-     * per-test-case ZIP references so the agent can cache and download individual test cases.</p>
+     * per-test-case ZIP references so the agent can cache and download individual test cases.
+     * Version 6 replaces HTTP claim/heartbeat/result/release with the WebSocket protocol and moves
+     * task leases and per-case progress into server memory.</p>
      */
-    public static final int CURRENT = 5;
+    public static final int CURRENT = 6;
 
     private ProtocolVersion() {
     }

@@ -3,6 +3,7 @@ package me.iynotuo.judge.core;
 import me.iynotuo.judge.core.config.JudgeProperties;
 
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * Everything needed to judge one submission.
@@ -16,15 +17,22 @@ import java.util.List;
  * @param language    the resolved language configuration
  * @param checkerCode custom checker source of the problem, or {@code null} when the problem uses the
  *                    built-in {@link OutputComparator}
+ * @param cancelled   checked between test cases; a cancelled run must be discarded by the agent
  */
 public record JudgeContext(JudgeSubmission submission,
                            JudgeProblem problem,
                            List<JudgeTestcase> testcases,
                            JudgeProperties.LanguageConfig language,
-                           String checkerCode) {
+                           String checkerCode,
+                           BooleanSupplier cancelled) {
 
     public JudgeContext {
         testcases = testcases == null ? List.of() : List.copyOf(testcases);
+        cancelled = cancelled == null ? () -> false : cancelled;
+    }
+
+    public boolean isCancelled() {
+        return cancelled.getAsBoolean();
     }
 
     /**

@@ -3,13 +3,11 @@ from __future__ import annotations
 import pytest
 
 from support.factories import create_problem_with_case, register_user, submit, unique
-
-
-ALL_LANGUAGES = ["JAVA", "CPP", "C", "PYTHON3"]
+from support.ws import JudgeWs
 
 
 @pytest.mark.judge
-def test_pending_queue_claims_in_creation_order_without_duplicates(queue_server):
+def test_pending_queue_dispatches_in_creation_order_without_duplicates(queue_server):
     server = queue_server
     author = register_user(server, username=unique("queue"))
     problem = create_problem_with_case(server, author["token"], title=unique("Queue "))
@@ -22,30 +20,8 @@ def test_pending_queue_claims_in_creation_order_without_duplicates(queue_server)
         "/api/v1/admin/judge-keys", token=admin, json={"name": unique("queue-key-")}
     ).assert_ok()["key"]
     node_id = unique("queue-node-")
-    server.api().post(
-        "/internal/judge/nodes/heartbeat",
-        token=key,
-        json={
-            "nodeId": node_id,
-            "hostname": "queue-host",
-            "version": "0.0.1",
-            "languages": ALL_LANGUAGES,
-            "maxConcurrency": 5,
-            "runningTasks": 0,
-            "isolateVersion": "test",
-        },
-    ).assert_ok()
-
-    tasks = server.api().post(
-        "/internal/judge/tasks/claim",
-        token=key,
-        json={
-            "nodeId": node_id,
-            "maxTasks": 5,
-            "languages": ALL_LANGUAGES,
-            "protocolVersion": 5,
-        },
-    ).assert_ok()["tasks"]
+    with JudgeWs(server, key, node_id, max_concurrency=5) as ws:
+        tasks = [ws.wait_task() for _ in range(5)]
     claimed = [task["submissionId"] for task in tasks]
     assert claimed == submissions
     assert len(claimed) == len(set(claimed))
