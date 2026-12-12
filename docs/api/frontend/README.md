@@ -11,7 +11,7 @@
 | 1 | [账号与用户](01-auth.md) | 图形验证码、邮箱验证码、注册、登录、找回密码、个人资料、管理员用户管理 |
 | 2 | [统一题库与参考数据](02-catalog.md) | 本地题 + 外部 OJ 的统一搜索、语言、标签、scope |
 | 3 | [题目与测试数据](03-problems.md) | 题目详情/CRUD、判题器、隐藏测试点、我的题目 |
-| 4 | [提交与评测](04-submissions.md) | 提交代码、提交列表/详情、评测状态与逐点结果 |
+| 4 | [提交与评测](04-submissions.md) | 提交代码、提交列表/详情、实时逐点进度、评测状态 |
 | 5 | [管理后台](05-admin.md) | 题目审核、用户角色/封禁、标签、scope、判题 key、判题节点 |
 | 6 | [参考与页面映射](06-reference.md) | 枚举、可能为 `null` 的字段、常见现象、页面接口对照 |
 
@@ -35,7 +35,7 @@
 | 题库首页 | `GET /catalog?scopeId={LOCAL id}`、`GET /meta/tags`、`GET /meta/scopes` |
 | 统一搜索（本地 + 外部） | `GET /catalog`、`GET /meta/tags`、`GET /meta/scopes` |
 | 题目详情 | `GET /problems/{id}`、`GET /submissions?problemId={id}`、`POST /submissions` |
-| 提交结果 | `GET /submissions/{id}`（轮询）、`GET /submissions?userId={id}` |
+| 提交结果 | `GET /submissions/progress?ids=...`（轮询）、终态后 `GET /submissions/{id}`、`GET /submissions?userId={id}` |
 | 我的题目 | `GET /problems/mine`、`PUT /problems/{id}`、`DELETE /problems/{id}` |
 | 上传 / 编辑题目 | `GET /meta/tags`、`GET /meta/languages`、`POST /problems`、`PUT /problems/{id}` |
 | 测试数据管理 | `GET/POST/PUT/DELETE /problems/{problemId}/testcases`、`GET/DELETE .../{testcaseId}` |
@@ -71,9 +71,10 @@
 ### 4.3 提交与轮询
 
 1. `POST /submissions` 创建提交，响应 `status=PENDING`。
-2. 轮询 `GET /submissions/{id}`，直到状态不再是 `PENDING` / `JUDGING`。
-3. 只有提交者本人、题目作者、管理员能看到 `code`、`compileMessage`、`judgeMessage` 和 `cases`；其他调用方看到 `null` / `[]`。
-4. 评测失败即停，`cases` 可能少于测试点总数；`CHECKER_ERROR` / `SYSTEM_ERROR` 是系统侧问题，必须提示稍后重试或联系出题者。
+2. 每 500-1000 ms 轮询 `GET /submissions/progress?ids=...`，批量获取 `PENDING` / `JUDGING` 和已完成的逐点结果；可一次传多个 id（最多 100 个）。
+3. item 进入终态后停止该 id 的 progress 轮询，调用 `GET /submissions/{id}` 获取代码、编译信息和最终 `cases`。progress 的 completed 条目只保留 1 分钟；id 从 `items` 消失不代表提交不存在。
+4. progress 的 `cases` 和 `message` 对所有调用方公开；详情接口的 `cases`、`code`、`compileMessage`、`judgeMessage` 仍只对提交者本人、题目作者、管理员返回。
+5. 评测失败即停，`cases` 可能少于测试点总数；`CHECKER_ERROR` / `SYSTEM_ERROR` 是系统侧问题，必须提示稍后重试或联系出题者。
 
 ## 5. 容易踩的契约点
 
@@ -83,7 +84,7 @@
 - `PUT /problems/{id}` 是**整体替换**：未传的 `rating`、样例、标签会被清空，时限/内存恢复默认值；它不会改变发布状态，也不会改变判题器。
 - `rating` 未评分时接口返回 `-1`（数据库为 `NULL`），按 `rating` 精确筛选不会命中未评分题。
 - `GET /catalog` 不再返回 `kind`；用 `url != null` 判断外部题，或 `scopeName == "LOCAL"` 判断本地题。
-- 提交列表不返回代码和逐点结果；提交详情对无权限调用方也不返回这些字段。
+- 提交列表不返回代码和逐点结果；提交详情对无权限调用方也不返回这些字段。`GET /submissions/progress` 是例外：它公开 `cases` 和 `message`，但不返回代码、`compileMessage` 和顶层 `judgeMessage`。
 - 管理员用户列表不含邮箱和封禁状态；需要展示封禁状态时先与后端约定扩展字段。
 - 管理后台的标签/scope 列表使用公开的 `GET /meta/tags` / `GET /meta/scopes`，没有单独的 `GET /admin/tags` 或 `GET /admin/scopes`。
 

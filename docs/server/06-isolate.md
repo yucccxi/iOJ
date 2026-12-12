@@ -36,8 +36,8 @@
 
 | 组件 | 职责 |
 | --- | --- |
-| `AgentRunner` | 向主服务器领取任务，用信号量限制并发，交给判题线程池 |
-| `AgentTaskMapper` | 把协议任务转成 `JudgeContext`，把结果转成 `JudgeResult` |
+| `AgentRunner` | 通过 WS 接收任务和取消消息，用信号量限制并发，交给判题线程池；逐点进度和终态结果通过 WS 回报 |
+| `AgentTaskMapper` | 把协议任务转成 `JudgeContext`，把结果转成 `JudgeResult`，把单点结果转成 `JudgeCaseProgress` |
 | `IsolateJudgeEngine` | 取 box、建工作目录、拼 `isolate` 命令行、解析 meta、判定状态 |
 | `isolate` | 建命名空间、cgroup 限额、降权执行、输出 meta |
 
@@ -210,7 +210,7 @@ ioj:
       resolve-executables: true
 ```
 
-> 语言命令（`source-file` / `compile-command` / `run-command` / `time-multiplier`）由主服务器随 claim 响应下发，不在 Agent 本地配置；Agent 启动时从 `/internal/judge/config` 拉取 `requiredLanguages` 与探测命令。
+> 语言命令（`source-file` / `compile-command` / `run-command` / `time-multiplier`）由主服务器随启动 `/config` 和 WS `task` 消息下发，不在 Agent 本地配置；Agent 启动时从 `/internal/judge/config` 拉取 `requiredLanguages` 与探测命令。
 
 | 配置 | 类型 | 必填 | 默认值 | 作用 | 调整建议 |
 | --- | --- | --- | --- | --- | --- |
@@ -477,7 +477,8 @@ ID=$(curl -s -X POST $BASE/submissions -H "Authorization: Bearer $TOKEN" \
   -d '{"problemId":1,"language":"JAVA","code":"public class Main{public static void main(String[] a){System.out.println(2);}}"}' \
   | sed -E 's/.*"id":([0-9]+).*/\1/')
 
-# 轮询结果
+# 轮询实时进度；终态后再查详情
+curl -s "$BASE/submissions/progress?ids=$ID"
 curl -s $BASE/submissions/$ID -H "Authorization: Bearer $TOKEN"
 ```
 

@@ -12,7 +12,8 @@
 | 项 | 说明 |
 | --- | --- |
 | 前端 Base URL | `http://<host>:8080/api/v1` |
-| 内部判题 Base URL | `http://<host>:8080/internal/judge`；不经过 `/api/v1` |
+| 内部判题 HTTP Base URL | `http://<host>:8080/internal/judge`；不经过 `/api/v1` |
+| 内部判题 WebSocket | `ws://<host>:8080/internal/judge/ws`；TLS 时为 `wss://`；不经过 `/api/v1` |
 | OpenAPI | 构建后发布在 `/openapi/ioj-api-v1.json`；接口变更后在仓库根目录执行 `./mvnw -Popenapi -pl server -am package` 重新生成，再按 [后端测试 §7.3](../server/10-testing.md#73-openapi) 校验并同步更新 `docs/api/`；前端用 `openapi-typescript` 生成类型 |
 | 请求格式 | 有请求体时使用 `Content-Type: application/json`，UTF-8 |
 | 字段命名 | JSON 使用 camelCase，大小写敏感；请求体里多传的字段会被忽略 |
@@ -47,7 +48,7 @@ Authorization: Bearer <judge-key>
 ```
 
 - key 的明文只在创建响应中出现一次；服务端只保存 SHA-256 哈希和前 12 位前缀。
-- key 可以设置过期时间，也可以被禁用或删除；失效后 claim/result 返回 `401`。
+- key 可以设置过期时间，也可以被禁用或删除；失效后 HTTP 内部接口返回 `401`，已建立的 WS 连接会被服务端关闭并重排任务。禁用/删除立即触发关闭；过期由 WS 心跳检查周期关闭。
 - 用户 JWT 不得访问 `/internal/judge/**`，判题 key 也不得访问 `/api/v1/**`；两类凭据不得混用。
 - 一个 key 只对应一个判题节点。
 
@@ -55,7 +56,7 @@ Authorization: Bearer <judge-key>
 
 ## 3. 统一响应
 
-所有接口返回同一个信封：
+所有 **HTTP** 接口返回同一个信封：
 
 ```json
 {
@@ -70,6 +71,8 @@ Authorization: Bearer <judge-key>
 | `code` | integer | `0` 成功；非 `0` 为业务错误码 |
 | `message` | string | 成功固定 `ok`；失败为可直接展示给用户的提示 |
 | `data` | object / array / null | 业务数据；无返回值的接口为 `null` |
+
+> 内部判题 WebSocket 不使用该信封，而是 `{ "type": "...", "payload": {...} }`；详见 [内部判题 API](judge/01-internal-api.md)。
 
 判断成功与否只看 `code == 0`，不得只看 HTTP 状态码。错误示例：
 
@@ -197,7 +200,7 @@ Authorization: Bearer <judge-key>
 | 编辑 / 删除题目 | 不可以 | 不可以 | 可以 | 可以 |
 | 提交代码 | 不可以 | 可以 | 可以 | 可以 |
 | 查看提交列表 / 公开详情 | 可以（不含代码） | 可以 | 可以 | 可以 |
-| 查看他人提交的代码、编译信息、逐点结果 | 不可以 | 不可以 | 自己题目的提交 | 可以 |
+| 查看他人提交的代码、编译信息、逐点结果（详情接口） | 不可以 | 不可以 | 自己题目的提交 | 可以 |
 | 查看隐藏测试点 / 判题器源码 | 不可以 | 不可以 | 可以 | 可以 |
 | 查看未发布题目详情 | 不可以 | 不可以 | 可以 | 可以 |
 | 题目审核、用户管理、标签/scope/判题机管理 | 不可以 | 不可以 | 不可以 | 可以 |
@@ -210,6 +213,8 @@ Authorization: Bearer <judge-key>
 
 > `GET /api/v1/submissions` 不按题目可见性过滤：未发布题目的提交摘要也可能被公开列出。未发布题目的“不可见”只约束题面详情；如果业务要求更严格的隔离，需要在服务端补过滤，前端不得依赖列表为空来判断题目未发布。
 
+> `GET /api/v1/submissions/progress` 是公开接口，逐点结果和 `cases[].message` 对所有调用方公开；上表中的“逐点结果”隐藏规则只适用于提交详情接口。详情接口的规则本次未改。
+
 ## 8. 跨域、限流与幂等
 
 ### 8.1 CORS
@@ -218,6 +223,7 @@ Authorization: Bearer <judge-key>
 - 允许方法：`GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `OPTIONS`；请求头不限。
 - 带 `Authorization` 的跨域请求会先发 `OPTIONS` 预检，预检不会返回 `1002`。
 - 前后端同域部署时通常不会触发 CORS；分域部署必须把前端来源加入配置。
+- 内部判题 WS 不受上述浏览器 CORS 白名单约束（服务端允许任意 Origin）；安全边界是 judge key 与内网限制。公网 Nginx 不得暴露 `/internal/judge/ws`。
 
 ### 8.2 限流
 
@@ -234,7 +240,7 @@ Authorization: Bearer <judge-key>
 ### 8.3 幂等
 
 - 普通创建接口不幂等：重复提交会创建多条记录（例如重复提交代码）。
-- 判题结果回报按 `claimToken` 幂等：同一 token 重复回报成功但不重复写；旧 token 返回 `409`。
+- 判题结果通过 WS `task_result` 回报，按 `claimToken` 幂等：同一 token 重复回报在 `task_result_ack` 中返回成功但不重复写；旧 token 返回 `success=false` + `code=1005`。HTTP `409` 只用于 testcase 下载等仍走 HTTP 的接口。
 - 删除接口重复调用可能返回 `404`，调用方必须把“已不存在”视为目标状态。
 
 ## 9. 版本策略
@@ -242,7 +248,7 @@ Authorization: Bearer <judge-key>
 - 前端接口使用 `/api/v1` 前缀；新增可选字段视为兼容变更，删除字段、改变字段含义或枚举取值视为不兼容变更。
 - 不兼容变更必须新增版本前缀或提供迁移期。
 - 已废弃：`GET /api/v1/problems`（题目列表）。登录状态下返回 `405` + `1000`，未登录时可能先返回 `401`；替代接口为 `GET /api/v1/catalog`。
-- 内部判题协议使用独立版本号（当前 `5`），详见 [内部判题 API](judge/README.md)。协议版本不兼容时 Agent 拒绝启动，而不是带着不匹配的字段继续运行。
+- 内部判题协议使用独立版本号（当前 `6`），详见 [内部判题 API](judge/README.md)。v6 使用 `/internal/judge/ws` 作为控制面；协议版本不兼容时 Agent 拒绝启动，而不是带着不匹配的字段继续运行。
 
 ## 10. 相关文档
 

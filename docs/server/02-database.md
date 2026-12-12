@@ -67,7 +67,7 @@ erDiagram
 | `submission_cases.status` | 同上（不含 `PENDING`/`JUDGING`） | 单测试点状态 |
 | `email_verification_codes.purpose` | `REGISTER` / `RESET_PASSWORD` | 发码用途：注册 / 找回密码。**码与用途绑定**，注册码不得用于重置，反之亦然 |
 | `captcha_challenges.purpose` | `LOGIN` / `EMAIL_SENDING` | 图形验证码用途：登录 / 发送邮箱验证码 |
-| `judge_nodes.status` | `ONLINE` / `OFFLINE` | 判题节点心跳状态 |
+| `judge_nodes.status` | `ONLINE` / `OFFLINE` | 判题节点 WS 连接状态 |
 
 枚举都用字符串而不是 TINYINT：可读性高、排查问题时不用查字典、加值时不用改表。代价是多占几个字节，俱乐部规模完全无感。
 
@@ -192,12 +192,14 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | judge_message | TEXT | NULL | 整体结果说明。正常终态为最后一条 `submission_cases.message`（可能为 `null`，AC 可能为 `congratulations!`，WA 可能包含首个不一致的期望 token）；`SYSTEM_ERROR` 和判题器编译/准备失败为系统错误说明；编译错误为 `null`，编译输出见 `compile_message`。不含完整测试数据或完整标准答案 |
 | judge_key_id | BIGINT | FK → judge_keys.id, SET NULL | 领取任务的 Agent key；用于审计和历史 |
 | judge_node_id | VARCHAR(64) | NULL | 领取任务的节点 id |
-| claim_token | VARCHAR(64) | NULL | 当前租约的 fencing token；结果写入时校验 |
-| claimed_at | DATETIME | NULL | 最近一次领取时间 |
-| lease_expires_at | DATETIME | NULL | 租约到期时间；过期后由回收任务重新排队 |
+| claim_token | VARCHAR(64) | NULL | 当前 claim 的 fencing token；WS 进度/结果写入时校验 |
+| claimed_at | DATETIME | NULL | 最近一次 WS 下发任务时间；仅用于诊断 |
+| lease_expires_at | DATETIME | NULL | **已废弃**：任务租约已迁到主服务器内存，代码不读、不写；列和索引暂时保留供回滚 |
 | attempt_count | INT | NOT NULL DEFAULT 0 | 被 Agent 领取的次数，防止坏任务无限重试 |
 | created_at | DATETIME | NOT NULL | 提交时间 |
 | judged_at | DATETIME | NULL | 判题完成时间 |
+
+> 任务租约不再存数据库：`JudgeActiveTaskRegistry` 在内存维护 deadline，reaper 只对真正过期的条目做一次 DB 条件更新。`lease_expires_at`/`idx_submissions_lease` 仅为回滚保留，后续手动删除时再同步本文与 `schema.sql`。
 
 ### 4.8 submission_cases —— 逐测试点结果
 
@@ -213,7 +215,7 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 
 唯一键 `uk_submission_cases_ordinal (submission_id, case_ordinal)`。`SubmissionCaseWriter` 使用“按 `(submission_id, case_ordinal)` upsert + 删除本次结果中不存在的旧序号”的方式写入，避免重判时先删后插产生的间隙锁死锁；重复回报或重判都幂等。
 
-`judge_message` 和逐点 `message` 只对提交者、题目作者和管理员返回；匿名用户和其他用户的 `judge_message` 为 `null`、`cases` 为 `[]`。
+`judge_message` 和逐点 `message` 在**提交详情接口**中只对提交者、题目作者和管理员返回；匿名用户和其他用户的 `judge_message` 为 `null`、`cases` 为 `[]`。`GET /api/v1/submissions/progress` 是例外：它公开逐点 `cases` 和 `message`，但不返回 `judge_message`/`compileMessage`。
 
 ### 4.9 external_problems —— 外部 OJ 题目（仅元数据）
 
@@ -311,15 +313,15 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | name | VARCHAR(128) | NOT NULL | 节点名/备注 |
 | key_prefix | VARCHAR(16) | NOT NULL | 展示用前缀，如 `jsk_3f9a2c7e` |
 | key_hash | VARCHAR(64) | NOT NULL, UNIQUE | SHA-256 hex |
-| enabled | BOOLEAN | NOT NULL DEFAULT TRUE | 禁用后不得 claim/result |
-| expires_at | DATETIME | NULL | 可选过期时间 |
-| last_used_at | DATETIME | NULL | 仅在成功领取到任务时更新；空轮询不会刷新 |
+| enabled | BOOLEAN | NOT NULL DEFAULT TRUE | 禁用后现有 WS 连接会关闭，且无法再建立新连接或下发任务 |
+| expires_at | DATETIME | NULL | 可选过期时间；过期在 WS 心跳检查时关闭连接 |
+| last_used_at | DATETIME | NULL | 仅在成功下发任务时更新；没有任务下发不会刷新 |
 | created_by | BIGINT | FK → users.id, SET NULL | 创建者 |
 | created_at | DATETIME | NOT NULL | |
 
 ### 4.14 judge_nodes —— 判题节点
 
-Agent 通过心跳注册自己，主服务器只把匹配语言的任务分配给在线节点。
+Agent 通过 WS `hello` 注册自己；所有 Agent 必须支持主服务器的全部语言，dispatcher 只向在线且有空闲槽位的节点下发任务。
 
 | 字段 | 类型 | 约束 | 说明 |
 | --- | --- | --- | --- |
@@ -329,10 +331,10 @@ Agent 通过心跳注册自己，主服务器只把匹配语言的任务分配�
 | version | VARCHAR(32) | NULL | Agent 版本 |
 | languages | VARCHAR(255) | NULL | 逗号分隔，如 `JAVA,CPP,PYTHON3` |
 | max_concurrency | INT | NOT NULL DEFAULT 1 | 节点并发上限 |
-| running_tasks | INT | NOT NULL DEFAULT 0 | 最近一次心跳上报的运行任务数 |
+| running_tasks | INT | NOT NULL DEFAULT 0 | 保留/诊断字段；执行期间不再更新，运行时数量以管理接口的内存叠加值为准 |
 | isolate_version | VARCHAR(64) | NULL | Isolate 版本 |
-| status | VARCHAR(16) | NOT NULL DEFAULT 'ONLINE' | `ONLINE` / `OFFLINE` |
-| last_heartbeat_at | DATETIME | NULL | 最近心跳时间 |
+| status | VARCHAR(16) | NOT NULL DEFAULT 'ONLINE' | `ONLINE` / `OFFLINE`；由 WS 连接建立/关闭驱动 |
+| last_heartbeat_at | DATETIME | NULL | 最近连接建立/断开时间；在线时管理接口显示查询时刻 |
 | created_at / updated_at | DATETIME | NOT NULL | |
 
 ## 5. 索引设计与关键 SQL
@@ -354,11 +356,11 @@ Agent 通过心跳注册自己，主服务器只把匹配语言的任务分配�
 | `idx_external_problem_tags_tag (tag_id)` | 外部题按标签筛选 |
 | `idx_submissions_problem (problem_id, id)` | 题目下的提交列表 |
 | `idx_submissions_user (user_id, id)` | 用户的提交记录 |
-| `idx_submissions_status (status, id)` | 按状态筛选提交、启动恢复扫描 `PENDING`；不再用于 claim 的范围锁定读 |
-| `idx_submissions_lease (status, lease_expires_at)` | 回收过期租约 |
+| `idx_submissions_status (status, id)` | 按状态筛选提交；启动恢复扫描 `JUDGING`/`PENDING`；不再用于 claim 的范围锁定读 |
+| `idx_submissions_lease (status, lease_expires_at)` | **已废弃**；租约在内存，索引暂时保留供回滚 |
 | `idx_submissions_judge_key (judge_key_id, status)` | 按节点/key 排查任务 |
 | `idx_judge_keys_prefix (key_prefix)` | 管理后台按前缀展示/排查 |
-| `idx_judge_nodes_heartbeat (last_heartbeat_at)` | 标记离线节点 |
+| `idx_judge_nodes_heartbeat (last_heartbeat_at)` | 保留；当前离线由 WS 连接关闭/心跳超时驱动，不再按该索引扫描 |
 | `idx_email_verification_codes_email (email, purpose, id)` | 取该邮箱最新的验证码、统计最近一小时发码数 |
 | `idx_email_verification_codes_expires (expires_at)` | 定时清理过期行 |
 | `idx_captcha_ip_created (client_ip, created_at)` | 按 IP 统计最近一分钟/一小时的图形验证码申请量 |
@@ -376,7 +378,6 @@ SET status = 'JUDGING',
     judge_node_id = ?,
     claim_token = ?,
     claimed_at = NOW(),
-    lease_expires_at = NOW() + INTERVAL 300 SECOND,
     attempt_count = attempt_count + 1
 WHERE id = ?
   AND status = 'PENDING';
@@ -384,27 +385,28 @@ WHERE id = ?
 
 3. 更新影响 0 行说明 id 已被其他 claim 领取、已回滚或不是 `PENDING`，队列直接丢弃该陈旧 id。
 4. 更新成功后提交事务，再在事务外调用 `buildTask` 读取题目和 testcase manifest，避免持有提交行锁做文件 I/O。
+5. `task` 通过 WS 发送成功后才在内存登记租约；发送失败释放 claim。`lease_expires_at` 不参与该流程。
 
-队列是唯一候选来源，数据库仍是持久化事实来源；每次 claim 都由上述 CAS 兜底。
+队列是候选来源，数据库仍是持久化事实来源；每次 claim 都由上述 CAS 兜底。
 
 ## 6. 事务与一致性
 
 - 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成。
 - testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；不参与数据库事务。
-- 提交：先更新 `problems.submit_count`，再插入 `submissions`，两者同一事务；提交、release 和租约回收都会在事务提交前发布 `SubmissionPendingEvent`，由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
+- 提交：先更新 `problems.submit_count`，再插入 `submissions`，两者同一事务；提交、release、断线重排、租约回收和启动恢复都会发布 `SubmissionPendingEvent`（或直接加入队列），由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
 - 领取任务：每个候选 id 在 `JudgeTaskClaimer` 的独立短事务中执行 `markClaimed ... WHERE id=? AND status='PENDING'`；`buildTask` 在该事务提交后执行，不在事务内读取 testcase 文件。
-- 启动恢复：`PendingSubmissionRecovery` 先处理 `lease_expires_at <= now` 的 `JUDGING`（未过期任务留给 reaper），再扫描 `PENDING` 重建队列；达到 `max-attempts` 的任务直接标记 `SYSTEM_ERROR`。队列标记 ready 之前 claim 返回空列表。
+- 启动恢复：`PendingSubmissionRecovery` 先把所有 `JUDGING` 重排/失败（内存租约和 WS 连接都已丢失），再扫描 `PENDING` 重建队列；达到 `max-attempts` 的任务标记 `SYSTEM_ERROR`。队列标记 ready 之前 dispatcher 不下发任务。
 - 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号；结果事务提交后，`SubmissionAcceptedListener` 通过 `AcceptedCountUpdater` 在独立事务中把 `accepted_count + 1`，失败只记录日志。
-- 租约回收：过期任务先改回 `PENDING` 并重新入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。所有时间使用服务器时间。
+- 租约回收：reaper 扫描内存过期任务；未达 `max-attempts` 改回 `PENDING` 并重新入队，达到上限改判 `SYSTEM_ERROR`。WS 连接关闭会立即触发同样的重排，不等租约过期。所有时间使用服务器时钟。
 - 删除题目：外键 `ON DELETE CASCADE` 清理样例、标签关联与提交记录；testcase 目录由 `TestcaseRepository.deleteProblem` 在数据库删除后清理，失败时保留孤儿目录供后续处理。
 - 注册时验证码与建号的关系：`verify` 只读校验，`users` 插入与 `markConsumed` 在**同一个事务**里，所以插库失败时验证码仍可用、成功时不可能被重放；而“输错次数 +1”走 `REQUIRES_NEW`（`EmailCodeAttemptRecorder`），否则它会随注册事务的回滚一起丢失，尝试次数上限就永远触发不了。
 
 ### 6.1 单实例与队列边界
 
-- 当前设计假设**单个主服务器实例**。多实例启动恢复会重置彼此的 in-flight claim；多实例部署需要 leader lock 和共享队列，当前未实现。
-- 队列只由提交、release、租约回收和启动恢复填充；**运行时直接执行 SQL 插入 `PENDING` 不会被自动发现**，必须重启触发启动恢复。
-- 不做定期对账；队列可能包含回滚或并发 claim 留下的陈旧 id，claim 的 `status='PENDING'` CAS 会丢弃它们。
-- 未过期 `JUDGING` 不会在启动恢复时被抢占，最多等待一个租约周期后由 reaper 处理。
+- 当前设计假设**单个主服务器实例**。WS session、内存租约和队列都不共享；多实例部署需要粘性会话、共享队列和分布式锁，当前未实现。
+- 队列由提交、release、断线重排、租约回收、启动恢复和 30 秒 `PendingSubmissionReconciliation` 对账填充。
+- 运行时直接执行 SQL 插入 `PENDING` 会在下一个对账周期（默认 30 秒）被发现，不需要重启；对账只读取 `PENDING`，不依赖 `lease_expires_at`。
+- 启动恢复会重置**所有** `JUDGING`，包括未过期任务，因为内存租约和 WS 连接在重启后不可恢复。
 
 ## 7. 容量估算（俱乐部规模）
 

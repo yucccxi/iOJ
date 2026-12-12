@@ -25,6 +25,7 @@ flowchart LR
         C[Controller 层]
         S[Service 层]
         M[MyBatis Mapper]
+        W[JudgeWebSocketHandler<br/>Session / Dispatcher]
         D[JudgeTaskService / JudgeResultService]
     end
 
@@ -38,8 +39,11 @@ flowchart LR
 
     FE -- HTTPS/JSON --> F --> C --> S --> M --> DB
     S -- 写入 PENDING --> DB
-    A1 -- claim / heartbeat / result --> D
-    A2 -- claim / heartbeat / result --> D
+    A1 -- WS hello/task/progress/result --> W
+    A2 -- WS hello/task/progress/result --> W
+    A1 -- HTTP config/testcase --> D
+    A2 -- HTTP config/testcase --> D
+    W --> D
     D --> M
     A1 -- 编译/运行 用户代码 --> TMP
     A2 -- 编译/运行 用户代码 --> TMP
@@ -50,10 +54,10 @@ flowchart LR
 | 平面 | 运行位置 | 说明 |
 | --- | --- | --- |
 | Web | 主服务器 Tomcat 线程池 | 只做 CRUD，不允许在请求线程里判题 |
-| 调度 | 主服务器 `@Scheduled` | claim、租约回收、节点离线检测 |
+| 调度 | 主服务器 WS handler / dispatcher / `@Scheduled` | 任务下发、内存租约、逐点进度、断线重排、PENDING 对账 |
 | Judge | 独立 Judge Agent 进程 | 编译、运行、比对，集中消耗 CPU/内存 |
 
-两者通过数据库中的 `submissions.status` 和租约字段解耦：提交接口只写 `PENDING` 就返回。主服务器没有本地判题回退；Agent 不在线时提交保持 `PENDING`。
+WS 会话、租约和逐点进度在主服务器内存中；数据库仍是提交状态和终态结果的持久事实来源。提交接口只写 `PENDING` 就返回；主服务器没有本地判题回退，Agent 不在线时提交保持 `PENDING`。
 
 ## 3. 代码分层
 
@@ -61,7 +65,7 @@ flowchart LR
 iOJ/
 ├── judge-protocol/  SubmissionStatus、Language、JudgeTask / JudgeResult 等内部协议 DTO
 ├── judge-core/      JudgeContext、JudgeOutcome、JudgeProperties、engine / sandbox / answer
-├── judge-agent/     Agent 启动、claim 循环、心跳、结果回报
+├── judge-agent/     Agent 启动、WS 连接/重连、任务执行、进度/结果回报
 └── server/          主服务器：Web API、数据库、调度
     └── me.iynotuo.judge
         ├── common/        统一响应 ApiResponse、分页、ErrorCode、全局异常、业务枚举
@@ -72,6 +76,7 @@ iOJ/
         ├── testcase/      TestcaseRepository / FileSystemTestcaseRepository / manifest / 单用例 ZIP
         ├── submission/    提交记录
         └── judge/         JudgeTaskService、JudgeResultService、JudgeLeaseReaper、JudgeKeyService、JudgeNodeService
+            └── ws/        WebSocket handler、session registry、dispatcher、active task、completed cache、cleanup
 ```
 
 `server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`JudgeProperties`、引擎、沙箱和输出比对属于 `judge-core`/`judge-agent`。
@@ -117,19 +122,21 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant Agent as Judge Agent
+    participant WS as JudgeWebSocketHandler
     participant API as InternalJudgeController
     participant TS as JudgeTaskService
     participant RS as JudgeResultService
     participant DB as MySQL
     participant E as IsolateJudgeEngine
 
-    Agent->>API: POST /internal/judge/tasks/claim
-    API->>TS: claim(keyId, nodeId, languages)
-    TS->>TS: pendingQueue.pollFirst()
-    TS->>DB: UPDATE submissions SET JUDGING, claim_token, lease_expires_at WHERE id=? AND status='PENDING'
+    Agent->>WS: WS 握手 + hello
+    WS->>DB: upsert judge_nodes ONLINE
+    WS-->>Agent: hello_ack
+    WS->>TS: 从 pendingQueue 取候选，CAS claim
+    TS->>DB: UPDATE submissions SET JUDGING, claim_token ...
     alt CAS 更新 1 行
         TS->>TS: buildTask（事务外）
-        TS-->>Agent: JudgeTask + testcaseRefs + languageConfig
+        WS-->>Agent: task(JudgeTask + testcaseRefs + languageConfig)
     else CAS 更新 0 行
         TS->>TS: 丢弃陈旧候选 id
     end
@@ -141,23 +148,29 @@ sequenceDiagram
         end
     end
     Agent->>E: 编译 → 逐测试点运行 → 判定
-    Agent->>API: POST /tasks/{id}/heartbeat（长任务续租）
-    Agent->>API: POST /tasks/{id}/result
-    API->>RS: apply(claimToken, JudgeResult)
+    loop 每个完成的测试点
+        Agent->>WS: case_progress(ordinal, status, time, memory)
+        WS->>WS: 更新内存进度，延长租约
+    end
+    Agent->>WS: task_result(JudgeResult)
+    WS->>RS: apply(submissionId, claimToken, JudgeResult)
     RS->>DB: 条件更新 submissions + submission_cases
+    WS-->>Agent: task_result_ack(success)
     Note over RS,DB: 结果事务提交后，ACCEPTED 结果由 AFTER_COMMIT 监听器在独立事务中 accepted_count + 1
 ```
 
-- **队列 + CAS 领取**：claim 候选来自内存 `PendingSubmissionQueue`，`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定最终归属；陈旧 id 影响 0 行后丢弃。
-- **启动恢复**：启动时只处理租约已过期的 `JUDGING`，再扫描 `PENDING` 重建队列；未过期任务留给 reaper，队列 ready 前 claim 返回空。
-- **单实例前提**：主服务器只能运行一个 claim/reaper/启动恢复实例；多实例需要 leader lock 和共享队列，当前未实现。
-- **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `5`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会先发心跳或 claim。
+- **队列 + CAS 领取**：dispatcher 的候选来自内存 `PendingSubmissionQueue`，`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定最终归属；陈旧 id 影响 0 行后丢弃。
+- **发送成功后登记租约**：WS `task` 发送成功才在 `JudgeActiveTaskRegistry` 登记 active task；发送失败释放 DB claim 并放回队列。
+- **启动恢复**：启动时重排**所有** `JUDGING`（内存租约已丢失），再扫描 `PENDING` 重建队列；队列 ready 前不下发任务。运行期每 30 秒对账一次 `PENDING`。
+- **单实例前提**：主服务器只能运行一个 dispatcher/reaper/启动恢复实例；WS session、租约和队列都在内存，多实例需要粘性会话和共享状态，当前未实现。
+- **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `6`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会建立 WS。
 - **短事务**：每个 claim 的 `markClaimed` 和结果落库都是短事务；`buildTask` 在 claim 事务外读取 testcase manifest，判题过程不持有数据库连接。
 - **测试数据缓存**：Agent 按 `problemId + testcaseId` 缓存单个测试用例 ZIP，用 `testcaseRefs[].sha256` 判断是否失效；主服务器不主动推送缓存失效通知。
-- **过期回收**：`JudgeLeaseReaper` 把过期租约重新变回 `PENDING` 并入队；达到 `max-attempts` 后判 `SYSTEM_ERROR`。
-- **幂等**：同一 `claim_token` 的重复结果返回成功但不重复写；不同 token 的迟到结果返回 `409`。
+- **过期回收**：`JudgeLeaseReaper` 扫描内存过期租约，把任务重新变回 `PENDING` 并入队；达到 `max-attempts` 后判 `SYSTEM_ERROR`。
+- **断线重排**：WS 关闭/心跳超时会立即重排该连接或节点的任务，不等租约到期。
+- **幂等**：同一 `claim_token` 的重复结果在 `task_result_ack` 中返回成功但不重复写；不同 token 的迟到结果返回 `success=false, code=1005`。
 - **fail-fast**：某个测试点失败后不再执行后续测试点，节省机器资源。
-- **主服务器不执行用户代码**：server 不包含本地判题引擎或 worker，只接收 claim/result 并落库。
+- **主服务器不执行用户代码**：server 不包含本地判题引擎或 worker，只接收 WS 进度/结果并落库。
 
 ## 6. 权限模型
 
@@ -171,6 +184,7 @@ sequenceDiagram
 | 编辑 / 删除题目 | ❌ | ❌ | ✅ | ✅ |
 | 提交代码 | ❌ | ✅ | ✅ | ✅ |
 | 查看提交记录（公开列表/详情，不含代码） | ✅ | ✅ | ✅ | ✅ |
+| 查看实时逐点进度（progress 接口） | ✅ | ✅ | ✅ | ✅ |
 | 查看隐藏测试点 | ❌ | ❌ | ✅ | ✅ |
 | 查看未发布题目详情 | ❌ | ❌ | ✅ | ✅ |
 | 查看他人提交的代码 | ❌ | ❌ | 自己题目的提交 | ✅ |
@@ -186,10 +200,10 @@ sequenceDiagram
 
 - 密码：BCrypt（strength 10），只存哈希；登录失败统一提示"用户名或密码错误"。
 - JWT：HS256，密钥必须 ≥ 32 字节（启动时校验，太短直接启动失败）；默认 7 天过期；校验 `iss` 与签名。
-- 隐藏数据：测试点内容、他人代码、编译信息都不出现在公共响应里（详见 [前端 API 文档](../api/frontend/README.md)）。
+- 隐藏数据：测试点内容、他人代码、编译信息都不出现在公共响应里（详见 [前端 API 文档](../api/frontend/README.md)）。逐点结果是例外：progress 接口对所有调用方公开 `cases` 和 `message`；详情接口仍按身份隐藏。
 - 判题：在独立 Judge Agent 的 Isolate 沙箱内编译与运行（独立 box、cgroup 限制、CPU/墙钟/内存/文件大小/进程数）；主服务器不执行用户代码。详见 03-judge.md。
-- 判题 Agent 认证：管理员创建的 API key；数据库只存 SHA-256 hash；`/internal/judge/**` 使用独立认证过滤器，不接触用户 JWT。
-- 判题 Agent 网络：只需要出站访问主服务器内部 API，不需要公网入站端口，也不连接 MySQL。
+- 判题 Agent 认证：管理员创建的 API key；数据库只存 SHA-256 hash；`/internal/judge/**`（含 `/internal/judge/ws` 握手）使用独立认证过滤器，不接触用户 JWT。禁用/删除 key 会关闭已有 WS 连接。
+- 判题 Agent 网络：只需要出站访问主服务器的 HTTP 与 WS，不需要公网入站端口，也不连接 MySQL；跨不可信网络必须使用 HTTPS/WSS。
 - SQL：全部使用 MyBatis `#{}` 预编译参数，动态排序字段不来自用户输入，无拼接注入面。
 - CORS：默认只放行 `http://localhost:5173`，通过 `IOJ_CORS_ORIGINS` 配置。
 - 错误响应：不返回堆栈与 SQL，只返回 `code` + 可读消息。
@@ -199,11 +213,12 @@ sequenceDiagram
 | 决策 | 原因 | 代价 / 何时改 |
 | --- | --- | --- |
 | 主服务器与判题 Agent 分离 | 判题峰值不抢 Web/数据库 CPU；判题机可横向扩展 | 多一个进程和内部网络；需要 key、租约和结果幂等 |
-| 判题 Agent 主动拉取 | 判题机可以位于 NAT/内网，不需要入站端口 | 空闲时有轮询开销；当前用退避控制，量大再改长轮询 |
-| 数据库持久化 + 内存待判队列 | 少一个组件，数据库仍是事实来源，队列负责顺序与去重 | 仅支持单主服务器；重启需要启动恢复，量大多实例需共享队列/MQ |
+| 判题 Agent 使用出站 WS 长连接 | 服务端可主动下发任务和逐点进度，去掉 DB 心跳写；判题机仍位于 NAT/内网，不需要入站端口 | 需要 WS 握手/重连/心跳；主服务器只能单实例或做粘性会话 + 共享状态 |
+| 数据库持久化 + 内存待判队列 | 少一个组件，数据库仍是事实来源，队列负责顺序与去重 | 仅支持单主服务器；重启需要启动恢复；30 秒对账兜底 |
+| 租约/进度内存化 | 每个测试点不写 DB，progress 轮询 0 次 DB | 重启丢失进度；断线/重启需要重排；completed 只保留 1 分钟 |
 | 测试数据存本地文件仓库 | 不占数据库、单测试用例 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
-| 提交异步、前端轮询 | 无需 WebSocket | 前端每隔 800-1000 ms 查一次详情即可 |
+| 提交异步、前端轮询 progress | 前端无需 WebSocket；批量接口只读内存 | 每 500-1000 ms 轮询 progress，终态后查详情；completed 只保留 1 分钟 |
 | 输出比对按逐行 token 比较，只忽略行尾空格与文末空行 | 减少"格式错误"类无效 WA | 需要严格/自定义判定的题，作者上传 C++ 判题器（Special Judge，见 03-judge.md §9） |
 
 默认比较按行、按单个空格拆 token；只忽略行尾空格和文末空行，行首/行中空格、Tab 和行数都敏感。完整规则见 [自定义判题器](08-special-judge.md)。

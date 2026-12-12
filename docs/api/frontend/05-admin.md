@@ -523,8 +523,8 @@ scope 是 OJ 平台/比赛的共享字典，外部题用它分类；所有本地
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data[].enabled` | boolean | 禁用后不得 claim/result |
-| `data[].lastUsedAt` | string / null | 最近一次成功领取到任务的时间；空轮询不刷新 |
+| `data[].enabled` | boolean | 禁用后现有 WS 连接会关闭，且无法再建立新连接或下发任务 |
+| `data[].lastUsedAt` | string / null | 最近一次成功下发任务的时间；没有任务下发不会刷新 |
 | `data[].expiresAt` | string / null | 过期时间 |
 
 列表不返回明文 key 或哈希。
@@ -568,7 +568,8 @@ scope 是 OJ 平台/比赛的共享字典，外部题用它分类；所有本地
 
 **行为说明**
 
-- 禁用/删除 key 后，该节点不得继续领取任务或回报结果；未完成任务的租约到期后由主服务器回收。
+- 禁用/删除 key 会立即关闭该 key 的所有 WS 连接，并立即重排该连接上的任务：未达到最大尝试次数回到 `PENDING`，达到上限改判 `SYSTEM_ERROR`；不需要等内存租约到期。
+- key 过期不是事件触发，而是在 WS 心跳检查时关闭连接（默认每 15 秒检查一次），最迟约一个检查周期生效。
 - 删除 key 会同时删除对应判题节点记录；历史提交仍保留，只是不再关联该 key。
 - key 丢失时直接删除并重新创建，不得尝试找回明文。
 - 一个判题节点建议使用一个独立 key。
@@ -605,16 +606,18 @@ scope 是 OJ 平台/比赛的共享字典，外部题用它分类；所有本地
 | `data[].hostname` | string / null | 主机名 |
 | `data[].version` | string / null | Agent 版本 |
 | `data[].languages` | array | Agent 上报的语言能力 |
-| `data[].maxConcurrency` / `runningTasks` | integer | 最大并发 / 最近一次心跳上报的运行数 |
+| `data[].maxConcurrency` / `runningTasks` | integer | 最大并发 / 服务端内存中的在途任务数；在线时来自 WS session，不信任 Agent 上报 |
 | `data[].isolateVersion` | string / null | Agent 上报的 Isolate 版本；当前 Agent 默认上报 `null` |
-| `data[].status` | string | `ONLINE` / `OFFLINE` |
-| `data[].lastHeartbeatAt` | string / null | 最近心跳时间 |
+| `data[].status` | string | `ONLINE` / `OFFLINE`；在线由 WS 连接驱动 |
+| `data[].lastHeartbeatAt` | string / null | 在线时由管理接口显示查询时刻；离线时为最后连接建立/断开时间 |
 
 **行为说明**
 
-- `OFFLINE` 表示超过 `node-offline-seconds` 没有心跳；任务不会立即丢弃，等租约过期后由主服务器回收。
-- 节点由 Agent 首次 claim 或节点心跳自动注册；一个 key 只能绑定一个 `nodeId`。
-- 节点列表只读，没有手动上下线接口。
+- 节点在 WS `hello` 成功后注册为 `ONLINE`；连接关闭或超过 `node-offline-seconds` 没有任何入站 WS 消息（包括 `pong`）后变 `OFFLINE`。
+- 节点断开/心跳超时会立即重排该节点的任务；未达到最大尝试次数回到 `PENDING`，达到上限改判 `SYSTEM_ERROR`。
+- `judge_nodes.running_tasks` 不再在任务执行期间更新；数据库值通常为 0，运行中数量以本接口的内存叠加值为准。
+- 节点由 Agent WS `hello` 自动注册；一个 key 只能绑定一个 `nodeId`。
+- 节点列表只读，没有手动上下线接口；需要让节点下线时，禁用/删除对应 key 或停止 Agent。
 
 ## 相关文档
 

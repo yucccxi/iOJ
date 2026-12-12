@@ -1,6 +1,6 @@
 # 提交与评测
 
-本文说明提交代码、提交列表和提交详情接口，以及评测状态与逐测试点结果的可见性，读者为前端与外部调用方。判题机的调度与沙箱细节见 [判题设计](../../server/03-judge.md)。
+本文说明提交代码、提交列表、提交详情、实时评测进度接口，以及评测状态与逐测试点结果的可见性，读者为前端与外部调用方。判题机的调度与沙箱细节见 [判题设计](../../server/03-judge.md)。
 
 > 返回目录：[前端 API 索引](README.md)
 
@@ -66,10 +66,10 @@
 
 **行为说明**
 
-- 评测是异步的：接口返回只代表“已提交成功”，请轮询提交详情，直到状态不再是 `PENDING` / `JUDGING`。
+- 评测是异步的：接口返回只代表“已提交成功”。实时逐点进度请轮询 `GET /submissions/progress`；终态后再调用详情接口获取完整详情。
 - 主服务器只负责任务调度：没有在线 Agent 时，提交会保持 `PENDING`，不会在 server 上本地执行。
 - 重复点击会创建多条提交，前端必须做提交按钮防重复。
-- 提交者本人、题目作者、管理员可以查看代码与逐点结果；其他调用方在详情中看到 `code=null`、`cases=[]`。
+- 详情接口中，提交者本人、题目作者、管理员可以查看代码与逐点结果；其他调用方看到 `code=null`、`cases=[]`。progress 接口的逐点结果对所有调用方公开，见第 4 节。
 - 提交目前没有用户级频率限制，不保证幂等。
 
 ## 2. 提交列表
@@ -153,6 +153,8 @@
 | `code` | 源代码 | `null` |
 | `compileMessage` / `judgeMessage` | 正常返回 | `null` |
 | `cases` | 逐点结果 | `[]` |
+
+> 上表只适用于提交详情接口。`GET /submissions/progress` 的逐点结果和 `message` 对所有调用方公开；详情接口的隐藏规则本次未改。
 
 **本人 / 题目作者 / 管理员看到的响应**
 
@@ -262,12 +264,88 @@
 - `judgeMessage` 非 `null` 不代表提交失败，AC 也可能有值；判断结果以 `status` 为准。
 - `code`、`compileMessage`、`judgeMessage`、`cases` 的隐藏只按身份判断，不按题目可见性判断。
 
-## 4. 评测状态
+## 4. 实时评测进度
+
+`GET /api/v1/submissions/progress?ids=500,501` ｜ 公开
+
+批量读取内存中的评测进度，用于在判题过程中实时显示已完成的测试点。接口**只读内存，不访问数据库**；不在 active / completed / pending 内存结构中的 id 不会出现在 `items` 中。
+
+**查询参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `ids` | integer[] | 否 | 提交 id，逗号分隔或重复 query 参数；去重后最多 100 个。缺失或空值返回 `items=[]` |
+
+**成功响应**
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "items": [
+      {
+        "submissionId": 500,
+        "status": "JUDGING",
+        "executedCases": 2,
+        "totalCases": 10,
+        "timeUsedMs": 12,
+        "memoryUsedKb": 2048,
+        "cases": [
+          {
+            "ordinal": 1,
+            "status": "ACCEPTED",
+            "timeUsedMs": 3,
+            "memoryUsedKb": 2048,
+            "message": "congratulations!"
+          },
+          {
+            "ordinal": 2,
+            "status": "ACCEPTED",
+            "timeUsedMs": 12,
+            "memoryUsedKb": 2048,
+            "message": "congratulations!"
+          }
+        ],
+        "updatedAt": "2026-12-11T21:00:02"
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `data.items[].submissionId` | integer | 提交 id |
+| `data.items[].status` | string | `PENDING` / `JUDGING` / 终态 |
+| `data.items[].executedCases` | integer | 已完成的测试点数 |
+| `data.items[].totalCases` | integer / null | 本次任务测试点总数；active 和 completed 有值，PENDING 为 `null` |
+| `data.items[].timeUsedMs` / `memoryUsedKb` | integer / null | 当前进度；active 取已完成测试点的最大值，completed 取终态结果；未知时为 `null` |
+| `data.items[].cases` | array | 已完成的逐点结果，按 `ordinal` 升序；PENDING 为 `[]`；每项含 `ordinal/status/timeUsedMs/memoryUsedKb/message`；对所有调用方公开 |
+| `data.items[].updatedAt` | string / null | active 为任务下发/最近一次进度时间；completed 为 `completedAt`；PENDING 为 `null` |
+
+**失败情况**
+
+| HTTP | 错误码 | 触发条件 |
+| --- | --- | --- |
+| 400 | `1000` | 去重后 id 超过 100 个；参数类型错误 |
+
+**行为说明**：
+
+- 公开接口，无需登录；携带无效 token 也按匿名处理，不返回 `401`。
+- 只读内存，零数据库查询；不要用该接口判断提交是否存在。
+- 不在 active/completed/pending 内存中的 id 不返回，不会让整批失败。
+- 已完成提交在内存保留 1 分钟（默认 `completed-progress-retention-ms=60000`），之后该 id 从 `items` 消失；前端应停止 progress 轮询并改用详情接口。
+- 任务被重排后，active 进度删除，id 回到 pending queue；下一次轮询会看到 `PENDING`。
+- 响应带 `Cache-Control: no-store`。
+- 现有 `GET /submissions/{id}` 仍按提交者/题目作者/管理员隐藏 `cases`；本接口的公开策略与详情接口暂时不同。
+
+## 5. 评测状态
 
 | `status` | 含义 | 是否终态 |
 | --- | --- | --- |
-| `PENDING` | 已提交，等待在线 Agent 领取；Agent 不在线时保持此状态 | 否 |
-| `JUDGING` | Agent 已领取并持有租约 | 否 |
+| `PENDING` | 已提交，等待在线 Agent；Agent 不在线时保持此状态 | 否 |
+| `JUDGING` | 已通过 WebSocket 下发给 Agent，主服务器内存中持有租约 | 否 |
 | `ACCEPTED` | 全部测试点通过 | 是 |
 | `WRONG_ANSWER` | 输出与期望不一致，或判题器返回 1/2 | 是 |
 | `TIME_LIMIT_EXCEEDED` | 超过 CPU/墙钟限制 | 是 |
@@ -276,27 +354,33 @@
 | `RUNTIME_ERROR` | 非零退出码或被信号终止 | 是 |
 | `COMPILATION_ERROR` | 编译失败或编译超时 | 是 |
 | `CHECKER_ERROR` | 题目自带判题器编译失败、超时、崩溃或返回非法退出码；系统侧问题 | 是 |
-| `SYSTEM_ERROR` | 题目/测试点/语言/沙箱/租约异常 | 是 |
+| `SYSTEM_ERROR` | 题目/测试点/语言/沙箱/租约异常；断线重排达到最大尝试次数、启动恢复超次数也归入此状态 | 是 |
+
+> progress 的 `PENDING/JUDGING` 来自内存队列/active registry，终态来自 completed cache（最多保留 1 分钟）；提交详情、列表和按状态筛选始终以数据库为准。
 
 服务端不再返回 `statusText`；状态中文文案由前端按 `status` 自行映射。
 
 建议配色：`ACCEPTED` 绿色；`WRONG_ANSWER` / `TIME_LIMIT_EXCEEDED` / `RUNTIME_ERROR` / `COMPILATION_ERROR` 红色；`PENDING` / `JUDGING` 灰色；`CHECKER_ERROR` / `SYSTEM_ERROR` 橙色并提示稍后重试。
 
-## 5. 轮询评测结果
+## 6. 轮询评测结果
 
 ```js
 const BASE = "http://localhost:8080/api/v1";
 
 async function waitForJudge(id, token, onUpdate) {
-  for (let i = 0; i < 60; i += 1) {
-    const response = await fetch(`${BASE}/submissions/${id}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }).then((r) => r.json());
+  for (let i = 0; i < 120; i += 1) {
+    const body = await fetch(`${BASE}/submissions/progress?ids=${id}`).then((r) => r.json());
+    const item = body.data.items.find((entry) => entry.submissionId === id);
 
-    const data = response.data;
-    onUpdate?.(data);
+    if (item) {
+      onUpdate?.(item);
+      if (!["PENDING", "JUDGING"].includes(item.status)) {
+        return fetch(`${BASE}/submissions/${id}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        }).then((r) => r.json()).then((r) => r.data);
+      }
+    }
 
-    if (!["PENDING", "JUDGING"].includes(data.status)) return data;
     await new Promise((resolve) => setTimeout(resolve, 800));
   }
   throw new Error("评测时间较长，请稍后到“我的提交”查看");
@@ -305,8 +389,10 @@ async function waitForJudge(id, token, onUpdate) {
 
 轮询建议：
 
-- 间隔 800-1000 ms，最多 30-60 秒；超时后提示用户到提交列表查看。
-- 不得并发轮询同一条提交；页面隐藏时暂停。
+- 每 500-1000 ms 调 `GET /submissions/progress?ids=...`；可一次传多个 id（去重后最多 100 个），不要逐条轮询。
+- 只轮询仍处于 `PENDING` / `JUDGING` 的 id；item 进入终态后停止该 id 的 progress 轮询，再调详情接口拿代码、编译信息和最终 `cases`。
+- id 暂时不在 `items` 中不代表提交不存在或失败：新提交可能尚未入队，已完成超过 1 分钟的 id 也会消失。不要立即报错；超时后查详情接口确认。
+- 不得并发轮询同一批 id；页面隐藏时暂停。
 - 收到 `CHECKER_ERROR` / `SYSTEM_ERROR` 不得提示“代码错误”，必须提示评测侧问题并建议稍后重试。
 
 ## 相关文档

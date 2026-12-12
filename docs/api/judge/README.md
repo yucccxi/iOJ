@@ -1,33 +1,43 @@
 # 内部判题 API 索引
 
-本文面向判题 Agent 与后端开发人员，说明主服务器与判题 Agent 之间的内部 HTTP 协议：启动配置、节点心跳、任务领取、租约续期、测试数据下载、结果回报和任务释放。它**不是**面向前端或公网用户的接口。
+本文面向判题 Agent 与后端开发人员，说明主服务器与判题 Agent 之间的内部协议（v6）：启动配置、WebSocket 连接与节点注册、任务下发、逐点进度、结果回报、释放/取消和测试数据下载。它**不是**面向前端或公网用户的接口。
 
 > 返回目录：[API 通用约定](../README.md) ｜ [文档总索引](../../README.md)
 
-> **内部接口**：仅供内部调用方使用，不得暴露到公网或写进公开调用示例。生产部署必须使用内网地址、VPN 或限制来源 IP；不得给公网 Nginx 增加 `/internal/judge/` 的转发。
+> **内部接口**：仅供内部调用方使用，不得暴露到公网或写进公开调用示例。生产部署必须使用内网地址、VPN 或限制来源 IP；不得给公网 Nginx 增加 `/internal/judge/` 或 `/internal/judge/ws` 的转发。
 
 ## 1. 文档
 
 | 文档 | 内容 |
 | --- | --- |
-| [内部判题 API](01-internal-api.md) | 认证、协议版本、7 个接口的请求/响应、数据模型、时序、错误与重试 |
+| [内部判题 API](01-internal-api.md) | 认证、协议版本、2 个 HTTP 接口、WebSocket 消息、数据模型、时序、错误与重试 |
 
 判题状态机、Isolate 参数和语言配置的解释见 [判题设计](../../server/03-judge.md)；Agent 的部署与排障见 [判题 Agent 部署与运维](../../server/07-judge-agent.md)。
 
-## 2. 与前端 API 的区别
+## 2. 协议组成
+
+| 平面 | 传输 | 职责 |
+| --- | --- | --- |
+| 配置 | HTTP `GET /internal/judge/config` | Agent 启动时拉取协议版本、语言、探针命令 |
+| 测试数据 | HTTP `GET /internal/judge/tasks/{id}/testcases/{testcaseId}` | 下载单个 testcase ZIP |
+| 调度/进度/结果 | WebSocket `/internal/judge/ws` | 节点注册、任务下发、逐点进度、终态结果、释放、取消、心跳 |
+
+WS 使用 `{ "type": "...", "payload": {...} }` 信封，不使用 HTTP 的 `{ code, message, data }`。只有 HTTP 接口和 testcase 下载失败仍返回统一 JSON 错误信封；WS 的失败通过 `error` 消息、`task_result_ack` 或 `task_cancelled` 表达。
+
+## 3. 与前端 API 的区别
 
 | 项 | 前端 API | 内部判题 API |
 | --- | --- | --- |
-| 前缀 | `/api/v1` | `/internal/judge` |
+| 前缀 | `/api/v1` | `/internal/judge`（HTTP） / `/internal/judge/ws`（WS） |
 | 凭据 | 用户 JWT | 管理员创建的 judge key |
 | 角色 | `USER` / `ADMIN` | `JUDGE` |
-| 响应 | `{ code, message, data }` | 同样是 `{ code, message, data }`，但 `data` 是内部 DTO |
+| 响应 | `{ code, message, data }` | HTTP 同上；WS 为 `{ type, payload }` |
 | 暴露范围 | 可公网 | 仅判题网络 |
-| 版本 | `/api/v1` | `ProtocolVersion.CURRENT`，当前 `5` |
+| 版本 | `/api/v1` | `ProtocolVersion.CURRENT`，当前 `6` |
 
 两类凭据不得混用：用户 JWT 不得访问 `/internal/judge/**`，judge key 也不得访问 `/api/v1/**`。
 
-## 3. 一次调用的生命周期
+## 4. 一次连接的生命周期
 
 ```mermaid
 sequenceDiagram
@@ -36,42 +46,37 @@ sequenceDiagram
     participant DB as MySQL
 
     A->>S: GET /internal/judge/config
-    S-->>A: protocolVersion / requiredLanguages / probeCommands
+    S-->>A: protocolVersion=6 / requiredLanguages / probeCommands
     A->>A: 校验协议版本与全部工具链
-    A->>S: POST /internal/judge/nodes/heartbeat
-    S->>DB: upsert judge_nodes
-    S-->>A: offlineSeconds
-    loop 有空闲并发时
-        A->>S: POST /internal/judge/tasks/claim
-        S->>DB: 内存队列取候选 + UPDATE ... WHERE id=? AND status='PENDING'（CAS）
-        S-->>A: tasks[]（含 problemId / testcaseRefs）
-        A->>A: 逐个比对 testcaseId.sha256 与 ref.sha256
-        opt 缓存缺失或哈希不一致
-            A->>S: GET /tasks/{id}/testcases/{testcaseId}?claimToken=...&sha256=...
-            S-->>A: ZIP（<random>.in / <random>.out）
-        end
-        A->>A: 编译 + 逐测试点运行
-        A->>S: POST /tasks/{id}/heartbeat（长任务续租）
-        S-->>A: leaseSeconds / cancel
-        A->>S: POST /tasks/{id}/result
+    A->>S: WS 握手 Authorization: Bearer <key>
+    S-->>A: 101 Switching Protocols
+    A->>S: hello(nodeId, languages, maxConcurrency)
+    S->>DB: upsert judge_nodes ONLINE
+    S-->>A: hello_ack(initialLeaseMs, pingIntervalMs, ...)
+    loop 有任务且有空闲并发
+        S-->>A: task(JudgeTask)
+        A->>A: 下载/校验 testcase，编译，逐点运行
+        A->>S: case_progress(ordinal, status, time, memory)
+        A->>S: task_result(JudgeResult)
         S->>DB: 条件更新 + 逐点结果（幂等）
-        S-->>A: ok
+        S-->>A: task_result_ack(success=true)
     end
 ```
 
-Agent 不连接 MySQL，也不持有用户 JWT；它只需要出站访问主服务器的内部 API。
+Agent 不连接 MySQL，也不持有用户 JWT；它只需要出站访问主服务器的 HTTP 与 WS。断线后 Agent 取消本地任务，服务端立即重排该连接的任务；重连后只接收新任务。
 
-## 4. 关键约定
+## 5. 关键约定
 
-- **认证**：`Authorization: Bearer <judge-key>`。key 只在创建时返回一次，数据库只存 SHA-256 哈希。
-- **协议版本**：当前 `5`；v2 起测试数据 bundle 必须是 ZIP（旧 JSON bundle 已移除），v3 增加 `JudgeTask.problemId` 和 `bundleSha256`，v4 删除恒为空的 `testcases` 和冗余的 `testcaseBundleUrl`，v5 改为 `testcaseRefs`，Agent 按 `problemId + testcaseId` 逐个下载并校验每个测试用例的 SHA-256。
-- **语言覆盖**：claim 请求的 `languages` 必须覆盖主服务器当前配置的全部语言；缺少时返回 `409` 并在消息中列出缺失语言。该行为不改变请求/响应字段，OpenAPI schema 无需变更。
-- **任务租约**：claim 返回 `claimToken` 与 `leaseSeconds`；Agent 用心跳续租，过期后主服务器重新排队。
-- **幂等**：同一 `claimToken` 重复回报结果返回成功但不重复写；旧 token 的迟到结果返回 `409`。
+- **认证**：`Authorization: Bearer <judge-key>`。key 只在创建时返回一次，数据库只存 SHA-256 哈希；禁用/删除 key 会主动关闭已有 WS 连接。
+- **协议版本**：当前 `6`；v2-v5 逐步把测试数据改为单测试点 ZIP/`testcaseRefs`，v6 删除 HTTP claim/heartbeat/result/release，新增 WS 控制面并把租约/逐点进度迁到内存。
+- **语言覆盖**：`hello.languages` 必须覆盖主服务器当前配置的全部语言；缺少时 `error` 并关闭连接。
+- **任务租约**：只在主服务器内存；初始 20 秒，每个 `case_progress` 延长到 `now + 2×有效时限 + 10s`，不缩短已有 deadline。Agent 不需要 `leaseSeconds`，也没有任务心跳接口。
+- **逐点进度**：`case_progress` 只改内存，不写数据库；进度可能因断线丢失，最终结果以 `task_result` 为准。
+- **幂等/fencing**：同一 `claimToken` 重复 `task_result` 幂等成功；旧 token 返回 `task_result_ack(success=false, code=1005)`；testcase 下载仍用 HTTP 409 表示任务失效。
 - **失败即停**：引擎在第一个失败测试点停止，`cases` 可能少于测试点总数。
-- **内部错误**：与前端 API 使用同一套错误码；`409` 通常表示租约已失效/任务被重领。
+- **内部错误**：HTTP 与前端 API 使用同一套错误码；WS ack 使用相同业务码，但不带 HTTP 状态。
 
-## 5. 相关文档
+## 6. 相关文档
 
 - [内部判题 API](01-internal-api.md)
 - [判题设计](../../server/03-judge.md)

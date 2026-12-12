@@ -13,7 +13,7 @@
 | 类别 | 目录 | 启动的进程 | 外部依赖 | 覆盖内容 |
 | --- | --- | --- | --- | --- |
 | 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、限额、权限矩阵、OpenAPI |
-| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | 内部协议、claim、租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
+| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
 | 压力 | `stress/` | server | MySQL | 热点读接口、提交突发、验证码/限流并发 |
 
 压力组还包含 `judge/test_token_comparison_concurrency.py`：文件位于 `judge/`，标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`stress/` 目录本身只启动 server。
@@ -30,7 +30,7 @@
 ```text
 server-tests/
 ├── api/                  # 公开 HTTP API、数据库、OpenAPI、权限矩阵
-├── judge/                # 内部协议、Agent、Isolate、缓存、租约、恢复、并发
+├── judge/                # WS 协议、Agent、Isolate、缓存、内存租约、进度、恢复、并发
 ├── stress/               # 提交突发、热点接口、限流压力
 ├── support/              # MySQL/进程/HTTP/SMTP/数据工厂等测试基础设施
 ├── conftest.py           # 会话级 fixture
@@ -42,7 +42,7 @@ server-tests/
 | 路径 | 职责 |
 | --- | --- |
 | `api/` | 通过公开 API 和数据库验证接口契约、权限和状态；不启动 Agent |
-| `judge/` | 验证内部判题协议、Agent 启动、claim/租约/队列、缓存和真实 Isolate 判题 |
+| `judge/` | 验证 WS 判题协议、Agent 启动、任务下发/内存租约/队列、逐点进度、缓存和真实 Isolate 判题 |
 | `stress/` | 用线程并发验证热点接口、提交突发和限流；不启动 Agent |
 | `support/` | 启动/停止进程、管理 MySQL、封装 HTTP、构造测试数据、捕获邮件和验证码 |
 | `conftest.py` | 建立会话级 MySQL、假 SMTP、`ServerFactory` 和常用 fixture |
@@ -61,6 +61,7 @@ server-tests/
 | `support/smtp.py` | 进程内 `aiosmtpd` 捕获邮件，支持按收件人等待邮件和读取验证码 |
 | `support/captcha.py` / `support/email_flow.py` | 插入已知答案的图形验证码，驱动邮箱验证码和找回密码流程 |
 | `support/settings.py` / `support/proc.py` | 路径、环境变量、测试数据库命名、自由端口和带日志的子进程管理 |
+| `support/ws.py` | `JudgeWs` 同步 WS 客户端：connect/hello/wait_task/progress/result/ack/release/close，并自动回应服务端 `ping`；依赖 `pyproject.toml` 中的 `websockets>=15.0` |
 
 关键脚本：
 
@@ -70,11 +71,14 @@ server-tests/
 | `api/test_auth.py`、`test_jwt.py`、`test_captcha.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、图形/邮箱验证码、找回密码 |
 | `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交、管理员、限额、权限矩阵、启动 |
 | `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
-| `judge/test_internal_protocol.py` | claim、测试用例下载与 SHA-256、心跳、结果回报、重复回报、release、鉴权 |
+| `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release、鉴权 |
 | `judge/test_agent_bootstrap.py` | 工具链探测、缺少 Isolate 时拒绝启动（假 Isolate） |
-| `judge/test_claim_concurrency.py` | 并发 claim，确认无重复领取、无死锁 |
-| `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 租约回收、内存队列顺序/去重、server 重启后的 PENDING/租约恢复 |
-| `judge/test_judge_e2e.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、缓存刷新、命令行限额 |
+| `judge/test_claim_concurrency.py` | 20 个并发 WS 连接，确认同一提交不会重复下发、无死锁 |
+| `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 内存租约回收、队列顺序/去重、server 重启后重排所有 JUDGING 并恢复 PENDING |
+| `judge/test_progress_polling.py` | progress 公开逐点结果、纯内存过滤、completed 1 分钟清理、去重、100 个 id 上限 |
+| `judge/test_result_delete_race.py` | 结果上报与删除题目并发不死锁 |
+| `judge/test_judge_e2e.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、实时进度、缓存刷新、命令行限额 |
+| `api/test_admin_judge_access.py` | key 生命周期、WS 握手 401、key 禁用关闭连接、节点注册/离线 |
 | `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；无权限用户消息脱敏；多条 AC case 都有 message |
 | `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
 | `judge/test_token_comparison_concurrency.py` | 并发提交下 token message 隔离；位于 `judge/`，标记 `stress` / `isolate` / `slow` |
@@ -187,10 +191,12 @@ uv run pytest -m 'not e2e and not stress'
 | `captcha` / `email` | `false` | 是否启用图形验证码、邮箱验证码 |
 | `openapi` | `false` | 是否启用 `/v3/api-docs` |
 | `auto_publish` | `true` | 用户上传题目后是否直接发布 |
-| `lease_seconds` / `reaper_interval_ms` / `max_attempts` | `300` / `30000` / `3` | 判题租约、回收扫描间隔和最大尝试次数 |
+| `initial_lease_ms` / `lease_scan_interval_ms` / `progress_lease_extra_ms` | `20000` / `1000` / `10000` | 初始内存租约、租约扫描间隔、进度追加租约 |
+| `completed_progress_retention_ms` / `progress_cleanup_interval_ms` | `60000` / `10000` | completed progress 保留与清理间隔 |
+| `max_attempts` / `node_offline_seconds` | `3` / `90` | 最大下发次数、WS 无消息离线阈值 |
 | `max_testcase_bytes` / `max_code_length` / `max_testcases` | 不覆盖 | 测试点字节数、代码长度和测试点数量上限；`limits_server` 会显式收紧 |
 
-`support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、轮询和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录和额外 YAML / 环境变量。
+`support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、WS 连接/重连/ack 超时和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录和额外 YAML / 环境变量。
 
 ### 5.2 数据库隔离
 
@@ -220,11 +226,12 @@ uv run pytest -m 'not e2e and not stress'
 | `server_factory` | session | server 工厂，按需启动多个实例 |
 | `default_server` | session | 关闭图形/邮箱验证码的通用 server |
 | `auth_server` | session | 打开图形/邮箱验证码和 OpenAPI，SMTP 指向假服务 |
-| `lease_server` | session | 2 秒租约、250 毫秒 reaper、最大 3 次尝试 |
+| `lease_server` | function | 初始租约 2 秒、扫描间隔 250 毫秒、最大 3 次尝试 |
+| `progress_server` | session | 5 秒初始租约、200 毫秒扫描、completed 保留 1 秒、清理间隔 100 毫秒 |
 | `limits_server` | session | 测试点 64 字节、代码 32 字符、测试点最多 2 个 |
 | `review_server` | session | 关闭自动发布，用于审核和可见性 |
 | `captcha_limit_server` | session | 图形验证码限额 2 次/分钟、100 次/小时 |
-| `stress_server` | session | 长租约、低回收频率，供并发和压力用例使用 |
+| `stress_server` | function | 300 秒初始租约、30 秒扫描，供并发和压力用例使用 |
 | `queue_server` / `protocol_server` / `e2e_server` | session | 独立数据库的内部协议、队列和 e2e server |
 | `judge_agent` | session | 连接 `e2e_server` 的 agent，节点 `judge-e2e`，并发 2 |
 | `admin_token` | function | `default_server` 的管理员 token |
@@ -243,7 +250,7 @@ uv run pytest -m 'not e2e and not stress'
 | 标记 | 含义 | 依赖 |
 | --- | --- | --- |
 | `api` | 公开 HTTP API、数据库、OpenAPI、权限矩阵 | MySQL |
-| `judge` | 内部判题协议、Agent 启动、租约、队列、缓存 | MySQL；`judge/test_agent_bootstrap.py` 使用假 Isolate |
+| `judge` | WS 判题协议、Agent 启动、内存租约、逐点进度、队列、缓存 | MySQL；`judge/test_agent_bootstrap.py` 使用假 Isolate |
 | `e2e` | 真实 judge-agent + 真实 Isolate | MySQL、Isolate、编译工具 |
 | `stress` | 并发、吞吐、限流压力 | MySQL |
 | `isolate` | 需要可执行的 Isolate | 通常与 `e2e` 同时使用 |
@@ -296,7 +303,7 @@ uv run pytest -m stress
 uv run pytest api/test_openapi.py -q
 ```
 
-测试会启动启用 OpenAPI 的 server，比较 `/v3/api-docs` 与仓库文件，不一致时输出 DeepDiff。生成和测试都通过后，在同一次修改中更新 `docs/api/` 对应接口文档；不要通过放宽测试或删除断言来绕过。
+测试会启动启用 OpenAPI 的 server，比较 `/v3/api-docs` 与仓库文件，不一致时输出 DeepDiff。生成和测试都通过后，在同一次修改中更新 `docs/api/` 对应接口文档；不要通过放宽测试或删除断言来绕过。`openapi/ioj-api-v1.json` 已包含 `GET /api/v1/submissions/progress`；内部 HTTP/WS 接口由 `paths-to-exclude: /internal/**` 排除，不应出现在契约中。
 
 ### 7.4 数据库脚本
 

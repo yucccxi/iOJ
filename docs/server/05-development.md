@@ -13,7 +13,9 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 │   ├── Language
 │   ├── JudgeTask / JudgeTestcaseRef / JudgeLanguageConfig
 │   ├── JudgeResult / JudgeCaseResult
-│   ├── JudgeTaskClaimRequest / JudgeTaskClaimResponse
+│   ├── JudgeHello / JudgeHelloAck / JudgeCaseProgress
+│   ├── JudgeTaskResult / JudgeTaskResultAck / JudgeTaskCancelled / JudgeTaskRelease
+│   ├── JudgeWsMessage / JudgeWsMessageType / JudgePing / JudgePong / JudgeWsError
 │   ├── TestcaseBundleFormat
 │   └── ProtocolVersion
 ├── judge-core/              # 判题执行核心
@@ -26,9 +28,10 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 │   │                        DisabledAnswerChecker / AnswerCheckerFactory
 │   └── engine               JudgeEngine（接口）/ IsolateJudgeEngine
 ├── judge-agent/             # 独立判题进程
-│   ├── AgentRunner / AgentTaskMapper / AgentProperties
+│   ├── AgentRunner / AgentBootstrap / DefaultAgentBootstrap / AgentTaskMapper / AgentProperties
+│   ├── JudgeAgentWebSocketClient / JudgeAgentEvent
 │   ├── TestcaseCache / TestcaseZipReader
-│   └── HttpJudgeAgentClient
+│   └── HttpJudgeAgentClient（只保留 config/testcase 下载）
 ├── server-tests/            # Python + pytest 黑盒测试（api / judge / stress）
 └── server/                  # Web API + 数据库 + 调度
     └── me.iynotuo.judge
@@ -40,8 +43,10 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
         ├── problem          entity / mapper / service / controller / dto
         ├── testcase         TestcaseRepository / FileSystemTestcaseRepository / manifest / ZIP
         ├── submission       entity / mapper / service / controller / dto
-        └── judge            JudgeTaskService / JudgeResultService / JudgeLeaseReaper
-                             JudgeKeyService / JudgeNodeService
+        └── judge            JudgeTaskService / JudgeResultService / JudgeKeyService / JudgeNodeService
+            └── ws           JudgeWebSocketConfig / JudgeWebSocketHandler / JudgeSessionRegistry
+                             JudgeTaskDispatcher / JudgeActiveTaskRegistry / JudgeCompletedProgressCache
+                             JudgeConnectionHeartbeat / JudgeLeaseReaper / JudgeProgressCleanup
 ```
 
 `server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置。`server-tests` 是独立的 Python 测试工程，不参与 Maven 构建。
@@ -53,6 +58,7 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 | Controller | 参数绑定、`@Valid`、`@PreAuthorize`、把 `LoginUser` 传给 Service、包装 `ApiResponse` | 不写业务分支、不碰 Mapper |
 | Service | 事务边界、权限与领域校验、组装 VO | 不处理 HTTP 细节 |
 | Mapper | SQL（XML），入参是实体或 `Criteria`/`@Param` | 不含业务判断 |
+| Judge WS handler | 解析 `{type,payload}`、校验消息、管理连接生命周期 | 不直接写 SQL、不阻塞 WS 容器线程；DB/调度交给 Service |
 | judge-core/engine | 编排判题（编译 → 逐点运行 → 判定 → 聚合），返回 `JudgeOutcome` | 不直接写数据库（由 `JudgeResultService` 落库） |
 | judge-core/sandbox | 起进程、加限额、读回输出（`IsolateSandbox` 实现） | 不知道"答案""判定""提交" |
 | judge-core/answer | 判定一个测试点是否正确（文本比对 / 作者判题器） | 不知道沙箱命令行和引擎流程 |
@@ -151,7 +157,7 @@ ioj:
 
 - `schema.sql` 以 **MySQL 8** 为目标版本，`server-tests` 会在真实 MySQL 8 上执行它；建表语句不带 `ENGINE/CHARSET/COMMENT`，库级字符集由 `CREATE DATABASE ... utf8mb4` 指定。
 - 改表时同步更新 `schema.sql` 与 `02-database.md`。
-- 判题 claim 使用内存队列 + `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS，不使用 `PENDING` 范围的 `SELECT ... FOR UPDATE`，也无须 `SKIP LOCKED`。MySQL 默认隔离级别下的并发回归由 `server-tests/judge/test_claim_concurrency.py` 覆盖。
+- 判题 claim 使用内存队列 + `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS，不使用 `PENDING` 范围的 `SELECT ... FOR UPDATE`，也无须 `SKIP LOCKED`。claim SQL 不写 `lease_expires_at`；租约在 WS `task` 发送成功后登记到内存。并发回归由 `server-tests/judge/test_claim_concurrency.py`（并发 WS 连接）覆盖。
 - Mapper SQL 直接在 MySQL 8 上执行：`CAST(NULL AS BIGINT)` 会语法错误，需要占位空列时写 `NULL AS column_alias` 或 `CAST(NULL AS SIGNED)`；字符/整数类型可用 `CAST(NULL AS CHAR(n))` / `CAST(NULL AS INTEGER)`。测试会真实执行所有 mapper SQL。
 
 ## 6. 测试
@@ -209,7 +215,7 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 | 枚举写入数据库 | MyBatis 默认 `EnumTypeHandler` 存 `name()`，读取按名字映射，所以枚举改名等于要重建数据，**不得随意重命名** |
 | LocalDateTime | MyBatis 自动映射 `DATETIME`；Jackson 3 序列化为 ISO-8601，前端按字符串处理即可 |
 | 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，批量插入后需要按唯一键再查一次（参考 `ProblemService` 的样例批量写入） |
-| 事务 + 长任务 | `JudgeTaskService.claim` 和 `JudgeResultService.apply` 都使用短事务；Agent 在事务外执行判题。`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
+| 事务 + 长任务 | `JudgeTaskClaimer.claimOne` 的 CAS 和 `JudgeResultService.apply` 都使用短事务；`buildTask` 在 claim 事务外读取 testcase manifest，dispatcher 在 send 成功后登记内存租约。`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
 | 事务 + 抛异常 | 想让"失败也要留痕"的写入（例如验证码输错次数）不被外层事务回滚，必须走**另一个 Bean** 的 `@Transactional(propagation = REQUIRES_NEW)`（见 `EmailCodeAttemptRecorder`）。同一个类里自调用不会经过代理，`REQUIRES_NEW` 等于没写 |
 | 邮件 | `spring-boot-starter-mail` 只在设置了 `spring.mail.host` 时才会创建 `JavaMailSender`；`ioj.email-code.enabled=true` 的上下文必须有这个 Bean，否则启动即失败（有意的 fail-fast）。发信逻辑藏在 `EmailCodeSender` 接口后面，测试使用本地假 SMTP 服务接收邮件，不连真实邮箱 |
 
@@ -217,7 +223,7 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 
 - 4 空格缩进；类/方法命名用英文，注释与用户可见文案用中文。
 - 一个文件一个公开类；Controller 按资源聚合，不得按一个接口一个类的方式拆分。
-- 新增错误码加到 `ErrorCode`（业务号段：用户 2xxx、题目 3xxx、提交 4xxx）。
+- 新增错误码加到 `ErrorCode`（业务号段：用户 2xxx、题目 3xxx、提交 4xxx）。WS ack 复用同一套业务码，不新增 HTTP 状态映射。
 - 提交前先执行 `./mvnw -B -Dmaven.test.skip=true package`，再在 `server-tests` 下跑 `uv run pytest -m 'not e2e and not stress'`；改 SQL 时至少跑这组 API/judge 用例（测试会真实执行所有 mapper 和 `schema.sql`）；接口或 DTO 变更时按 §6.1 重新生成 OpenAPI 契约。
 - Git 提交信息建议：`feat(problem): 支持按标签筛选`、`fix(judge): 修复 Java 超时判定`。
 - 前端字段变更属于破坏性变更，需同步更新 [前端 API 文档](../api/frontend/README.md)。

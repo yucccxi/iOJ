@@ -32,7 +32,7 @@ docs/
 | [api/frontend/01-auth.md](api/frontend/01-auth.md) | 前端 | 图形验证码、邮箱验证码、注册/登录、找回密码、个人资料 |
 | [api/frontend/02-catalog.md](api/frontend/02-catalog.md) | 前端 | 统一题库搜索、语言/标签/scope 参考数据 |
 | [api/frontend/03-problems.md](api/frontend/03-problems.md) | 前端、出题者 | 题目详情/创建/编辑/删除、判题器、隐藏测试点 |
-| [api/frontend/04-submissions.md](api/frontend/04-submissions.md) | 前端 | 提交代码、提交列表/详情、评测状态、轮询示例 |
+| [api/frontend/04-submissions.md](api/frontend/04-submissions.md) | 前端 | 提交代码、提交列表/详情、实时逐点进度、评测状态、轮询示例 |
 | [api/frontend/05-admin.md](api/frontend/05-admin.md) | 前端、管理员 | 题目审核、用户角色/封禁、标签、scope、判题 key、判题节点 |
 | [api/frontend/06-reference.md](api/frontend/06-reference.md) | 前端 | 可能为 `null` 的字段、状态补充、常见现象与处理 |
 
@@ -41,7 +41,7 @@ docs/
 | 文档 | 读者 | 内容 |
 | --- | --- | --- |
 | [api/judge/README.md](api/judge/README.md) | Agent 开发、后端、运维 | 内部接口索引、与前端 API 的区别、生命周期、关键约定 |
-| [api/judge/01-internal-api.md](api/judge/01-internal-api.md) | Agent 开发、后端 | 认证、协议版本、配置/节点/claim/心跳/bundle/result/release、数据模型、租约与重试 |
+| [api/judge/01-internal-api.md](api/judge/01-internal-api.md) | Agent 开发、后端 | 认证、协议版本、config/testcase、WebSocket hello/task/progress/result、数据模型、内存租约与重试 |
 
 > **内部接口**：`/internal/judge/**` 仅供判题 Agent 使用，不得暴露到公网或写进公开调用示例。
 
@@ -83,7 +83,7 @@ docs/
 | --- | --- |
 | 前端开发 | [根 README](../README.md) 了解功能 → [API 通用约定](api/README.md) → [前端 API 索引](api/frontend/README.md) → 按页面跳转领域文档 |
 | 后端开发 | [后端总览](server/README.md) 跑起来 → [架构设计](server/01-architecture.md) → [数据库设计](server/02-database.md) → [判题设计](server/03-judge.md) → [开发指南](server/05-development.md) → [后端测试](server/10-testing.md) |
-| 判题机运维 | [部署与运维](server/04-deployment.md) → [Isolate 沙箱运维](server/06-isolate.md) → [判题 Agent 部署与运维](server/07-judge-agent.md) → [内部判题 API](api/judge/README.md) |
+| 判题机运维 | [部署与运维](server/04-deployment.md) → [Isolate 沙箱运维](server/06-isolate.md) → [判题 Agent 部署与运维](server/07-judge-agent.md) → [内部判题 API](api/judge/README.md)（含 WS 控制面与断线重连） |
 | 出题者 | [自定义判题器](server/08-special-judge.md) → [题目与测试数据 API](api/frontend/03-problems.md) |
 | 外部题库维护 | [外部题库同步](server/09-catalog-sync.md) → [数据库设计](server/02-database.md) |
 | 文档编写与评审 | [通用文档规范](spec/README.md) → 按章节阅读；后端再读 [后端文档规范](spec/server/README.md)，前端再读 [前端文档规范](spec/client/README.md)；提交前用 [维护与评审](spec/05-maintenance.md) 的清单自查 |

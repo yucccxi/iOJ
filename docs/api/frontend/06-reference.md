@@ -25,6 +25,11 @@
 | 提交详情 | `cases` | 无权限、编译错误、系统错误、判题器准备失败时为 `[]` |
 | 提交详情 | `cases[].memoryUsedKb` | 该测试点没有内存统计时为 `null` |
 | 提交详情 | `cases[].message` | 内置比较器 AC 为 `congratulations!`，WA 为首个 token 错误说明（可能包含首个期望 token）；自定义 checker 取 0/1/2 的 stdout，exit 2 空输出为 `Presentation Error`，exit 0/1 空输出为 `null`。无权限时 `cases=[]` |
+| 提交进度 | `totalCases` | PENDING 时为 `null`；active/completed 有值 |
+| 提交进度 | `timeUsedMs` / `memoryUsedKb` | 尚无已完成测试点或结果未提供时为 `null` |
+| 提交进度 | `updatedAt` | PENDING 时为 `null`；active 为最近进度时间，completed 为完成时间 |
+| 提交进度 | `cases` | PENDING 时为 `[]`，不会为 `null` |
+| 提交进度 | `items` 中的条目 | 不在 active/completed/pending 内存中的 id 直接不出现，不会返回 `null` 项 |
 | 列表 | `items` | 无数据或页码超出范围时为 `[]`，此时 `total` 可能不为 0 |
 | 管理员判题节点 | `hostname`、`version`、`isolateVersion`、`lastHeartbeatAt` | Agent 未上报或刚注册时可能为 `null` |
 
@@ -34,6 +39,7 @@
 
 - `solved` 为 `false` 可能是未登录，也可能确实没通过；先判断登录态。
 - `GET /submissions` 与 `/submissions/{id}` 不按题目可见性过滤；未发布题目的提交摘要可能被公开看到。不得据此判断题目已公开。
+- `GET /submissions/progress` 的 `cases` 和 `message` 对所有调用方公开，包括匿名用户；提交详情接口的 `cases` 仍按提交者/题目作者/管理员隐藏。progress 不返回代码、`compileMessage` 和顶层 `judgeMessage`。
 - `GET /problems/{id}` 对未发布题目返回 `403` / `3002`；这是“题目不可见/已下架”，不是“账号无权限”。
 - `CHECKER_ERROR` 是题目自带判题器的问题，不是选手代码错误；必须提示稍后重试或联系出题者。
 - `SYSTEM_ERROR` 是评测环境问题；可在提示中建议稍后到提交列表重试。
@@ -49,7 +55,7 @@
 | 上传后立刻能看到、没有“待审核” | 部署开启了自动发布 | 正常行为，不得写死“上传→待审核” |
 | 编辑题目后部分内容变空 | `PUT /problems/{id}` 是整体替换 | 表单提交时带上所有字段（含 `tagIds`、样例） |
 | 上传题目返回 `1000` 且提示“标签不存在” | 标签是管理员维护的字典 | 先拉 `GET /meta/tags`，用返回的 `id` 组成 `tagIds` |
-| 提交后一直 `PENDING` / `JUDGING` | 评测较慢、排队或 Agent 离线 | 轮询 30-60 秒后提示到“我的提交”查看；必要时检查管理后台节点 |
+| 提交后一直 `PENDING` / `JUDGING` | 评测较慢、排队或 Agent 离线 | 用 progress 轮询 30-60 秒；id 从 progress 消失后改用详情接口确认；必要时检查管理后台节点 |
 | 测试数据编号不连续 | 删除中间数据后不重排 | 正常现象，按编号展示 |
 | 提交显示 `CHECKER_ERROR` | 判题器编译失败/超时/崩溃 | 提示“评测机处理中，请稍后重试”，并通知出题者 |
 | 怀疑编辑题目把判题器弄丢了 | `PUT /problems/{id}` 不会改判题器 | 用 `GET /problems/{id}/checker` 复核；判题器使用独立表单 |
@@ -76,7 +82,7 @@
 | `PUBLISHED` | 已发布 | 是 |
 | `HIDDEN` | 已下架 | 否 |
 
-评测状态及含义见 [提交与评测 §4](04-submissions.md#4-评测状态)。
+评测状态及含义见 [提交与评测 §5](04-submissions.md#5-评测状态)。
 
 ## 相关文档
 

@@ -9,8 +9,8 @@
 ```mermaid
 stateDiagram-v2
     [*] --> PENDING: 用户提交
-    PENDING --> JUDGING: Agent 领取（claim_token + lease）
-    JUDGING --> PENDING: Agent 主动释放 / 租约过期
+    PENDING --> JUDGING: WS 下发任务（claim_token + 内存租约）
+    JUDGING --> PENDING: task_release / WS 断线 / 租约过期 / 启动恢复
     JUDGING --> ACCEPTED: 全部测试点通过
     JUDGING --> WRONG_ANSWER: 输出不一致
     JUDGING --> TIME_LIMIT_EXCEEDED: 超过 CPU/墙钟限制
@@ -42,14 +42,14 @@ stateDiagram-v2
 
 | 位置 | 是否执行用户代码 | 说明 |
 | --- | --- | --- |
-| `server` | 否 | 只做 claim、租约、结果落库、节点和 key 管理；`server/pom.xml` 只依赖 `judge-protocol` |
+| `server` | 否 | 只做 WS 任务下发、内存租约、结果落库、节点和 key 管理；`server/pom.xml` 只依赖 `judge-protocol` |
 | `judge-agent` | 是 | 固定使用 `judge-core` 的 `IsolateJudgeEngine` 和 `IsolateSandbox` |
 | `judge-core` | 由 Agent 调用 | Isolate 引擎、沙箱、输出比对和 Special Judge 的实现；不直接连接数据库 |
 
 `judge-core` 只有一个引擎实现 `IsolateJudgeEngine`，它固定使用 `IsolateSandbox`，Agent 没有其他执行引擎可选，也没有本机进程或无沙箱回退。Isolate 不可用时，Agent 在启动自检或判题阶段失败，而不是改用其他方式执行用户代码。
 
 - 主服务器没有本地判题 worker 或执行引擎；服务端调度配置见 `ServerJudgeProperties`。
-- server 端流程测试不启动 Agent：提交后只验证 `PENDING` 和接口行为；内部协议、Agent 启动、claim/租约/队列由 [后端测试](10-testing.md) 的 `judge/` 用例覆盖；真实 Isolate 的编译、运行、判题器与缓存链路由带 `e2e` 标记的用例覆盖。
+- server 端流程测试不启动 Agent：提交后只验证 `PENDING` 和接口行为；内部协议、Agent 启动、WS 任务下发/租约/队列由 [后端测试](10-testing.md) 的 `judge/` 用例覆盖；真实 Isolate 的编译、运行、判题器与缓存链路由带 `e2e` 标记的用例覆盖。
 - **自定义判题器（Special Judge）在 Isolate 沙箱中执行**。Agent 本地 `ioj.judge.checker.enabled=false` 时，带 `checker_code` 的题目返回 `CHECKER_ERROR`（见 §9），不会退回内置 token 比较。
 
 ### 2.1 代码分层
@@ -65,7 +65,8 @@ stateDiagram-v2
 ```text
 judge-protocol/
 ├── SubmissionStatus / Language
-└── JudgeTask / JudgeResult 等内部协议 DTO
+├── JudgeTask / JudgeTestcaseRef / JudgeResult 等任务与结果 DTO
+└── JudgeHello / JudgeCaseProgress / JudgeTaskResultAck 等 WS 消息 DTO
 
 judge-core/
 ├── JudgeContext / JudgeOutcome / JudgeSubmission / JudgeProblem / JudgeTestcase
@@ -76,16 +77,19 @@ judge-core/
 └── engine/    JudgeEngine（接口）、IsolateJudgeEngine
 
 judge-agent/
-├── AgentRunner / AgentTaskMapper
+├── AgentRunner / AgentBootstrap / DefaultAgentBootstrap / AgentTaskMapper
+├── JudgeAgentWebSocketClient / JudgeAgentEvent
 ├── TestcaseCache / TestcaseZipReader
-├── HttpJudgeAgentClient
+├── HttpJudgeAgentClient（只保留 config/testcase）
 └── AgentProperties
 
 server/judge/
 ├── JudgeTaskService / JudgeResultService
-├── JudgeLeaseReaper
+├── JudgeLeaseReaper（内存版）
 ├── JudgeKeyService / JudgeNodeService
-└── AdminJudgeKeyController / AdminJudgeNodeController
+├── AdminJudgeKeyController / AdminJudgeNodeController
+└── ws/  JudgeWebSocketHandler / JudgeSessionRegistry / JudgeTaskDispatcher
+        JudgeActiveTaskRegistry / JudgeCompletedProgressCache / JudgeProgressCleanup
 ```
 
 - `judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置；server 的调度配置在 `me.iynotuo.judge.config.ServerJudgeProperties`。
@@ -95,39 +99,34 @@ server/judge/
 
 ### 2.2 分布式任务协议
 
-主服务器通过 `/internal/judge/**` 向 Agent 提供以下接口。完整的请求/响应字段、错误码和调用示例见 [内部判题 API](../api/judge/README.md)，本节只列出职责。
+主服务器通过 HTTP + WebSocket 与 Agent 通信。完整的请求/响应字段、错误码和调用示例见 [内部判题 API](../api/judge/README.md)，本节只列出职责。
 
-| 接口 | 作用 |
-| --- | --- |
-| `GET /internal/judge/config` | Agent 启动时拉取语言、探测命令、checker 引导开关和协议版本；不下发 checker 运行时限/内存 |
-| `POST /internal/judge/nodes/heartbeat` | 节点注册/心跳，上报语言、并发、版本 |
-| `POST /internal/judge/tasks/claim` | 从内存待判队列取候选，CAS 领取 1~N 个 PENDING 任务 |
-| `GET /internal/judge/tasks/{id}/testcases/{testcaseId}?claimToken=...&sha256=...` | 下载单个测试用例 ZIP（`<random>.in` / `<random>.out`） |
-| `POST /internal/judge/tasks/{id}/heartbeat` | 续租；返回 `cancel=true` 表示任务已被重领/重测 |
-| `POST /internal/judge/tasks/{id}/result` | 回报终态结果 |
-| `POST /internal/judge/tasks/{id}/release` | Agent 优雅停机时释放未开始任务 |
+| 平面 | 接口 | 作用 |
+| --- | --- | --- |
+| 配置 | `GET /internal/judge/config` | Agent 启动时拉取语言、探测命令、checker 引导开关和协议版本；不下发 checker 运行时限/内存 |
+| 测试数据 | `GET /internal/judge/tasks/{id}/testcases/{testcaseId}?claimToken=...&sha256=...` | 下载单个测试用例 ZIP（`<random>.in` / `<random>.out`） |
+| 控制面 | WS `/internal/judge/ws` | hello/hello_ack、task、case_progress、task_result/ack、task_release、task_cancelled、ping/pong、error |
 
 任务归属靠 `submissions` 上的字段：
 
 ```text
-judge_key_id / judge_node_id / claim_token / claimed_at / lease_expires_at / attempt_count
+judge_key_id / judge_node_id / claim_token / claimed_at / attempt_count
 ```
 
-- `claim_token` 是 fencing token；结果写入时同时校验 token 和 `JUDGING` 状态。
+- `claim_token` 是 fencing token；WS 进度和结果写入时同时校验 token 和 `JUDGING` 状态。
 - 主服务器没有本地判题回退：Agent 不在线或没有可用 Agent 时，提交保持 `PENDING`，不会在 server 上执行。
-- claim 候选只来自内存 `PendingSubmissionQueue`；`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定归属，影响 0 行的陈旧 id 会被丢弃。
-- claim 请求的 `languages` 必须覆盖主服务器当前 `ioj.judge.languages` 的全部 key；缺少任意语言返回 `409` 并提示缺失项。Agent 启动探测正常时不会触发该错误。
-- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `5`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会先发心跳或 claim。
-- 当前内部协议版本为 `5`。`JudgeTask` 包含 `problemId` 和 `testcaseRefs`，每个引用是 `JudgeTestcaseRef`：`id`、`ordinal`、`sha256`、`size`；不再有整题 `bundleSha256` 或 `testcaseBundleUrl`。
+- claim 候选来自内存 `PendingSubmissionQueue`；`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定归属，影响 0 行的陈旧 id 会被丢弃。
+- WS `hello.languages` 必须覆盖主服务器当前 `ioj.judge.languages` 的全部 key；缺少任意语言会 `error` 并关闭连接。Agent 启动探测正常时不会触发该错误。
+- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `6`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会建立 WS。
+- 当前内部协议版本为 `6`。`JudgeTask` 包含 `problemId` 和 `testcaseRefs`，每个引用是 `JudgeTestcaseRef`：`id`、`ordinal`、`sha256`、`size`；不再有整题 `bundleSha256`、`testcaseBundleUrl` 或 `leaseSeconds`。
 - 每个 testcase 单独打包成一个 ZIP，文件名由服务端文件仓库随机生成，ZIP 内只有 `<random>.in` 和 `<random>.out` 两个条目；每个 ZIP 单独计算 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存并逐个下载缺失或哈希变化的测试用例；下载 URL 是 `/internal/judge/tasks/{taskId}/testcases/{testcaseId}?claimToken=...&sha256=...`。
-- 下载时服务端校验任务仍为 `JUDGING`、`claimToken` 匹配、`testcaseId` 存在于 manifest 且当前 bundle 的 SHA-256 与查询参数一致；任一不一致返回 `409`，Agent 必须释放当前任务并重新 claim，避免把替换后的新内容交给旧任务。
-- 任务租约由主服务器 `ioj.judge.dispatch.lease-seconds` 决定；Agent 任务心跳间隔为租约的 `1/3`。
-- 租约边界采用半开区间：`lease_expires_at > now` 时仍有效，`lease_expires_at <= now` 时回收器可以处理；心跳在等号时返回 `cancel=true`。
-- 节点离线阈值由主服务器 `ioj.judge.dispatch.node-offline-seconds` 决定；Agent 启动后立即发一次节点心跳，之后按该值的 `1/3` 调度；拿到响应前先使用本地默认间隔。
-- 主服务器启动时，`PendingSubmissionRecovery` 默认只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，等 reaper 在租约到期后处理，随后扫描 `PENDING` 重建内存队列。`ioj.judge.dispatch.startup-recovery-enabled=false` 时跳过启动恢复，仅用于无数据库的文档生成或元数据进程。
-- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。
-- 同一 token 的重复结果幂等；旧 token 的迟到结果返回 `409`，不会覆盖新结果。
+- 下载时服务端先校验内存 active 租约，再校验 DB `JUDGING + claimToken`，最后校验 manifest 中的 SHA-256；任一不一致返回 `409`。Agent 应发送 `task_release` 并等待新任务，避免把替换后的新内容交给旧任务。
+- 任务租约只在主服务器内存：初始 `ioj.judge.dispatch.initial-lease-ms`（默认 20s）；每个 `case_progress` 延长到 `now + ioj.judge.dispatch.progress-lease-multiplier × 有效时限 + ioj.judge.dispatch.progress-lease-extra-ms`，且不缩短已有 deadline。没有任务心跳接口，`lease_expires_at` 不再读写。
+- 节点离线阈值由 `ioj.judge.dispatch.node-offline-seconds`（默认 90s）决定；服务端每 `ping-interval-ms` 发送 `ping`，Agent 回 `pong`；超过阈值没有任何入站消息则关闭连接并重排任务。
+- 主服务器启动时，`PendingSubmissionRecovery` 会把**所有** `JUDGING` 重排/失败（内存租约和 WS 连接已丢失），并扫描 `PENDING` 重建内存队列；`ioj.judge.dispatch.startup-recovery-enabled=false` 时跳过启动恢复，仅用于无数据库的文档生成或元数据进程。
+- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。WS 断开/心跳超时会立即重排，不等租约到期。
+- 同一 token 的重复结果在 `task_result_ack` 中幂等成功；旧 token 的迟到结果返回 `success=false, code=1005`，不会覆盖新结果。
 - `accepted_count` 只在条件更新真正把提交写成 `ACCEPTED` 时 +1。
 
 ## 3. 一次判题做了什么（Isolate）
@@ -156,8 +155,9 @@ AgentRunner.execute(task)
 │   │   ├── 失败即停止
 │   │   └── isolate --cleanup
 │   └── 汇总取最大耗时/内存，返回 JudgeOutcome
-└── AgentTaskMapper.toResult → POST /internal/judge/tasks/{id}/result
+└── AgentTaskMapper.toResult → WS task_result
     └── JudgeResultService：条件更新 submissions + 重写 submission_cases + accepted_count
+        └── 成功/幂等后 task_result_ack(success=true)，进度移入 completed cache
 ```
 
 要点：
@@ -175,14 +175,14 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 
 - `manifest.json` 是当前 testcase 集合的唯一事实来源，记录每个 testcase 的 `id`、`ordinal`、`bundle`、`sha256`、`bundleSize`、`inputBytes`、`outputBytes`、`createdAt`。
 - 每个 testcase 对应一个随机命名的 ZIP bundle，文件名不使用 ordinal；bundle 内只有 `<random>.in` 和 `<random>.out`。
-- 每个 ZIP 单独计算 SHA-256，claim 时通过 `testcaseRefs` 下发给 Agent；没有整题 bundle，也没有整题哈希。
+- 每个 ZIP 单独计算 SHA-256，通过 WS `task` 消息的 `testcaseRefs` 下发给 Agent；没有整题 bundle，也没有整题哈希。
 - 服务端按 `problemId` 使用读写锁；写操作先写临时 bundle、原子替换，再原子写 manifest。并发 reader 不会看到指向不存在 bundle 的 manifest。
 - `add` 使用 `max(ordinal) + 1`；删除中间 testcase 不重排，ordinal 允许出现空位；`PUT /testcases` 全量替换会重置为 `1..N` 并生成新 bundle。
 - 题目删除时，数据库事务提交后由 `TestcaseRepository.deleteProblem` 清理 testcase 目录；清理失败会留下 orphan 目录供后续处理。
 
 ## 4. 语言配置
 
-语言命令的唯一来源是**主服务器**的 `application.yaml` 中的 `ioj.judge.languages`，key 是提交时的 `language` 枚举名。Agent 在 claim 响应的 `languageConfig` 中拿到同一份命令，本地只配置 Isolate 路径、box id、挂载目录等机器参数。
+语言命令的唯一来源是**主服务器**的 `application.yaml` 中的 `ioj.judge.languages`，key 是提交时的 `language` 枚举名。Agent 在启动 `/config` 和每次 WS `task` 的 `languageConfig` 中拿到同一份命令，本地只配置 Isolate 路径、box id、挂载目录等机器参数。
 占位符在运行时替换：
 
 | 占位符 | 含义 |
@@ -287,7 +287,7 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 
 - 同一台机器上 box id 不得冲突。两个 Agent 进程要么共用一段 id（会互相冲突），要么用不同的 `box-id-start` 区间。
 - 逐任务的 Isolate 限制不得替代整机容量管理：给系统、数据库和 Agent 留出余量。
-- 编译器与运行库版本建议固定，避免不同节点产生差异；Agent 启动时上报版本，主服务器只分配语言能力匹配的任务。
+- 编译器与运行库版本建议固定，避免不同节点产生差异；Agent 在 `hello` 时必须声明覆盖主服务器的全部语言，dispatcher 不按单任务语言筛选节点。
 
 ## 7. 常见问题
 
@@ -300,7 +300,7 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 | `pthread_create failed (EAGAIN)` | `--processes` 太小，JVM 无法创建线程 | 提高 Java 的 `isolate-processes`（默认 64）或 `compile-processes` |
 | 内存超限没有判成 MLE | Isolate 服务/cgroup 未启用，或 meta 缺少 `cg-oom-killed`（手工命令遗漏 `--cg` 也会如此） | 确认 `isolate.service` 与 cgroup v2 正常；查看该测试点的 meta |
 | 提交一直 `PENDING` | 没有在线 Agent、Agent 未配置 key 或队列积压；server 不会本地回退 | 检查 `GET /api/v1/admin/judge-nodes`、Agent 日志、`GET /api/v1/submissions?status=PENDING` |
-| 提交一直 `JUDGING` | Agent 崩溃/失联，租约尚未过期 | 等 `lease-seconds` 后由 `JudgeLeaseReaper` 回收；检查 Agent 日志和节点心跳 |
+| 提交一直 `JUDGING` | Agent 崩溃/失联，或正在编译/运行 | 正常断线会立即重排；半开连接最多等 `node-offline-seconds`。检查 Agent WS 日志和节点状态 |
 | 编译超时（`COMPILATION_ERROR: Compile Time Exceeded`） | `compile-time-seconds` / `compile-wall-time-seconds` 太小 | 提高配置，注意编译与运行限制分开设置 |
 | `/var/lib/isolate` 残留目录 | 进程被强杀，未执行 cleanup | 确认服务日志；用对应用户执行 `isolate --cg --box-id=N --cleanup` |
 
@@ -322,7 +322,7 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 
 | 项 | 位置 | 说明 |
 | --- | --- | --- |
-| 判题器源码 | `problems.checker_code`（`MEDIUMTEXT NULL`） | `NULL` 或空白 = 用内置 `OutputComparator` 逐行 token 比较；非空源码会随 claim 任务下发给 Agent |
+| 判题器源码 | `problems.checker_code`（`MEDIUMTEXT NULL`） | `NULL` 或空白 = 用内置 `OutputComparator` 逐行 token 比较；非空源码会随 WS `task` 消息下发给 Agent |
 | 主服务器 checker 开关/探针 | `server/src/main/resources/application.yaml` 的 `ioj.judge.checker.enabled` / `probe-commands` | 只决定 bootstrap 中的 `checkerEnabled` 和探针命令，**不控制远程 Agent 是否执行** |
 | Agent checker 开关/限制 | `judge-agent/src/main/resources/application.yaml` 的 `ioj.judge.checker.*` | 远程 Agent 实际执行开关和时限/内存/编译限制；必须逐台配置 |
 | 源码读写接口 | `GET/PUT /problems/{id}/checker` | 仅作者与管理员 |

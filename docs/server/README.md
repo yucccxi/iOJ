@@ -24,7 +24,7 @@ iOJ/
 ├── pom.xml                 # 父 POM，聚合 judge-protocol / judge-core / judge-agent / server
 ├── judge-protocol/         # 主服务器与判题 Agent 共用的协议 DTO / 枚举
 ├── judge-core/             # 判题引擎、沙箱、输出比对、Special Judge
-├── judge-agent/            # 独立判题进程：claim、测试数据缓存、Isolate 执行、结果回报
+├── judge-agent/            # 独立判题进程：WS 连接、测试数据缓存、Isolate 执行、进度/结果回报
 ├── server/                 # 主服务器：REST API、数据库、调度
 ├── server-tests/           # Python + pytest 黑盒测试（api / judge / stress）
 ├── client/                 # 正式前端（React，开发中）
@@ -43,7 +43,8 @@ iOJ/
 | `problem/` | 题目、样例、testcase API 编排、标签、scope、外部题库元数据、统一搜索 |
 | `testcase/` | testcase 文件仓库、manifest、单测试用例 ZIP 和 SHA-256 |
 | `submission/` | 提交记录与逐测试点结果 |
-| `judge/` | 远程任务调度、结果落库、租约回收、key/节点管理；不包含本地判题实现 |
+| `judge/` | 远程任务调度、WS 会话/内存租约、逐点进度、结果落库、key/节点管理；不包含本地判题实现 |
+| `judge/ws/` | 内部 WS：握手、session registry、dispatcher、active task、completed cache、cleanup、reaper |
 
 分层约定：`Controller` 只做参数绑定、权限注解和响应包装；`Service` 持有事务与领域规则；`Mapper` 只写 SQL；数据库实体与对外 DTO 分离。详见 [开发指南](05-development.md)。
 
@@ -165,10 +166,10 @@ uv run pytest -m 'not e2e and not stress'
 ## 5. 评测概览
 
 - 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
-- Agent 启动时拉取语言与探测命令，校验全部工具链后开始 claim；缺少任意语言会拒绝启动。
-- 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；任务通过 `claim_token` + `lease_expires_at` 租约归属，心跳续租，过期由 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
-- 当前只支持单个主服务器实例；启动恢复只处理已过期租约，运行时直接 SQL 插入 `PENDING` 不会自动入队。
-- testcase 存在 server 本地文件仓库；claim 响应下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
+- Agent 启动时拉取语言与探测命令，校验全部工具链后建立 WS、发送 `hello`；缺少任意语言会拒绝启动。
+- 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在 `task` 发送成功后登记内存租约，`case_progress` 延长租约，过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
+- 当前只支持单个主服务器实例（WS session、租约和队列在内存）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
+- testcase 存在 server 本地文件仓库；WS `task` 消息下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
 - 默认输出比对按逐行 token 比较：统一换行格式，按行、按单个空格拆 token，只忽略行尾空格与文末空行；行首/行中空格、Tab 和行数都敏感。题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定，0/1/2 的 stdout 作为该测试点的结果说明，exit 2 空输出为 `Presentation Error`。
 - 失败即停：某个测试点未通过后不再执行后续测试点，所以 `cases` 可能少于测试点总数。
@@ -178,7 +179,7 @@ uv run pytest -m 'not e2e and not stress'
 ## 6. 接口
 
 - 前端接口统一前缀 `/api/v1`，响应为 `{ code, message, data }`，完整契约见 [前端 API 文档](../api/frontend/README.md)。
-- 判题 Agent 接口前缀 `/internal/judge`，使用独立 Bearer key，见 [内部判题 API](../api/judge/README.md)。
+- 判题 Agent 接口前缀 `/internal/judge`；控制面为 `/internal/judge/ws`，只保留 config 与 testcase 下载走 HTTP。使用独立 Bearer key，见 [内部判题 API](../api/judge/README.md)。
 - 常用自测：
 
 ```bash
@@ -201,10 +202,10 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 启动报 `CannotCreateTransactionException` | 看启动日志里的“实际使用的 JDBC URL / 用户名”：多是 `IOJ_DB_*` 没设置在**当前进程**上。bash 中一行一个 `export`；systemd 用 `EnvironmentFile`；IDEA 在 Run Configuration 的环境变量里配置 |
 | 启动报端口占用 | 换端口：`--server.port=8081`，并同步调整前端代理与 Nginx |
 | 提交一直“排队中” | 没有在线 Agent：检查 `GET /api/v1/admin/judge-nodes`、Agent 日志、`IOJ_JUDGE_KEY` 是否正确；确认 Agent 支持该语言 |
-| 提交一直“评测中” | Agent 崩溃或失联；等 `IOJ_JUDGE_LEASE_SECONDS` 后由租约回收任务，检查 Agent 日志和节点心跳 |
+| 提交一直“评测中” | 检查 Agent WS 连接和节点是否 ONLINE；正常断线会立即回 `PENDING`，半开连接最多等 `node-offline-seconds`；再查 Agent 日志和内存租约 |
 | Agent 启动报 `ioj.agent.key 未配置` | 没有设置管理员创建的 `IOJ_JUDGE_KEY` |
-| Agent claim 返回 `401` | key 错误、被禁用或已过期；重新创建/启用 key |
-| Agent claim 返回 `409` | 同一 `nodeId` 已绑定其他 key；换一个 `IOJ_JUDGE_NODE_ID`，或删除旧 key（会级联删除旧节点）后重建 |
+| Agent WS 握手 / config 返回 `401` | key 错误、被禁用或已过期；重新创建/启用 key |
+| Agent WS `hello` 收到 `error` 并断开 | 同一 `nodeId` 已绑定其他 key，或一个 key 绑定了另一个 `nodeId`；换一个 `IOJ_JUDGE_NODE_ID`，或删除旧 key（会级联删除旧节点）后重建 |
 | 注册返回 `2009` / 收不到验证码邮件 | 看日志中的 `验证码邮件发送失败`：检查 `IOJ_MAIL_HOST`、端口/加密方式（465 用 SSL，587 用 STARTTLS）以及 `IOJ_MAIL_FROM` 是否与 SMTP 账号匹配 |
 | 注册返回 `2008` | 同邮箱 60 秒冷却 / 每小时上限默认 5 次；按 `message` 提示用户等待 |
 | 本地开发不想配 SMTP | 设 `IOJ_EMAIL_CODE_ENABLED=false`，注册不再校验验证码 |

@@ -56,7 +56,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 
 ### 3.1 主服务器环境变量
 
-主服务器的判题配置只有三类：`ioj.judge.dispatch.*`、`ioj.judge.languages.*` 和 `ioj.judge.checker.enabled` / `probe-commands`。主服务器没有引擎、沙箱、编译超时或 checker 运行限制配置。
+主服务器的判题配置分为 `ioj.judge.dispatch.*`、`ioj.judge.ws.*`、`ioj.judge.languages.*` 和 `ioj.judge.checker.enabled` / `probe-commands`。主服务器没有引擎、沙箱、编译超时或 checker 运行限制配置。
 
 | 环境变量 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -69,12 +69,22 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_PROBLEM_MAX_TESTCASE_BYTES` | integer | 否 | `4194304` | 单条测试点 `input`/`output` 各自的 UTF-8 字节上限 |
 | `IOJ_TESTCASE_ROOT` | string | 否 | `./data/testcases` | testcase 文件仓库根目录；生产必须指向持久化磁盘，建议使用绝对路径 |
 | `IOJ_SUBMISSION_MAX_CODE_LENGTH` | integer | 否 | `65536` | 单次提交代码字符数上限 |
-| `IOJ_JUDGE_LEASE_SECONDS` | integer | 否 | `300` | Agent 任务租约时长 |
-| `IOJ_JUDGE_MAX_ATTEMPTS` | integer | 否 | `3` | 任务最多被领取次数 |
-| `IOJ_JUDGE_REAPER_INTERVAL_MS` | integer | 否 | `30000` | 过期租约回收间隔 |
-| `IOJ_JUDGE_NODE_OFFLINE_SECONDS` | integer | 否 | `90` | 节点心跳超时后标记离线 |
-| `IOJ_JUDGE_MAX_CLAIM_BATCH` | integer | 否 | `10` | 单次 claim 最多返回任务数（服务端上限；Agent 默认申请 `1`） |
-| `IOJ_JUDGE_RECOVERY_BATCH_SIZE` | integer | 否 | `500` | 启动恢复扫描过期租约和 PENDING 提交的批大小 |
+| `IOJ_JUDGE_INITIAL_LEASE_MS` | integer | 否 | `20000` | task 下发后的初始内存租约 |
+| `IOJ_JUDGE_PROGRESS_LEASE_MULTIPLIER` | number | 否 | `2` | 每个测试点完成后乘以有效时限的租约倍数 |
+| `IOJ_JUDGE_PROGRESS_LEASE_EXTRA_MS` | integer | 否 | `10000` | 每个测试点完成后追加的租约毫秒数 |
+| `IOJ_JUDGE_LEASE_SCAN_INTERVAL_MS` | integer | 否 | `1000` | 内存过期租约扫描间隔 |
+| `IOJ_JUDGE_DISPATCH_INTERVAL_MS` | integer | 否 | `1000` | dispatcher 兜底 tick 间隔 |
+| `IOJ_JUDGE_RECONCILE_INTERVAL_MS` | integer | 否 | `30000` | PENDING 队列对账间隔 |
+| `IOJ_JUDGE_COMPLETED_PROGRESS_RETENTION_MS` | integer | 否 | `60000` | completed progress 在内存中的保留时间 |
+| `IOJ_JUDGE_PROGRESS_CLEANUP_INTERVAL_MS` | integer | 否 | `10000` | completed progress 清理间隔 |
+| `IOJ_JUDGE_MAX_ATTEMPTS` | integer | 否 | `3` | 任务最多被下发次数；达到后判 `SYSTEM_ERROR` |
+| `IOJ_JUDGE_NODE_OFFLINE_SECONDS` | integer | 否 | `90` | 超过该秒数没有任何入站 WS 消息则视为离线 |
+| `IOJ_JUDGE_RECOVERY_BATCH_SIZE` | integer | 否 | `500` | 启动恢复和对账扫描的批大小 |
+| `IOJ_JUDGE_WS_PING_INTERVAL_MS` | integer | 否 | `15000` | 服务端应用层 ping 间隔 |
+| `IOJ_JUDGE_WS_MAX_MESSAGE_BYTES` | integer | 否 | `1048576` | 单条入站 WS 消息上限 |
+| `IOJ_JUDGE_WS_SEND_BUFFER_BYTES` | integer | 否 | `4194304` | 出站 WS 缓冲区上限 |
+| `IOJ_JUDGE_WS_SEND_TIME_LIMIT_MS` | integer | 否 | `10000` | 单次出站发送的最长阻塞时间 |
+| `IOJ_JUDGE_WS_HELLO_TIMEOUT_MS` | integer | 否 | `5000` | 连接建立后等待 `hello` 的时间 |
 | `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | 主服务器是否在 bootstrap 中声明 checker 可用并下发 checker 探针命令；**不控制远程 Agent 是否执行 checker** |
 | `IOJ_MAIL_HOST` / `IOJ_MAIL_PORT` | string / integer | 启用邮箱验证时是 | `smtp.localhost.invalid` / `25` | SMTP 服务器；默认值来自受跟踪配置，生产环境必须覆盖 |
 | `IOJ_MAIL_USERNAME` / `IOJ_MAIL_PASSWORD` | string | 视 SMTP 服务而定 | 空 | SMTP 认证信息 |
@@ -97,21 +107,21 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 
 `ioj.judge.dispatch.startup-recovery-enabled` 是 Spring 配置键（默认 `true`），`application.yaml` 未提供对应的环境变量占位符；无数据库、仅生成文档或仅提供元数据的进程可设为 `false`（`-Popenapi` 构建已自动设置），生产环境保持默认。
 
-`ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server，Agent 在下一次 claim 时接收新快照。
+`ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server，Agent 在下一次 WS `task`（或重连时的 `/config`）接收新快照。
 
 ### 3.2 判题 Agent 环境变量
 
 | 环境变量 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `IOJ_JUDGE_SERVER_URL` | string | 是 | `http://127.0.0.1:8080` | 主服务器内部 API 地址 |
+| `IOJ_JUDGE_SERVER_URL` | string | 是 | `http://127.0.0.1:8080` | 主服务器 HTTP(S) 地址；Agent 自动推导 `ws://` / `wss://` 并连接 `/internal/judge/ws` |
 | `IOJ_JUDGE_KEY` | string | 是 | 空 | 管理员创建的 judge key；明文只保存到权限受控的本地环境文件 |
 | `IOJ_JUDGE_NODE_ID` | string | 否 | `judge-1` | Agent 实例唯一 id，一台 Agent 一个 |
 | `IOJ_JUDGE_CONCURRENCY` | integer | 否 | `1` | 单 Agent 并发评测数 |
-| `IOJ_JUDGE_POLL_INTERVAL_MS` / `IOJ_JUDGE_MAX_POLL_INTERVAL_MS` | integer | 否 | `1000` / `5000` | 空闲轮询与最大退避间隔 |
-| `IOJ_JUDGE_MAX_CLAIM_BATCH` | integer | 否 | `1` | Agent 单次申请任务数；服务端还会按自己的 `IOJ_JUDGE_MAX_CLAIM_BATCH` 截断 |
-| `IOJ_JUDGE_NODE_HEARTBEAT_INTERVAL_MS` | integer | 否 | `30000` | 首次节点心跳间隔；之后按服务端 `offlineSeconds / 3` 调整 |
-| `IOJ_JUDGE_HEARTBEAT_TICK_MS` | integer | 否 | `1000` | 心跳调度器检查间隔 |
-| `IOJ_JUDGE_REQUEST_TIMEOUT_SECONDS` | integer | 否 | `30` | 单次内部 API 请求超时 |
+| `IOJ_JUDGE_WS_CONNECT_TIMEOUT_SECONDS` | integer | 否 | `10` | WS 连接超时 |
+| `IOJ_JUDGE_WS_RECONNECT_MIN_MS` | integer | 否 | `1000` | WS 重连最小退避 |
+| `IOJ_JUDGE_WS_RECONNECT_MAX_MS` | integer | 否 | `30000` | WS 重连最大退避 |
+| `IOJ_JUDGE_RESULT_ACK_TIMEOUT_SECONDS` | integer | 否 | `10` | 等待 `task_result_ack` 的超时 |
+| `IOJ_JUDGE_REQUEST_TIMEOUT_SECONDS` | integer | 否 | `30` | HTTP config/testcase 请求超时 |
 | `IOJ_JUDGE_CONFIG_FETCH_RETRIES` / `IOJ_JUDGE_CONFIG_FETCH_RETRY_DELAY_MS` | integer | 否 | `5` / `2000` | 启动配置拉取重试次数与间隔 |
 | `IOJ_JUDGE_PROBE_TIMEOUT_MS` | integer | 否 | `5000` | 单条工具链探测超时 |
 | `IOJ_JUDGE_AGENT_VERSION` | string | 否 | `0.0.1` | Agent 上报的版本号 |
@@ -122,7 +132,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_ISOLATE_BOX_ID_START` / `IOJ_ISOLATE_BOX_ID_COUNT` | integer | 否 | `1` / `1` | Agent 本机 box 编号区间；`count` 必须不小于 Agent 并发数 |
 | `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | **Agent 本地实际执行 checker 的开关**；`false` 时带 checker 的题目返回 `CHECKER_ERROR` |
 
-Agent 的语言列表和语言命令不来自本地配置：启动时从主服务器拉取 `requiredLanguages`、`languages` 和 `probeCommands`，全部探测通过后才开始 claim。
+Agent 的语言列表和语言命令不来自本地配置：启动时从主服务器拉取 `requiredLanguages`、`languages` 和 `probeCommands`，全部探测通过后才建立 WS 并发送 `hello`。
 
 生产环境建议把 `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘（例如 `/var/lib/ioj-agent/cache`），不要使用容器临时层或默认的相对目录；缓存布局、LRU 和权限见 [判题 Agent 部署与运维 §5](07-judge-agent.md#5-配置)。
 
@@ -317,11 +327,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ioj-judge-agent
 sudo journalctl -u ioj-judge-agent -f
 ```
 
-Agent 启动时会先拉取 `/internal/judge/config`，按主服务器的 `requiredLanguages` 逐项探测工具链；缺少任意一种语言会以退出码 `78` 拒绝启动，不会先发心跳或 claim。安装对应工具包后重启即可。
+Agent 启动时会先拉取 `/internal/judge/config`，按主服务器的 `requiredLanguages` 逐项探测工具链；缺少任意一种语言会以退出码 `78` 拒绝启动，不会建立 WS 或接收任务。安装对应工具包后重启即可。
 
 - 一个 Agent 进程使用一个 key 和一个 `nodeId`
 - 同一台机器跑多个 Agent 时，给每个进程分配不同的 `IOJ_ISOLATE_BOX_ID_START` / `IOJ_ISOLATE_BOX_ID_COUNT`
-- Agent 只需要出站访问主服务器，不需要公网入站端口
+- Agent 只需要出站访问主服务器的 HTTP 与 WS，不需要公网入站端口
 - 主服务器只负责任务调度；**没有在线 Agent 时提交保持 `PENDING`**，不会在 server 上本地执行
 
 ## 5. Nginx 反向代理
@@ -361,9 +371,15 @@ server {
       allow <judge-agent-ip>;
       deny all;
       proxy_pass http://127.0.0.1:8080;
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_read_timeout 120s;   # 必须大于 WS ping 间隔（默认 15s）
   }
   ```
+
+  `/internal/judge/ws` 必须与 `/internal/judge/**` 一样只允许判题网段访问；`proxy_read_timeout` 必须大于 `IOJ_JUDGE_WS_PING_INTERVAL_MS`，否则长连接会被代理提前断开。
 - 前后端同域部署时 CORS 基本不会触发；分域部署时必须把前端域名加到 `IOJ_CORS_ORIGINS`。
 - `X-Forwarded-For` 必须由可信 Nginx 设置；后端已开启 `server.forward-headers-strategy=framework`，图形验证码的按 IP 限流依赖这里拿到真实客户端 IP。不得把 8080 直接暴露到公网。
 - 前端图片/题面里的 Markdown 由前端渲染，后端不做 HTML 转义，注意前端的 XSS 处理（推荐 DOMPurify）。
@@ -390,20 +406,20 @@ isolate --check-config
 flowchart LR
     N[Nginx] --> W[主服务器<br/>Web + 调度 + MySQL]
     W --> DB[(MySQL)]
-    A1[Judge Agent 1<br/>Isolate] -- claim/result --> W
-    A2[Judge Agent 2<br/>Isolate] -- claim/result --> W
+    A1[Judge Agent 1<br/>Isolate] -- WS + HTTP --> W
+    A2[Judge Agent 2<br/>Isolate] -- WS + HTTP --> W
 ```
 
 注意：
 
 - 主服务器只负责任务调度和结果落库，不加载 Isolate，也不执行用户代码。
-- **主服务器必须单实例运行**：不能同时启动多个 claim/reaper/启动恢复实例；多实例会让启动恢复抢占彼此的 in-flight claim。
-- Agent 不需要对外开放端口，只需要能出站访问主服务器的内部 API。
+- **主服务器必须单实例运行**：WS session、内存租约和 pending queue 不共享；多实例需要粘性会话、共享队列和分布式锁，当前未实现。
+- Agent 不需要对外开放端口，只需要能出站访问主服务器的 HTTP 与 WS。
 - 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
-- 任务租约过期由主服务器的 `JudgeLeaseReaper` 回收；Agent 重启不会重置其他 Agent 的任务。
-- 重启时启动恢复只处理租约已过期的 `JUDGING`；未过期任务由原 Agent 继续持有，最多等待一个租约周期后由 reaper 处理。
-- 运行时直接执行 SQL 插入 `PENDING` 不会进入内存待判队列，必须重启 server 触发启动恢复；当前没有定期对账。
-- 一个 key 对应一个 `nodeId`；更换 key 或 nodeId 时先停旧 Agent，再启用新 key。
+- 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；WS 断线/心跳超时会立即重排该连接的任务。
+- 重启时启动恢复会重排**所有** `JUDGING`（内存租约和 WS 连接已丢失），并重建 `PENDING` 队列。
+- 运行时直接执行 SQL 插入 `PENDING` 会在下一个 30 秒对账周期进入内存队列，不需要重启 server。
+- 一个 key 对应一个 `nodeId`；更换 key 或 nodeId 时先停旧 Agent，再启用新 key。禁用/删除旧 key 会关闭其 WS 连接并重排任务。
 
 ## 7. 备份与恢复
 
@@ -435,7 +451,7 @@ testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 
 - Agent 日志：`journalctl -u ioj-judge-agent`。启动日志包含 `nodeId`、server URL、并发和语言。
 - 建议监控：
   - 待判队列：`SELECT COUNT(*) FROM submissions WHERE status='PENDING'`
-  - 卡住的任务：`SELECT COUNT(*) FROM submissions WHERE status='JUDGING' AND lease_expires_at <= NOW()`
+  - 卡住的提交：`SELECT COUNT(*) FROM submissions WHERE status='JUDGING'`；租约在内存，无法用 SQL 直接查，需结合节点状态和 Agent 日志
   - 判题失败率：`SELECT status, COUNT(*) FROM submissions GROUP BY status`
   - 在线节点：`SELECT COUNT(*) FROM judge_nodes WHERE status='ONLINE'`
   - 主服务器 testcase 磁盘：`du -sh "${IOJ_TESTCASE_ROOT}"`
@@ -461,7 +477,7 @@ sudo systemctl stop ioj
 sudo cp server/target/server-0.0.1-SNAPSHOT.jar /opt/ioj/server.jar
 sudo systemctl start ioj
 
-# 判题机（逐台滚动升级；先停一台，升级后确认节点重新上线）
+# 判题机（v6 不兼容 v5：需在维护窗口升级所有 Agent；逐台替换时旧 Agent 会退出 78）
 ./mvnw -B -pl judge-agent -am clean package
 sudo systemctl stop ioj-judge-agent
 sudo cp judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar /opt/ioj-agent/judge-agent.jar
@@ -482,9 +498,9 @@ sudo tar -C /var/lib/ioj -xzf /backup/testcases-before-upgrade-<timestamp>.tar.g
 sudo chown -R ioj:ioj /var/lib/ioj/testcases
 ```
 
-> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。升级顺序建议：若协议版本变更则不兼容旧 Agent，必须同时升级主服务器和 Agent；协议兼容时再按“主服务器兼容旧协议 → 逐台升级 Agent”的顺序。排障先看 `ProtocolVersion` 和发布说明。
+> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。v6 不兼容 v5：升级顺序必须是“先升级主服务器，再升级所有 Agent”，或维护窗口内一起升级；旧 Agent 会在 `/config` 校验时发现版本不匹配，以退出码 `78` 拒绝启动，不会领取任务。排障先看 `ProtocolVersion` 和发布说明。
 >
-> 当前协议版本为 `5`。v5 将 claim 响应中的整题 bundle 改为 `testcaseRefs`，每个测试用例单独下载；旧 Agent 会在启动拉取配置时发现版本不匹配，以退出码 `78` 拒绝启动，不会领取任务。升级主服务器前必须准备所有 Agent 的升级包，并同时升级主服务器和 Agent。
+> 当前协议版本为 `6`。v6 删除 HTTP claim/task heartbeat/result/release，新增 `/internal/judge/ws`，任务租约和逐点进度迁到主服务器内存。`lease_expires_at`/`idx_submissions_lease` 暂时保留但代码不使用，不需要执行删除迁移。回滚必须同时回滚主服务器和所有 Agent 到 v5；只回滚 server 会让 v6 Agent 因协议不匹配退出。
 
 ### 9.1 CI 部署
 
@@ -509,7 +525,7 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 - [ ] 主服务器未配置本地判题，仅负责调度；至少有一个 Agent 在线
 - [ ] 已在 `/api/v1/admin/judge-keys` 为每台判题机创建独立 key，旧 key 已禁用
 - [ ] 判题机已安装 Isolate，`isolate.service` 为 active，运行用户能执行 `isolate --version`，`isolate --check-config` 通过
-- [ ] Agent 配置的 `IOJ_JUDGE_SERVER_URL` 使用内网地址；公网 Nginx 未暴露 `/internal/judge/**`
+- [ ] Agent 配置的 `IOJ_JUDGE_SERVER_URL` 使用内网地址；公网 Nginx 未暴露 `/internal/judge/**` 或 `/internal/judge/ws`；内网代理已配置 WebSocket upgrade 和足够的 `proxy_read_timeout`
 - [ ] Agent 配置的 key 只出现在环境变量/权限 0640（属主为运行用户）的配置文件中，没有写进仓库
 - [ ] `IOJ_TESTCASE_ROOT` 指向持久化磁盘，目录属主为运行 server 的用户且权限为 `0700`；数据库和 testcase 目录都已纳入备份
 - [ ] `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘，目录属主为运行 Agent 的用户且权限为 `0700`；`IOJ_TESTCASE_CACHE_MAX_BYTES` 符合磁盘容量
@@ -520,7 +536,7 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 - [ ] 若数据库、JWT 或 SMTP 凭据曾进入 Git 历史，已在对应服务端轮换，而不是只删除文件
 - [ ] `IOJ_EMAIL_CODE_*` 限流值符合预期（冷却、每小时上限、输错上限），或确认已显式关闭邮箱验证
 - [ ] Agent 用户为非 root，`/tmp` 与 `/var/lib/isolate` 有足够空间或独立配额
-- [ ] 主服务器与判题机时间同步（`timedatectl`），否则 JWT/租约时间会漂移
+- [ ] 主服务器与判题机时间同步（`timedatectl`），避免 JWT、日志和诊断时间漂移
 
 ## 11. 常见启动错误排查
 
