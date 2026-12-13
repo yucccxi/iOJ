@@ -7,7 +7,7 @@ import me.iynotuo.judge.protocol.SubmissionStatus;
 import java.time.LocalDateTime;
 
 /**
- * A submission. The source code can be large and is only returned to the submitter, the problem author and administrators.
+ * A submission. The source code can be large; the detail endpoint returns it to every caller.
  */
 @Data
 public class Submission {

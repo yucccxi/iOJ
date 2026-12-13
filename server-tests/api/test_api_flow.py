@@ -71,7 +71,7 @@ def test_full_anonymous_to_pending_submission_flow(default_server):
 
     public_detail = api.get(f"/api/v1/submissions/{submission['id']}").assert_ok()
     assert public_detail["status"] == "PENDING"
-    assert public_detail["code"] is None
+    assert public_detail["code"] == submission["code"]
     assert public_detail["cases"] == []
 
     author_detail = api.get(

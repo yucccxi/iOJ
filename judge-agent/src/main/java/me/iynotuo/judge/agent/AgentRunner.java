@@ -252,13 +252,19 @@ public class AgentRunner {
             CompletableFuture<JudgeTaskResultAck> future = new CompletableFuture<>();
             String key = ackKey(task.submissionId(), result.claimToken());
             resultAcks.put(key, future);
+
+            // Failed to report results.
             if (!client.send(JudgeWsMessageType.TASK_RESULT, payload)) {
                 resultAcks.remove(key);
                 return;
             }
             try {
+
+                // Block
                 JudgeTaskResultAck ack = future.get(
                         Math.max(1, properties.getResultAckTimeoutSeconds()), TimeUnit.SECONDS);
+
+                // Only when the task was canceled.
                 if (ack == null) {
                     return;
                 }

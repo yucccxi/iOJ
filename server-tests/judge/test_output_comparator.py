@@ -108,23 +108,24 @@ def test_output_comparator_through_real_judge(
 
 @pytest.mark.e2e
 @pytest.mark.isolate
-def test_token_message_is_masked_for_other_users(e2e_server, judge_agent):
+def test_token_message_is_public_for_all_callers(e2e_server, judge_agent):
     author = register_user(e2e_server, username=unique("cmpauthor"))
     submitter = register_user(e2e_server, username=unique("cmpsub"))
     other = register_user(e2e_server, username=unique("cmpother"))
     problem = create_problem_with_case(
         e2e_server,
         author["token"],
-        title=unique("Masked Comparator "),
+        title=unique("Public Comparator "),
         input_text="",
         output_text="3\n",
     )
+    code = "print(4)\n"
     submission = submit(
         e2e_server,
         submitter["token"],
         problem["id"],
         language="PYTHON3",
-        code="print(4)\n",
+        code=code,
     )
     detail = wait_submission(
         e2e_server, submission["id"], submitter["token"], timeout=120
@@ -133,32 +134,27 @@ def test_token_message_is_masked_for_other_users(e2e_server, judge_agent):
     assert detail["status"] == "WRONG_ANSWER", detail
     assert detail["judgeMessage"] == expected_message
     assert detail["cases"][0]["message"] == expected_message
-    assert detail["code"] is not None
+    assert detail["code"] == code
 
-    anonymous = e2e_server.api().get(f"/api/v1/submissions/{submission['id']}").assert_ok()
-    assert anonymous["cases"] == []
-    assert anonymous["judgeMessage"] is None
-    assert anonymous["code"] is None
-
-    other_view = e2e_server.api().get(
-        f"/api/v1/submissions/{submission['id']}", token=other["token"]
-    ).assert_ok()
-    assert other_view["cases"] == []
-    assert other_view["judgeMessage"] is None
-    assert other_view["code"] is None
-
-    author_view = e2e_server.api().get(
-        f"/api/v1/submissions/{submission['id']}", token=author["token"]
-    ).assert_ok()
-    assert author_view["judgeMessage"] == expected_message
-    assert author_view["cases"][0]["message"] == expected_message
-
-    admin_view = e2e_server.api().get(
-        f"/api/v1/submissions/{submission['id']}",
-        token=e2e_server.login_admin(),
-    ).assert_ok()
-    assert admin_view["judgeMessage"] == expected_message
-    assert admin_view["cases"][0]["message"] == expected_message
+    admin_token = e2e_server.login_admin()
+    views = {
+        "anonymous": e2e_server.api().get(
+            f"/api/v1/submissions/{submission['id']}"
+        ).assert_ok(),
+        "other": e2e_server.api().get(
+            f"/api/v1/submissions/{submission['id']}", token=other["token"]
+        ).assert_ok(),
+        "author": e2e_server.api().get(
+            f"/api/v1/submissions/{submission['id']}", token=author["token"]
+        ).assert_ok(),
+        "admin": e2e_server.api().get(
+            f"/api/v1/submissions/{submission['id']}", token=admin_token
+        ).assert_ok(),
+    }
+    for name, view in views.items():
+        assert view["code"] == code, name
+        assert view["judgeMessage"] == expected_message, name
+        assert view["cases"][0]["message"] == expected_message, name
 
 
 @pytest.mark.e2e

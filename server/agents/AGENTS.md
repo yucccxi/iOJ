@@ -38,11 +38,11 @@ api 文档在 `docs/api/frontend`。如果需要的话你可以用 openapi，在
 
 **确认任务**的标准是：我明确确认你的任务。
 
-**确认任务**后需要让我验收。你需要总结一个文档，放在（覆盖到） `server/agents/agent-maintained/inspect.md`。这个文档需要包含文档更新建议以及 commit message。
+**确认任务**后需要让我验收。你需要总结一个文档，放在（覆盖到） `agent-maintained/inspect.md`。这个文档需要包含文档更新建议以及 commit message。
 
 ### 3. 后端代码阅读
 
-你需要阅读 `server`，`judge-*` 的代码，跟我解释我需要让你解释的代码片段。
+你需要阅读 `server`，`judge-*`，和 `server-tests` 的代码，跟我解释我需要让你解释的代码片段。
 
 你不能修改任何文件。
 

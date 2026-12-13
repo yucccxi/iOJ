@@ -28,9 +28,9 @@ import java.util.List;
  * Code submission endpoints.
  *
  * <p>Submitting requires authentication. The list and detail endpoints stay public so
- * that scoreboards work for anonymous visitors, but the source code, compile message,
- * judge message and per-testcase results are only returned to the submitter, the
- * problem author and administrators.</p>
+ * that scoreboards work for anonymous visitors. The detail endpoint returns the source
+ * code, compile message, judge message and per-testcase results to every caller; only
+ * the list endpoint omits the large and judge-specific fields.</p>
  */
 @RestController
 @RequestMapping("/api/v1/submissions")
@@ -65,17 +65,16 @@ public class SubmissionController {
     /**
      * Returns a single submission.
      *
-     * <p>Readable without authentication, but sensitive fields are masked for callers
-     * other than the submitter, the problem author and administrators.</p>
+     * <p>Readable without authentication. Source code, compiler output, judge message
+     * and per-testcase results are public for every submission, including submissions
+     * to unpublished problems.</p>
      *
-     * @param id      submission id
-     * @param current the authenticated user, or {@code null} for anonymous callers
+     * @param id submission id
      * @return the submission detail
      */
     @GetMapping("/{id}")
-    public ApiResponse<SubmissionDetailVO> detail(@PathVariable Long id,
-                                                  @AuthenticationPrincipal LoginUser current) {
-        return ApiResponse.ok(submissionService.getDetail(id, current));
+    public ApiResponse<SubmissionDetailVO> detail(@PathVariable Long id) {
+        return ApiResponse.ok(submissionService.getDetail(id));
     }
 
     /**

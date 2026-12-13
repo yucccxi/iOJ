@@ -11,50 +11,51 @@ from support.factories import (
 
 
 @pytest.mark.api
-def test_submission_is_pending_and_visible_with_masking(default_server):
+def test_submission_detail_is_public_for_all_identities(default_server):
     api = default_server.api()
     author = register_user(default_server, username=unique("subauthor"), nickname="Author")
     submitter = register_user(default_server, username=unique("submitter"), nickname="Submitter")
     problem = create_problem_with_case(default_server, author["token"], title=unique("Submit "))
     problem_id = problem["id"]
+    code = "#include <iostream>\nint main(){int a,b;std::cin>>a>>b;std::cout<<a+b;}\n"
 
     submission = submit(
         default_server,
         submitter["token"],
         problem_id,
         language="CPP",
-        code="#include <iostream>\nint main(){int a,b;std::cin>>a>>b;std::cout<<a+b;}\n",
+        code=code,
     )
     submission_id = submission["id"]
     assert submission["status"] == "PENDING"
-    assert submission["code"] is not None
+    assert submission["code"] == code
     assert submission["problemTitle"] == problem["title"]
 
-    # The submitter sees the source and private fields.
-    own = api.get(f"/api/v1/submissions/{submission_id}", token=submitter["token"]).assert_ok()
-    assert own["code"] is not None
-    assert own["cases"] == []
-
-    # Anonymous callers see the summary but not source or cases.
-    anonymous = api.get(f"/api/v1/submissions/{submission_id}").assert_ok()
-    assert anonymous["code"] is None
-    assert anonymous["compileMessage"] is None
-    assert anonymous["judgeMessage"] is None
-    assert anonymous["cases"] == []
-    assert anonymous["status"] == "PENDING"
-
-    # Another ordinary user also gets masked fields.
     other = register_user(default_server, username=unique("otherowser"))
-    masked = api.get(f"/api/v1/submissions/{submission_id}", token=other["token"]).assert_ok()
-    assert masked["code"] is None
+    admin_token = default_server.login_admin()
+    views = {
+        "anonymous": api.get(f"/api/v1/submissions/{submission_id}").assert_ok(),
+        "other": api.get(
+            f"/api/v1/submissions/{submission_id}", token=other["token"]
+        ).assert_ok(),
+        "submitter": api.get(
+            f"/api/v1/submissions/{submission_id}", token=submitter["token"]
+        ).assert_ok(),
+        "author": api.get(
+            f"/api/v1/submissions/{submission_id}", token=author["token"]
+        ).assert_ok(),
+        "admin": api.get(
+            f"/api/v1/submissions/{submission_id}", token=admin_token
+        ).assert_ok(),
+    }
 
-    # The problem author and administrators can see everything.
-    author_view = api.get(f"/api/v1/submissions/{submission_id}", token=author["token"]).assert_ok()
-    assert author_view["code"] is not None
-    admin_view = api.get(
-        f"/api/v1/submissions/{submission_id}", token=default_server.login_admin()
-    ).assert_ok()
-    assert admin_view["code"] is not None
+    # Detail is fully public: every caller sees the same code and judge fields.
+    for name, detail in views.items():
+        assert detail["code"] == code, name
+        assert detail["compileMessage"] is None, name
+        assert detail["judgeMessage"] is None, name
+        assert detail["cases"] == [], name
+        assert detail["status"] == "PENDING", name
 
     detail = api.get(f"/api/v1/problems/{problem_id}").assert_ok()
     assert detail["submitCount"] == 1
@@ -76,6 +77,13 @@ def test_submission_list_filters(default_server):
     ids = {item["id"] for item in page["items"]}
     assert {first["id"], second["id"]} <= ids
     assert page["total"] >= 2
+
+    # The list stays a summary even though the detail endpoint is fully public.
+    for item in page["items"]:
+        assert "code" not in item
+        assert "compileMessage" not in item
+        assert "judgeMessage" not in item
+        assert "cases" not in item
 
     by_user = api.get("/api/v1/submissions", params={"userId": author["id"]}).assert_ok()
     assert all(item["userId"] == author["id"] for item in by_user["items"])

@@ -22,8 +22,9 @@ public class SubmissionCase {
     private Integer memoryUsedKb;
 
     /**
-     * Result message for this test case. The built-in comparator may include the first mismatching
-     * expected token; custom checkers must not expose hidden test data.
+     * Result message for this test case. The message is public through the submission detail
+     * endpoint; the built-in comparator may include the first mismatching expected token, and
+     * custom checkers must not print hidden test data.
      */
     private String message;
 }

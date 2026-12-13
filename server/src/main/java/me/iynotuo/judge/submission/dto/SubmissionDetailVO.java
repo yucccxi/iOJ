@@ -8,7 +8,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * Submission detail. For callers other than the submitter, the problem author or an administrator, code, compileMessage and cases are blanked out.
+ * Submission detail. Fully public: code, compileMessage, judgeMessage and cases are returned to
+ * every caller. {@code code} stays nullable for a future per-user privacy setting.
  */
 public record SubmissionDetailVO(Long id, Long problemId, String problemTitle, Long userId, String userNickname,
                                  Language language, @Schema(nullable = true) String code,
