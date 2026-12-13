@@ -19,7 +19,7 @@
 
 | 调用方 | 凭据 | 使用范围 |
 | --- | --- | --- |
-| 匿名访客 | 无 | 公开题库、已发布题目详情、公开提交列表/详情（敏感字段被隐藏） |
+| 匿名访客 | 无 | 公开题库、已发布题目详情、公开提交列表/详情（详情包含代码与判题信息） |
 | 登录用户 | `Authorization: Bearer <jwt>` | 提交、上传题目、维护自己的资料 |
 | 管理员 | 同上，且 `role=ADMIN` | `/api/v1/admin/**` |
 | 判题 Agent | `Authorization: Bearer <judge-key>` | `/internal/judge/**`，见 [内部判题 API](../judge/README.md) |
@@ -73,7 +73,7 @@
 1. `POST /submissions` 创建提交，响应 `status=PENDING`。
 2. 每 500-1000 ms 轮询 `GET /submissions/progress?ids=...`，批量获取 `PENDING` / `JUDGING` 和已完成的逐点结果；可一次传多个 id（最多 100 个）。
 3. item 进入终态后停止该 id 的 progress 轮询，调用 `GET /submissions/{id}` 获取代码、编译信息和最终 `cases`。progress 的 completed 条目只保留 1 分钟；id 从 `items` 消失不代表提交不存在。
-4. progress 的 `cases` 和 `message` 对所有调用方公开；详情接口的 `cases`、`code`、`compileMessage`、`judgeMessage` 仍只对提交者本人、题目作者、管理员返回。
+4. progress 的 `cases` 和 `message` 对所有调用方公开；详情接口的 `cases`、`code`、`compileMessage`、`judgeMessage` 也全部公开。区别是 progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`，completed 条目只保留 1 分钟。
 5. 评测失败即停，`cases` 可能少于测试点总数；`CHECKER_ERROR` / `SYSTEM_ERROR` 是系统侧问题，必须提示稍后重试或联系出题者。
 
 ## 5. 容易踩的契约点
@@ -84,7 +84,7 @@
 - `PUT /problems/{id}` 是**整体替换**：未传的 `rating`、样例、标签会被清空，时限/内存恢复默认值；它不会改变发布状态，也不会改变判题器。
 - `rating` 未评分时接口返回 `-1`（数据库为 `NULL`），按 `rating` 精确筛选不会命中未评分题。
 - `GET /catalog` 不再返回 `kind`；用 `url != null` 判断外部题，或 `scopeName == "LOCAL"` 判断本地题。
-- 提交列表不返回代码和逐点结果；提交详情对无权限调用方也不返回这些字段。`GET /submissions/progress` 是例外：它公开 `cases` 和 `message`，但不返回代码、`compileMessage` 和顶层 `judgeMessage`。
+- 提交列表不返回代码、编译信息和逐点结果；提交详情对所有调用方返回这些字段。`GET /submissions/progress` 也公开 `cases` 和 `message`，但不返回代码、`compileMessage` 和顶层 `judgeMessage`。
 - 管理员用户列表不含邮箱和封禁状态；需要展示封禁状态时先与后端约定扩展字段。
 - 管理后台的标签/scope 列表使用公开的 `GET /meta/tags` / `GET /meta/scopes`，没有单独的 `GET /admin/tags` 或 `GET /admin/scopes`。
 

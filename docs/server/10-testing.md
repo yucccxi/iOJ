@@ -69,7 +69,8 @@ server-tests/
 | --- | --- |
 | `api/test_api_flow.py` | 注册登录 → 建题/测试点 → 提交 → `PENDING` 的完整链路 |
 | `api/test_auth.py`、`test_jwt.py`、`test_captcha.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、图形/邮箱验证码、找回密码 |
-| `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交、管理员、限额、权限矩阵、启动 |
+| `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、管理员、限额、权限矩阵、启动 |
+| `api/test_submission_detail_public.py` | 提交详情对匿名/其他用户/提交者/作者/管理员一致公开；未发布和已下架题目公开；列表仍不含代码和判题字段 |
 | `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
 | `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release、鉴权 |
 | `judge/test_agent_bootstrap.py` | 工具链探测、缺少 Isolate 时拒绝启动（假 Isolate） |
@@ -78,11 +79,13 @@ server-tests/
 | `judge/test_progress_polling.py` | progress 公开逐点结果、纯内存过滤、completed 1 分钟清理、去重、100 个 id 上限 |
 | `judge/test_result_delete_race.py` | 结果上报与删除题目并发不死锁 |
 | `judge/test_judge_e2e.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、实时进度、缓存刷新、命令行限额 |
+| `judge/test_public_submission_detail_e2e.py` | 真实 Isolate：编译错误 `compileMessage` 公开；WA 的 `judgeMessage` / `cases[].message` 公开；已下架题目判题信息公开 |
 | `api/test_admin_judge_access.py` | key 生命周期、WS 握手 401、key 禁用关闭连接、节点注册/离线 |
-| `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；无权限用户消息脱敏；多条 AC case 都有 message |
+| `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；所有调用方看到相同消息；多条 AC case 都有 message |
 | `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
 | `judge/test_token_comparison_concurrency.py` | 并发提交下 token message 隔离；位于 `judge/`，标记 `stress` / `isolate` / `slow` |
 | `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_rate_limits.py` | 热点接口并发、提交突发、验证码限流并发 |
+| `stress/test_public_submission_detail_stress.py` | 60 KB 代码、40 并发 × 5 轮匿名读取提交详情；校验内容、无 5xx，输出 p50/p95 |
 
 ## 3. 前置条件
 

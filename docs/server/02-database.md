@@ -211,11 +211,11 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | status | VARCHAR(24) | NOT NULL | 单点状态 |
 | time_used_ms | INT | NULL | |
 | memory_used_kb | INT | NULL | |
-| message | VARCHAR(1024) | NULL | 该测试点的结果说明，最多 1024 字符。内置比较器 AC 为 `congratulations!`，WA 为首个不一致 token 的说明（可能包含首个期望 token）；自定义 checker 取 exit 0/1/2 的 stdout。仅对有权限查看逐点结果的调用方返回 |
+| message | VARCHAR(1024) | NULL | 该测试点的结果说明，最多 1024 字符。内置比较器 AC 为 `congratulations!`，WA 为首个不一致 token 的说明（可能包含首个期望 token）；自定义 checker 取 exit 0/1/2 的 stdout。提交详情和 progress 接口对所有调用方返回 |
 
 唯一键 `uk_submission_cases_ordinal (submission_id, case_ordinal)`。`SubmissionCaseWriter` 使用“按 `(submission_id, case_ordinal)` upsert + 删除本次结果中不存在的旧序号”的方式写入，避免重判时先删后插产生的间隙锁死锁；重复回报或重判都幂等。
 
-`judge_message` 和逐点 `message` 在**提交详情接口**中只对提交者、题目作者和管理员返回；匿名用户和其他用户的 `judge_message` 为 `null`、`cases` 为 `[]`。`GET /api/v1/submissions/progress` 是例外：它公开逐点 `cases` 和 `message`，但不返回 `judge_message`/`compileMessage`。
+`compileMessage`、`judge_message` 和逐点 `message` 在提交详情接口中对所有调用方公开；progress 接口公开逐点 `cases` 和 `message`，但不返回代码、`compileMessage` 和顶层 `judge_message`。WA 的 `judge_message` / 逐点 `message` 可能包含首个不一致的期望 token，公开后任何人都能借此推断部分测试数据。
 
 ### 4.9 external_problems —— 外部 OJ 题目（仅元数据）
 

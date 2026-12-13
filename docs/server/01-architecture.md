@@ -174,7 +174,7 @@ sequenceDiagram
 
 ## 6. 权限模型
 
-用户角色只有 `USER`、`ADMIN`，资源级权限在 Service 中判断。判题 Agent 不是用户角色，它使用独立的 judge key，在安全上下文中映射为 `ROLE_JUDGE`，只能访问 `/internal/judge/**`。
+用户角色只有 `USER`、`ADMIN`，题目和测试数据等资源级权限在 Service 中判断；提交列表和提交详情是公开接口。判题 Agent 不是用户角色，它使用独立的 judge key，在安全上下文中映射为 `ROLE_JUDGE`，只能访问 `/internal/judge/**`。
 
 | 操作 | 匿名 | 登录用户 | 题目作者 | 管理员 |
 | --- | --- | --- | --- | --- |
@@ -183,24 +183,24 @@ sequenceDiagram
 | 上传题目 | ❌ | ✅ | ✅ | ✅ |
 | 编辑 / 删除题目 | ❌ | ❌ | ✅ | ✅ |
 | 提交代码 | ❌ | ✅ | ✅ | ✅ |
-| 查看提交记录（公开列表/详情，不含代码） | ✅ | ✅ | ✅ | ✅ |
+| 查看提交列表（不含代码和判题信息） | ✅ | ✅ | ✅ | ✅ |
+| 查看提交详情（代码、编译信息、判题信息、逐点结果） | ✅ | ✅ | ✅ | ✅ |
 | 查看实时逐点进度（progress 接口） | ✅ | ✅ | ✅ | ✅ |
 | 查看隐藏测试点 | ❌ | ❌ | ✅ | ✅ |
 | 查看未发布题目详情 | ❌ | ❌ | ✅ | ✅ |
-| 查看他人提交的代码 | ❌ | ❌ | 自己题目的提交 | ✅ |
 | 审核上下架 / 用户管理 | ❌ | ❌ | ❌ | ✅ |
 
 实现位置：
 
 - URL 级：`SecurityConfig`（公开接口白名单、`/api/v1/admin/**` 需要 ADMIN）。
 - 方法级：`@PreAuthorize("hasRole('ADMIN')")` 在管理员 Controller 上。
-- 资源级：`ProblemService#assertCanManage`、`SubmissionService#canSeePrivate`。
+- 资源级：`ProblemService#assertCanManage`。提交列表和提交详情是公开接口，不做资源级权限判断。
 
 ## 7. 安全设计
 
 - 密码：BCrypt（strength 10），只存哈希；登录失败统一提示"用户名或密码错误"。
 - JWT：HS256，密钥必须 ≥ 32 字节（启动时校验，太短直接启动失败）；默认 7 天过期；校验 `iss` 与签名。
-- 隐藏数据：测试点内容、他人代码、编译信息都不出现在公共响应里（详见 [前端 API 文档](../api/frontend/README.md)）。逐点结果是例外：progress 接口对所有调用方公开 `cases` 和 `message`；详情接口仍按身份隐藏。
+- 隐藏数据：测试点内容、判题器源码等仍不进入公共响应。提交代码、编译信息、判题信息和逐点结果通过提交详情接口对所有调用方公开，包括匿名用户和未发布题目的提交；progress 接口同样公开逐点结果，但只读内存、不返回代码、编译信息和顶层判题信息（详见 [前端 API 文档](../api/frontend/README.md)）。
 - 判题：在独立 Judge Agent 的 Isolate 沙箱内编译与运行（独立 box、cgroup 限制、CPU/墙钟/内存/文件大小/进程数）；主服务器不执行用户代码。详见 03-judge.md。
 - 判题 Agent 认证：管理员创建的 API key；数据库只存 SHA-256 hash；`/internal/judge/**`（含 `/internal/judge/ws` 握手）使用独立认证过滤器，不接触用户 JWT。禁用/删除 key 会关闭已有 WS 连接。
 - 判题 Agent 网络：只需要出站访问主服务器的 HTTP 与 WS，不需要公网入站端口，也不连接 MySQL；跨不可信网络必须使用 HTTPS/WSS。

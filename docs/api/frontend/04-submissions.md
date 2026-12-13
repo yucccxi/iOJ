@@ -69,7 +69,7 @@
 - 评测是异步的：接口返回只代表“已提交成功”。实时逐点进度请轮询 `GET /submissions/progress`；终态后再调用详情接口获取完整详情。
 - 主服务器只负责任务调度：没有在线 Agent 时，提交会保持 `PENDING`，不会在 server 上本地执行。
 - 重复点击会创建多条提交，前端必须做提交按钮防重复。
-- 详情接口中，提交者本人、题目作者、管理员可以查看代码与逐点结果；其他调用方看到 `code=null`、`cases=[]`。progress 接口的逐点结果对所有调用方公开，见第 4 节。
+- 详情接口对所有调用方返回代码和判题信息，见第 3 节；progress 接口同样公开逐点结果，见第 4 节。
 - 提交目前没有用户级频率限制，不保证幂等。
 
 ## 2. 提交列表
@@ -139,24 +139,17 @@
 
 ## 3. 提交详情
 
-`GET /api/v1/submissions/{id}` ｜ 公开，敏感字段按身份隐藏
+`GET /api/v1/submissions/{id}` ｜ 公开，返回代码与判题信息
 
 | 路径参数 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | integer | 提交 id |
 
-**不同身份看到的内容**
+**可见性**
 
-| 字段 | 提交者本人 / 题目作者 / 管理员 | 其他登录用户 / 未登录 |
-| --- | --- | --- |
-| 状态、耗时、时间、题目名、提交者昵称、语言 | 正常返回 | 正常返回 |
-| `code` | 源代码 | `null` |
-| `compileMessage` / `judgeMessage` | 正常返回 | `null` |
-| `cases` | 逐点结果 | `[]` |
+该接口不按身份隐藏任何字段：匿名用户、其他登录用户、提交者、题目作者和管理员看到相同响应。
 
-> 上表只适用于提交详情接口。`GET /submissions/progress` 的逐点结果和 `message` 对所有调用方公开；详情接口的隐藏规则本次未改。
-
-**本人 / 题目作者 / 管理员看到的响应**
+**成功响应**
 
 ```json
 {
@@ -197,32 +190,6 @@
 }
 ```
 
-**其他登录用户 / 未登录看到的响应**
-
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "data": {
-    "id": 500,
-    "problemId": 12,
-    "problemTitle": "A+B Problem",
-    "userId": 12,
-    "userNickname": "Alice",
-    "language": "JAVA",
-    "code": null,
-    "status": "ACCEPTED",
-    "timeUsedMs": 46,
-    "memoryUsedKb": 33116,
-    "compileMessage": null,
-    "judgeMessage": null,
-    "createdAt": "2026-10-30T11:18:05",
-    "judgedAt": "2026-10-30T11:18:06",
-    "cases": []
-  }
-}
-```
-
 **字段含义**
 
 | 字段 | 类型 | 说明 |
@@ -230,14 +197,14 @@
 | `data.problemId` / `problemTitle` | integer / string | 题目 id / 标题；题目删除时提交记录按外键级联删除 |
 | `data.userId` / `userNickname` | integer / string | 提交者 id / 当前昵称；当前没有用户注销接口 |
 | `data.language` | string | 提交语言 |
-| `data.code` | string / null | 源代码；无权限时为 `null` |
+| `data.code` | string / null | 源代码；当前总是返回。保留 `null` 以兼容将来的用户代码隐私设置 |
 | `data.status` | string | 总状态，见第 4 节 |
 | `data.timeUsedMs` | integer / null | 已执行测试点的最大耗时（毫秒）；未开始、编译错误、CHECKER/SYSTEM 错误时可能为 `null` |
 | `data.memoryUsedKb` | integer / null | 内存峰值（KB）；引擎无法统计时为 `null` |
 | `data.compileMessage` | string / null | 编译器输出，只有 `COMPILATION_ERROR` 时有值；编译超时为 `Compile Time Exceeded` |
-| `data.judgeMessage` | string / null | 整体结果说明：正常终态为最后一条 `cases[].message`（可能为 `null`，AC 也可能有值）；`SYSTEM_ERROR` 和判题器编译/准备失败为顶层错误说明；编译错误为 `null`。无权限时为 `null` |
+| `data.judgeMessage` | string / null | 整体结果说明：正常终态为最后一条 `cases[].message`（可能为 `null`，AC 也可能有值）；`SYSTEM_ERROR` 和判题器编译/准备失败为顶层错误说明；编译错误为 `null` |
 | `data.createdAt` / `judgedAt` | string / null | 提交时间 / 评测完成时间；未完成时 `judgedAt=null` |
-| `data.cases` | array | 逐测试点结果；无权限、编译错误、系统错误或判题器准备失败时为 `[]` |
+| `data.cases` | array | 逐测试点结果；编译错误、系统错误或判题器准备失败时为 `[]` |
 
 `cases` 每一项：
 
@@ -262,7 +229,7 @@
 - 评测遇到第一个未通过的测试点就停止，所以 `cases` 可能少于测试点总数；答案错误时通常只有一条 `WRONG_ANSWER`。
 - 不同引擎的 `message` 文案可能不同（英文固定文案、token 错误说明或 checker 输出），前端只做展示/折叠，不得解析。
 - `judgeMessage` 非 `null` 不代表提交失败，AC 也可能有值；判断结果以 `status` 为准。
-- `code`、`compileMessage`、`judgeMessage`、`cases` 的隐藏只按身份判断，不按题目可见性判断。
+- 详情接口不按身份、不按题目可见性隐藏任何字段；代码、编译信息、判题信息和逐点结果对所有调用方公开，包括匿名用户和 `DRAFT` / `PENDING_REVIEW` / `HIDDEN` 题目的提交。题目不可见只约束 `GET /problems/{id}` 的题面详情。
 
 ## 4. 实时评测进度
 
@@ -338,7 +305,7 @@
 - 已完成提交在内存保留 1 分钟（默认 `completed-progress-retention-ms=60000`），之后该 id 从 `items` 消失；前端应停止 progress 轮询并改用详情接口。
 - 任务被重排后，active 进度删除，id 回到 pending queue；下一次轮询会看到 `PENDING`。
 - 响应带 `Cache-Control: no-store`。
-- 现有 `GET /submissions/{id}` 仍按提交者/题目作者/管理员隐藏 `cases`；本接口的公开策略与详情接口暂时不同。
+- 详情接口和 progress 都公开 `cases`。区别是：progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`；completed 条目只保留 1 分钟。
 
 ## 5. 评测状态
 

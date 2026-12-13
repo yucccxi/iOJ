@@ -16,15 +16,15 @@
 | 统一题库 | `time` | 本地题恒为 `null`；外部题 clist 未提供时间时也可能为 `null` |
 | 统一题库 | `url` | 本地题恒为 `null`；外部题非空 |
 | 统一题库 | `authorId` / `authorNickname` | 外部题恒为 `null`；本地题非空 |
-| 提交详情 | `code` | 无权限查看时为 `null` |
+| 提交详情 | `code` | 接口仍标记为 nullable；当前总是返回，保留 `null` 以兼容将来的用户代码隐私设置 |
 | 提交详情 | `compileMessage` | 只有编译错误时有值 |
-| 提交详情 | `judgeMessage` | 正常终态为最后一条 `cases[].message`（AC 也可能为 `congratulations!`；自定义 checker 的 AC 无输出时为 `null`）；`SYSTEM_ERROR`、判题器编译/准备失败时为系统错误说明；编译错误为 `null`；无权限时为 `null`。非 `null` 不代表失败 |
+| 提交详情 | `judgeMessage` | 正常终态为最后一条 `cases[].message`（AC 也可能为 `congratulations!`；自定义 checker 的 AC 无输出时为 `null`）；`SYSTEM_ERROR`、判题器编译/准备失败时为系统错误说明；编译错误为 `null`。非 `null` 不代表失败 |
 | 提交详情 | `timeUsedMs` | 尚未开始评测、编译错误、系统错误、判题器准备失败时可能为 `null` |
 | 提交详情 | `memoryUsedKb` | 该次评测未提供内存统计时为 `null` |
 | 提交详情 | `judgedAt` | 尚未评测完成时为 `null` |
-| 提交详情 | `cases` | 无权限、编译错误、系统错误、判题器准备失败时为 `[]` |
+| 提交详情 | `cases` | 编译错误、系统错误、判题器准备失败时为 `[]` |
 | 提交详情 | `cases[].memoryUsedKb` | 该测试点没有内存统计时为 `null` |
-| 提交详情 | `cases[].message` | 内置比较器 AC 为 `congratulations!`，WA 为首个 token 错误说明（可能包含首个期望 token）；自定义 checker 取 0/1/2 的 stdout，exit 2 空输出为 `Presentation Error`，exit 0/1 空输出为 `null`。无权限时 `cases=[]` |
+| 提交详情 | `cases[].message` | 内置比较器 AC 为 `congratulations!`，WA 为首个 token 错误说明（可能包含首个期望 token）；自定义 checker 取 0/1/2 的 stdout，exit 2 空输出为 `Presentation Error`，exit 0/1 空输出为 `null` |
 | 提交进度 | `totalCases` | PENDING 时为 `null`；active/completed 有值 |
 | 提交进度 | `timeUsedMs` / `memoryUsedKb` | 尚无已完成测试点或结果未提供时为 `null` |
 | 提交进度 | `updatedAt` | PENDING 时为 `null`；active 为最近进度时间，completed 为完成时间 |
@@ -38,8 +38,8 @@
 ## 2. 状态与可见性补充
 
 - `solved` 为 `false` 可能是未登录，也可能确实没通过；先判断登录态。
-- `GET /submissions` 与 `/submissions/{id}` 不按题目可见性过滤；未发布题目的提交摘要可能被公开看到。不得据此判断题目已公开。
-- `GET /submissions/progress` 的 `cases` 和 `message` 对所有调用方公开，包括匿名用户；提交详情接口的 `cases` 仍按提交者/题目作者/管理员隐藏。progress 不返回代码、`compileMessage` 和顶层 `judgeMessage`。
+- `GET /submissions` 与 `/submissions/{id}` 都不按题目可见性过滤；未发布题目的提交摘要、代码和判题信息也可能被公开看到。`GET /problems/{id}` 仍会返回 `403` / `3002`，不得据此判断题目已公开。
+- `GET /submissions/progress` 和提交详情都公开 `cases` 和 `message`，包括匿名用户。progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`；详情接口返回完整记录。
 - `GET /problems/{id}` 对未发布题目返回 `403` / `3002`；这是“题目不可见/已下架”，不是“账号无权限”。
 - `CHECKER_ERROR` 是题目自带判题器的问题，不是选手代码错误；必须提示稍后重试或联系出题者。
 - `SYSTEM_ERROR` 是评测环境问题；可在提示中建议稍后到提交列表重试。

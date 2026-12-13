@@ -190,7 +190,7 @@ Authorization: Bearer <judge-key>
 
 ## 7. 可见性与权限
 
-角色只有 `USER` 和 `ADMIN`；资源级权限在服务端按“作者 / 管理员 / 本人”判断。
+角色只有 `USER` 和 `ADMIN`；题目管理、测试数据等资源在服务端按“作者 / 管理员 / 本人”判断。提交列表和提交详情是公开接口，不做资源级权限判断。
 
 | 操作 | 匿名 | 登录用户 | 题目作者 | 管理员 |
 | --- | --- | --- | --- | --- |
@@ -199,8 +199,8 @@ Authorization: Bearer <judge-key>
 | 上传题目 | 不可以 | 可以 | 可以 | 可以 |
 | 编辑 / 删除题目 | 不可以 | 不可以 | 可以 | 可以 |
 | 提交代码 | 不可以 | 可以 | 可以 | 可以 |
-| 查看提交列表 / 公开详情 | 可以（不含代码） | 可以 | 可以 | 可以 |
-| 查看他人提交的代码、编译信息、逐点结果（详情接口） | 不可以 | 不可以 | 自己题目的提交 | 可以 |
+| 查看提交列表（不含代码和判题信息） | 可以 | 可以 | 可以 | 可以 |
+| 查看提交详情（代码、编译信息、判题信息、逐点结果） | 可以 | 可以 | 可以 | 可以 |
 | 查看隐藏测试点 / 判题器源码 | 不可以 | 不可以 | 可以 | 可以 |
 | 查看未发布题目详情 | 不可以 | 不可以 | 可以 | 可以 |
 | 题目审核、用户管理、标签/scope/判题机管理 | 不可以 | 不可以 | 不可以 | 可以 |
@@ -209,11 +209,11 @@ Authorization: Bearer <judge-key>
 
 - URL 级：`SecurityConfig` 的公开白名单和 `/api/v1/admin/**` 角色规则。
 - 方法级：管理员 Controller 上的 `@PreAuthorize("hasRole('ADMIN')")`。
-- 资源级：`ProblemService#assertCanManage`、`SubmissionService#canSeePrivate`、`TestcaseService`。
+- 资源级：`ProblemService#assertCanManage`、`TestcaseService`。提交列表和提交详情是公开接口，不做资源级权限判断。
 
-> `GET /api/v1/submissions` 不按题目可见性过滤：未发布题目的提交摘要也可能被公开列出。未发布题目的“不可见”只约束题面详情；如果业务要求更严格的隔离，需要在服务端补过滤，前端不得依赖列表为空来判断题目未发布。
+> `GET /api/v1/submissions` 不按题目可见性过滤：未发布题目的提交摘要也可能被公开列出。`GET /api/v1/submissions/{id}` 同样不按题目可见性过滤：未发布题目的提交代码、编译信息和判题信息也对匿名用户公开。未发布题目的“不可见”只约束题面详情；如果业务要求更严格的隔离，需要在服务端补过滤，前端不得依赖列表为空来判断题目未发布。
 
-> `GET /api/v1/submissions/progress` 是公开接口，逐点结果和 `cases[].message` 对所有调用方公开；上表中的“逐点结果”隐藏规则只适用于提交详情接口。详情接口的规则本次未改。
+> `GET /api/v1/submissions/progress` 和 `GET /api/v1/submissions/{id}` 都公开逐点结果和 `cases[].message`。提交详情还返回代码、`compileMessage` 和顶层 `judgeMessage`；progress 只读内存，不返回这些字段，completed 条目只保留 1 分钟。
 
 ## 8. 跨域、限流与幂等
 
