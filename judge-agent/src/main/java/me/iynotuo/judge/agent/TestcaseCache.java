@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 /**
@@ -69,24 +70,30 @@ public class TestcaseCache {
 
     /**
      * Returns every test case referenced by the task, using the local cache where possible.
+     *
+     * @param cancelled checked between test cases and while a bundle is downloading; when it
+     *                  becomes true the download aborts with {@link TaskCancelledException}
      */
-    public List<AgentTestcase> loadOrFetch(JudgeTask task) throws Exception {
+    public List<AgentTestcase> loadOrFetch(JudgeTask task, BooleanSupplier cancelled) throws Exception {
+        checkCancelled(cancelled);
         if (task.testcaseRefs().isEmpty()) {
             throw new IllegalStateException("任务没有测试数据");
         }
         if (!cacheUsable
                 || !properties.getTestcaseCache().isEnabled()
                 || task.problemId() == null) {
-            return fetchUncached(task);
+            return fetchUncached(task, cancelled);
         }
 
         Path problemDir = root.resolve(Long.toString(task.problemId()));
         ReentrantLock lock = locks.computeIfAbsent(task.problemId(), id -> new ReentrantLock());
         lock.lock();
         try {
+            checkCancelled(cancelled);
             List<AgentTestcase> result = new ArrayList<>(task.testcaseRefs().size());
             for (JudgeTestcaseRef ref : task.testcaseRefs()) {
-                result.add(loadOrFetchOne(task, ref, problemDir));
+                checkCancelled(cancelled);
+                result.add(loadOrFetchOne(task, ref, problemDir, cancelled));
             }
             return result;
         } finally {
@@ -94,8 +101,9 @@ public class TestcaseCache {
         }
     }
 
-    private AgentTestcase loadOrFetchOne(JudgeTask task, JudgeTestcaseRef ref, Path problemDir)
-            throws Exception {
+    private AgentTestcase loadOrFetchOne(JudgeTask task, JudgeTestcaseRef ref, Path problemDir,
+                                         BooleanSupplier cancelled) throws Exception {
+        checkCancelled(cancelled);
         String expected = normalizeHash(ref.sha256());
         Path bundle = problemDir.resolve(ref.id() + BUNDLE_SUFFIX);
         Path hashFile = problemDir.resolve(ref.id() + HASH_SUFFIX);
@@ -116,18 +124,22 @@ public class TestcaseCache {
             }
         }
 
-        downloadAndStore(task, ref, problemDir, bundle, hashFile, expected);
+        downloadAndStore(task, ref, problemDir, bundle, hashFile, expected, cancelled);
         return TestcaseZipReader.read(bundle, ref.id(), ref.ordinal(), expected);
     }
 
     private void downloadAndStore(JudgeTask task, JudgeTestcaseRef ref, Path problemDir,
-                                  Path bundle, Path hashFile, String expected) throws Exception {
+                                  Path bundle, Path hashFile, String expected,
+                                  BooleanSupplier cancelled) throws Exception {
+        checkCancelled(cancelled);
         createDirectory(problemDir);
         Path tempBundle = Files.createTempFile(problemDir, "bundle-", ".tmp");
         Path tempHash = null;
         try {
             setPermissions(tempBundle, "rw-------");
-            client.downloadTestcase(task.taskId(), task.claimToken(), ref.id(), expected, tempBundle);
+            client.downloadTestcase(task.taskId(), task.claimToken(), ref.id(), expected, tempBundle,
+                    cancelled);
+            checkCancelled(cancelled);
             String actual = sha256(tempBundle);
             if (!expected.equals(actual)) {
                 throw new TestcaseChangedException("测试数据 bundle 哈希不一致: expected="
@@ -150,13 +162,17 @@ public class TestcaseCache {
         }
     }
 
-    private List<AgentTestcase> fetchUncached(JudgeTask task) throws Exception {
+    private List<AgentTestcase> fetchUncached(JudgeTask task, BooleanSupplier cancelled) throws Exception {
+        checkCancelled(cancelled);
         List<AgentTestcase> result = new ArrayList<>(task.testcaseRefs().size());
         for (JudgeTestcaseRef ref : task.testcaseRefs()) {
+            checkCancelled(cancelled);
             Path temp = Files.createTempFile("ioj-testcase-", ".zip");
             try {
                 String expected = normalizeHash(ref.sha256());
-                client.downloadTestcase(task.taskId(), task.claimToken(), ref.id(), expected, temp);
+                client.downloadTestcase(task.taskId(), task.claimToken(), ref.id(), expected, temp,
+                        cancelled);
+                checkCancelled(cancelled);
                 String actual = sha256(temp);
                 if (!expected.equals(actual)) {
                     throw new TestcaseChangedException("测试数据 bundle 哈希不一致: expected="
@@ -168,6 +184,12 @@ public class TestcaseCache {
             }
         }
         return result;
+    }
+
+    private static void checkCancelled(BooleanSupplier cancelled) {
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            throw new TaskCancelledException();
+        }
     }
 
     private void evictIfNeeded(Path keepDirectory) {

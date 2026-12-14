@@ -31,7 +31,7 @@ def test_db_name(name: str) -> str:
     """A per-process database name, so two pytest runs cannot clobber each other."""
     return f"{MYSQL_TEST_PREFIX}{_DB_RUN_SUFFIX}_{name}"
 
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 
 JWT_SECRET = "ioj-test-secret-key-with-at-least-32-bytes"
 

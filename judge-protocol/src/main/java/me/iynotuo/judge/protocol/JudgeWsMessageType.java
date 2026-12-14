@@ -9,6 +9,7 @@ public final class JudgeWsMessageType {
     public static final String HELLO_ACK = "hello_ack";
     public static final String TASK = "task";
     public static final String CASE_PROGRESS = "case_progress";
+    public static final String TASK_HEARTBEAT = "task_heartbeat";
     public static final String TASK_RESULT = "task_result";
     public static final String TASK_RESULT_ACK = "task_result_ack";
     public static final String TASK_CANCELLED = "task_cancelled";

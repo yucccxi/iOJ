@@ -10,6 +10,7 @@ package me.iynotuo.judge.protocol;
  * @param progressLeaseMultiplier  multiplier applied to the effective problem time limit
  * @param progressLeaseExtraMs     extra lease time added after each completed case
  * @param pingIntervalMs           application-level ping interval
+ * @param taskHeartbeatIntervalMs  setup-phase task heartbeat interval; 0 disables heartbeats
  */
 public record JudgeHelloAck(int protocolVersion,
                             String nodeId,
@@ -17,5 +18,6 @@ public record JudgeHelloAck(int protocolVersion,
                             long initialLeaseMs,
                             double progressLeaseMultiplier,
                             long progressLeaseExtraMs,
-                            long pingIntervalMs) {
+                            long pingIntervalMs,
+                            long taskHeartbeatIntervalMs) {
 }

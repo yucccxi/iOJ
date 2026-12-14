@@ -118,6 +118,21 @@ public class ServerJudgeProperties {
         private long progressLeaseExtraMs = 10_000;
 
         /**
+         * Setup-phase task heartbeat interval advertised to agents. Zero disables heartbeats.
+         */
+        private long taskHeartbeatIntervalMs = 5_000;
+
+        /**
+         * Lease granted for each setup-phase task heartbeat.
+         */
+        private long taskHeartbeatLeaseMs = 30_000;
+
+        /**
+         * Maximum time a task may stay in setup before its first case result.
+         */
+        private long setupMaxMs = 600_000;
+
+        /**
          * How often the server expires in-memory leases, in milliseconds.
          */
         private long leaseScanIntervalMs = 1_000;

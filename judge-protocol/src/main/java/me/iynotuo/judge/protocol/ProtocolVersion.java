@@ -18,9 +18,10 @@ public final class ProtocolVersion {
      * redundant {@code testcaseBundleUrl} fields. Version 5 replaces the whole-problem bundle with
      * per-test-case ZIP references so the agent can cache and download individual test cases.
      * Version 6 replaces HTTP claim/heartbeat/result/release with the WebSocket protocol and moves
-     * task leases and per-case progress into server memory.</p>
+     * task leases and per-case progress into server memory. Version 7 adds the setup-phase
+     * {@code task_heartbeat} message; server and all agents must be upgraded together.</p>
      */
-    public static final int CURRENT = 6;
+    public static final int CURRENT = 7;
 
     private ProtocolVersion() {
     }

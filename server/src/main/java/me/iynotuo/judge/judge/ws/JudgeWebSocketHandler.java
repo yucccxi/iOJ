@@ -13,6 +13,7 @@ import me.iynotuo.judge.protocol.JudgeHelloAck;
 import me.iynotuo.judge.protocol.JudgePong;
 import me.iynotuo.judge.protocol.JudgeResult;
 import me.iynotuo.judge.protocol.JudgeTaskCancelled;
+import me.iynotuo.judge.protocol.JudgeTaskHeartbeat;
 import me.iynotuo.judge.protocol.JudgeTaskRelease;
 import me.iynotuo.judge.protocol.JudgeTaskResult;
 import me.iynotuo.judge.protocol.JudgeTaskResultAck;
@@ -182,7 +183,8 @@ public class JudgeWebSocketHandler extends TextWebSocketHandler {
                 properties.getDispatch().getInitialLeaseMs(),
                 properties.getDispatch().getProgressLeaseMultiplier(),
                 properties.getDispatch().getProgressLeaseExtraMs(),
-                properties.getWs().getPingIntervalMs()));
+                properties.getWs().getPingIntervalMs(),
+                properties.getDispatch().getTaskHeartbeatIntervalMs()));
         log.info("判题机连接就绪 nodeId={} keyId={} maxConcurrency={}",
                 hello.nodeId(), keyId, hello.maxConcurrency());
         dispatcher.wakeUp();
@@ -191,6 +193,7 @@ public class JudgeWebSocketHandler extends TextWebSocketHandler {
     private void handleRegistered(JudgeConnection connection, JudgeWsMessage envelope) {
         switch (envelope.type()) {
             case JudgeWsMessageType.CASE_PROGRESS -> handleProgress(connection, envelope);
+            case JudgeWsMessageType.TASK_HEARTBEAT -> handleHeartbeat(connection, envelope);
             case JudgeWsMessageType.TASK_RESULT -> handleResult(connection, envelope);
             case JudgeWsMessageType.TASK_RELEASE -> handleRelease(connection, envelope);
             case JudgeWsMessageType.PONG -> {
@@ -216,6 +219,28 @@ public class JudgeWebSocketHandler extends TextWebSocketHandler {
             connection.send(JudgeWsMessageType.TASK_CANCELLED,
                     new JudgeTaskCancelled(progress.submissionId(), progress.claimToken(),
                             "progress rejected"));
+        }
+    }
+
+    private void handleHeartbeat(JudgeConnection connection, JudgeWsMessage envelope) {
+        JudgeTaskHeartbeat heartbeat = convert(envelope.payload(), JudgeTaskHeartbeat.class);
+        if (heartbeat == null || heartbeat.submissionId() == null
+                || heartbeat.claimToken() == null || heartbeat.claimToken().isBlank()) {
+            log.warn("忽略非法任务心跳 nodeId={}", connection.nodeId());
+            return;
+        }
+        JudgeActiveTaskRegistry.HeartbeatOutcome outcome = activeTasks.heartbeat(
+                heartbeat.submissionId(), connection.keyId(), connection.nodeId(),
+                heartbeat.claimToken(), System.nanoTime());
+        if (outcome == JudgeActiveTaskRegistry.HeartbeatOutcome.REJECTED) {
+            log.info("拒绝任务心跳 submissionId={} nodeId={}",
+                    heartbeat.submissionId(), connection.nodeId());
+            connection.send(JudgeWsMessageType.TASK_CANCELLED,
+                    new JudgeTaskCancelled(heartbeat.submissionId(), heartbeat.claimToken(),
+                            "heartbeat rejected"));
+        } else if (outcome == JudgeActiveTaskRegistry.HeartbeatOutcome.IGNORED) {
+            log.debug("忽略首个测试点之后的任务心跳 submissionId={} nodeId={}",
+                    heartbeat.submissionId(), connection.nodeId());
         }
     }
 

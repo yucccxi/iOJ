@@ -28,11 +28,12 @@ class JudgeWs:
         self.languages = languages or ["JAVA", "CPP", "C", "PYTHON3"]
         self.max_concurrency = max_concurrency
         self.connection: ClientConnection | None = None
+        self.hello_ack: dict[str, Any] | None = None
 
     def __enter__(self) -> "JudgeWs":
         self.connect()
         self.hello()
-        self.wait_hello_ack()
+        self.hello_ack = self.wait_hello_ack()
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -58,11 +59,11 @@ class JudgeWs:
             legacy=True,
         )
 
-    def hello(self) -> None:
+    def hello(self, protocol_version: int | None = None) -> None:
         self.send(
             "hello",
             {
-                "protocolVersion": settings.PROTOCOL_VERSION,
+                "protocolVersion": protocol_version or settings.PROTOCOL_VERSION,
                 "nodeId": self.node_id,
                 "hostname": "test-host",
                 "version": "0.0.1",
@@ -113,6 +114,36 @@ class JudgeWs:
                 "message": message,
             },
         )
+
+    def heartbeat(self, task: dict[str, Any]) -> None:
+        self.send(
+            "task_heartbeat",
+            {
+                "submissionId": task["submissionId"],
+                "claimToken": task["claimToken"],
+            },
+        )
+
+    def pump(self, tasks: list[dict[str, Any]], duration: float, interval: float = 0.2) -> list[dict[str, Any]]:
+        """Sends heartbeats for ``tasks`` while draining pings and other server messages."""
+        messages: list[dict[str, Any]] = []
+        deadline = time.monotonic() + duration
+        next_send = time.monotonic()
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            if now >= next_send:
+                for task in tasks:
+                    self.heartbeat(task)
+                next_send = now + interval
+            try:
+                message = self.recv(timeout=0.05)
+            except TimeoutError:
+                continue
+            if message.get("type") == "ping":
+                self.send("pong", {"nonce": (message.get("payload") or {}).get("nonce", 0)})
+            else:
+                messages.append(message)
+        return messages
 
     def result(self, task: dict[str, Any], status: str, *, cases: list[dict[str, Any]] | None = None) -> None:
         self.send(

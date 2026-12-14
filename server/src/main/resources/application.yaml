@@ -117,6 +117,11 @@ ioj:
       # Lease after each completed case: max(initial, multiplier * effectiveLimit + extra).
       progress-lease-multiplier: ${IOJ_JUDGE_PROGRESS_LEASE_MULTIPLIER:2}
       progress-lease-extra-ms: ${IOJ_JUDGE_PROGRESS_LEASE_EXTRA_MS:10000}
+      # Setup-phase task heartbeat: agents renew the lease until the first case result.
+      task-heartbeat-interval-ms: ${IOJ_JUDGE_TASK_HEARTBEAT_INTERVAL_MS:5000}
+      task-heartbeat-lease-ms: ${IOJ_JUDGE_TASK_HEARTBEAT_LEASE_MS:30000}
+      # Absolute cap for one setup phase, counted from task dispatch.
+      setup-max-ms: ${IOJ_JUDGE_SETUP_MAX_MS:600000}
       lease-scan-interval-ms: ${IOJ_JUDGE_LEASE_SCAN_INTERVAL_MS:1000}
       dispatch-interval-ms: ${IOJ_JUDGE_DISPATCH_INTERVAL_MS:1000}
       # Safety net for an id committed but not enqueued (for example a crash between commit and event).

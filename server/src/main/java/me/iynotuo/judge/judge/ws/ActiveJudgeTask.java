@@ -24,6 +24,7 @@ public final class ActiveJudgeTask {
     private final int attemptCount;
     private final int totalCases;
     private final int effectiveTimeLimitMs;
+    private final long setupDeadlineNanos;
     private final AtomicLong deadlineNanos;
     private final ConcurrentSkipListMap<Integer, JudgeCaseResult> cases = new ConcurrentSkipListMap<>();
     private volatile LocalDateTime updatedAt;
@@ -35,6 +36,7 @@ public final class ActiveJudgeTask {
                     int attemptCount,
                     int totalCases,
                     int effectiveTimeLimitMs,
+                    long setupDeadlineNanos,
                     long deadlineNanos,
                     LocalDateTime updatedAt) {
         this.submissionId = submissionId;
@@ -44,6 +46,7 @@ public final class ActiveJudgeTask {
         this.attemptCount = attemptCount;
         this.totalCases = totalCases;
         this.effectiveTimeLimitMs = effectiveTimeLimitMs;
+        this.setupDeadlineNanos = setupDeadlineNanos;
         this.deadlineNanos = new AtomicLong(deadlineNanos);
         this.updatedAt = updatedAt;
     }
@@ -76,6 +79,14 @@ public final class ActiveJudgeTask {
         return effectiveTimeLimitMs;
     }
 
+    long setupDeadlineNanos() {
+        return setupDeadlineNanos;
+    }
+
+    boolean hasProgress() {
+        return !cases.isEmpty();
+    }
+
     long deadlineNanos() {
         return deadlineNanos.get();
     }
@@ -89,8 +100,15 @@ public final class ActiveJudgeTask {
     }
 
     void extend(long newDeadlineNanos, LocalDateTime now) {
-        deadlineNanos.accumulateAndGet(newDeadlineNanos, Math::max);
+        extendLease(newDeadlineNanos);
         updatedAt = now;
+    }
+
+    /**
+     * Extends the lease without touching {@link #updatedAt()}; a heartbeat is not case progress.
+     */
+    void extendLease(long newDeadlineNanos) {
+        deadlineNanos.accumulateAndGet(newDeadlineNanos, Math::max);
     }
 
     void addCase(JudgeCaseProgress progress, LocalDateTime now) {

@@ -9,14 +9,16 @@ import me.iynotuo.judge.protocol.JudgeHelloAck;
 import me.iynotuo.judge.protocol.JudgePing;
 import me.iynotuo.judge.protocol.JudgePong;
 import me.iynotuo.judge.protocol.JudgeResult;
-import me.iynotuo.judge.protocol.ProtocolVersion;
 import me.iynotuo.judge.protocol.JudgeTask;
+import me.iynotuo.judge.protocol.JudgeTaskCancelled;
+import me.iynotuo.judge.protocol.JudgeTaskHeartbeat;
 import me.iynotuo.judge.protocol.JudgeTaskRelease;
 import me.iynotuo.judge.protocol.JudgeTaskResult;
 import me.iynotuo.judge.protocol.JudgeTaskResultAck;
 import me.iynotuo.judge.protocol.JudgeWsMessage;
 import me.iynotuo.judge.protocol.JudgeWsMessageType;
 import me.iynotuo.judge.protocol.Language;
+import me.iynotuo.judge.protocol.ProtocolVersion;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -25,11 +27,12 @@ import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -53,14 +56,15 @@ public class AgentRunner {
 
     private final Semaphore slots;
     private final ExecutorService executor;
-    private final ConcurrentHashMap<Long, JudgeTask> activeTasks = new ConcurrentHashMap<>();
-    private final Set<Long> cancelledTasks = ConcurrentHashMap.newKeySet();
+    private final ScheduledExecutorService heartbeatExecutor;
+    private final ConcurrentHashMap<String, RunningTask> runningTasks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<JudgeTaskResultAck>> resultAcks =
             new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(true);
 
     private volatile List<Language> languages = List.of();
     private volatile String configVersion = "";
+    private volatile long taskHeartbeatIntervalMs;
     private Thread eventThread;
 
     public AgentRunner(AgentProperties properties,
@@ -78,6 +82,11 @@ public class AgentRunner {
         this.slots = new Semaphore(Math.max(1, properties.getConcurrency()));
         this.executor = Executors.newFixedThreadPool(Math.max(1, properties.getConcurrency()), runnable -> {
             Thread thread = new Thread(runnable, "judge-agent-task");
+            thread.setDaemon(true);
+            return thread;
+        });
+        this.heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "judge-agent-heartbeat");
             thread.setDaemon(true);
             return thread;
         });
@@ -148,17 +157,18 @@ public class AgentRunner {
             case JudgeWsMessageType.HELLO_ACK -> {
                 JudgeHelloAck ack = convert(message, JudgeHelloAck.class);
                 if (ack != null) {
-                    log.info("主服务器确认节点 nodeId={} initialLeaseMs={} pingIntervalMs={}",
-                            ack.nodeId(), ack.initialLeaseMs(), ack.pingIntervalMs());
+                    taskHeartbeatIntervalMs = Math.max(0, ack.taskHeartbeatIntervalMs());
+                    log.info("主服务器确认节点 nodeId={} initialLeaseMs={} heartbeatIntervalMs={} "
+                                    + "pingIntervalMs={}",
+                            ack.nodeId(), ack.initialLeaseMs(), ack.taskHeartbeatIntervalMs(),
+                            ack.pingIntervalMs());
                 }
             }
             case JudgeWsMessageType.TASK -> acceptTask(convert(message, JudgeTask.class));
             case JudgeWsMessageType.TASK_CANCELLED -> {
-                var cancelled = convert(message, me.iynotuo.judge.protocol.JudgeTaskCancelled.class);
+                JudgeTaskCancelled cancelled = convert(message, JudgeTaskCancelled.class);
                 if (cancelled != null && cancelled.submissionId() != null) {
-                    cancelledTasks.add(cancelled.submissionId());
-                    log.warn("主服务器取消任务 submissionId={} reason={}",
-                            cancelled.submissionId(), cancelled.reason());
+                    cancelTask(cancelled.submissionId(), cancelled.claimToken(), cancelled.reason());
                 }
             }
             case JudgeWsMessageType.TASK_RESULT_ACK -> {
@@ -184,73 +194,90 @@ public class AgentRunner {
     }
 
     private void acceptTask(JudgeTask task) {
-        if (task == null || task.taskId() == null) {
-            return;
-        }
-        if (cancelledTasks.contains(task.taskId())) {
-            client.send(JudgeWsMessageType.TASK_RELEASE,
-                    new JudgeTaskRelease(
-                            task.submissionId(), task.claimToken(), "cancelled before start"));
+        if (task == null || task.taskId() == null
+                || task.claimToken() == null || task.claimToken().isBlank()) {
             return;
         }
         if (!slots.tryAcquire()) {
-            client.send(JudgeWsMessageType.TASK_RELEASE,
-                    new JudgeTaskRelease(
-                            task.submissionId(), task.claimToken(), "no free slot"));
+            release(task, "no free slot");
             return;
         }
-        activeTasks.put(task.taskId(), task);
-        executor.execute(() -> execute(task));
+        RunningTask runningTask = new RunningTask(task);
+        RunningTask existing = runningTasks.putIfAbsent(task.claimToken(), runningTask);
+        if (existing != null) {
+            slots.release();
+            release(task, "duplicate claim");
+            return;
+        }
+        startHeartbeat(runningTask);
+        try {
+            executor.execute(() -> execute(runningTask));
+        } catch (RuntimeException ex) {
+            runningTasks.remove(task.claimToken(), runningTask);
+            stopHeartbeat(runningTask);
+            slots.release();
+            release(task, "agent shutting down");
+            log.warn("提交判题任务到线程池失败 submissionId={}: {}", task.taskId(), ex.getMessage());
+        }
     }
 
-    private void execute(JudgeTask task) {
+    private void execute(RunningTask runningTask) {
+        JudgeTask task = runningTask.task;
         try {
-            if (cancelledTasks.remove(task.taskId())) {
+            if (runningTask.isCancelled()) {
                 return;
             }
-            List<AgentTestcase> testcases = testcaseCache.loadOrFetch(task);
+            List<AgentTestcase> testcases = testcaseCache.loadOrFetch(task, runningTask::isCancelled);
+            if (runningTask.isCancelled()) {
+                return;
+            }
             JudgeOutcome outcome = judgeEngine.judge(
-                    taskMapper.toContext(task, testcases, () -> cancelledTasks.contains(task.taskId())),
-                    result -> reportProgress(task, result));
-            if (cancelledTasks.remove(task.taskId())) {
+                    taskMapper.toContext(task, testcases, runningTask::isCancelled),
+                    result -> reportProgress(runningTask, result));
+            if (runningTask.isCancelled()) {
                 return;
             }
-            reportResultWithRetry(task, taskMapper.toResult(task, outcome));
+            reportResultWithRetry(runningTask, taskMapper.toResult(task, outcome));
+        } catch (TaskCancelledException ex) {
+            log.info("任务已取消，停止下载/判题 submissionId={} claimToken={}",
+                    task.taskId(), task.claimToken());
         } catch (TestcaseChangedException ex) {
             log.warn("测试用例已更新，释放任务 submissionId={}: {}", task.taskId(), ex.getMessage());
-            client.send(JudgeWsMessageType.TASK_RELEASE,
-                    new JudgeTaskRelease(
-                            task.submissionId(), task.claimToken(), "testcase changed"));
+            release(task, "testcase changed");
         } catch (Exception ex) {
             log.error("判题执行失败 submissionId={}", task.taskId(), ex);
-            if (!cancelledTasks.contains(task.taskId())) {
-                reportResultWithRetry(task, taskMapper.systemError(task,
+            if (!runningTask.isCancelled()) {
+                reportResultWithRetry(runningTask, taskMapper.systemError(task,
                         "判题机执行失败: " + ex.getMessage()));
             }
         } finally {
-            activeTasks.remove(task.taskId());
-            cancelledTasks.remove(task.taskId());
+            runningTasks.remove(task.claimToken(), runningTask);
+            stopHeartbeat(runningTask);
             slots.release();
         }
     }
 
-    private void reportProgress(JudgeTask task, JudgeOutcome.CaseResult result) {
-        if (cancelledTasks.contains(task.taskId())) {
+    private void reportProgress(RunningTask runningTask, JudgeOutcome.CaseResult result) {
+        if (runningTask.isCancelled()) {
             return;
         }
-        JudgeCaseProgress progress = taskMapper.toCaseProgress(task, result);
-        client.send(JudgeWsMessageType.CASE_PROGRESS, progress);
+        JudgeCaseProgress progress = taskMapper.toCaseProgress(runningTask.task, result);
+        if (client.send(JudgeWsMessageType.CASE_PROGRESS, progress)
+                && runningTask.firstProgressSent.compareAndSet(false, true)) {
+            stopHeartbeat(runningTask);
+        }
     }
 
-    private void reportResultWithRetry(JudgeTask task, JudgeResult result) {
+    private void reportResultWithRetry(RunningTask runningTask, JudgeResult result) {
+        JudgeTask task = runningTask.task;
         long deadline = System.nanoTime() + RESULT_RETRY_WINDOW_NANOS;
         JudgeTaskResult payload = new JudgeTaskResult(
                 task.submissionId(), result.claimToken(), result.status(), result.timeUsedMs(),
                 result.memoryUsedKb(), result.compileMessage(), result.judgeMessage(), result.cases());
         while (running.get() && client.isConnected() && System.nanoTime() < deadline
-                && !cancelledTasks.contains(task.taskId())) {
+                && !runningTask.isCancelled()) {
             CompletableFuture<JudgeTaskResultAck> future = new CompletableFuture<>();
-            String key = ackKey(task.submissionId(), result.claimToken());
+            String key = ackKey(task.submissionId(), task.claimToken());
             resultAcks.put(key, future);
 
             // Failed to report results.
@@ -290,22 +317,89 @@ public class AgentRunner {
             }
             pause(1_000);
         }
-        if (running.get() && !cancelledTasks.contains(task.taskId())) {
+        if (running.get() && !runningTask.isCancelled()) {
             log.error("判题结果最终未确认 submissionId={}", task.taskId());
         }
     }
 
-    private void cancelAllTasks(String reason) {
-        if (activeTasks.isEmpty()) {
+    private void startHeartbeat(RunningTask runningTask) {
+        long interval = taskHeartbeatIntervalMs;
+        if (interval <= 0) {
             return;
         }
-        log.warn("{}，停止 {} 个本地任务", reason, activeTasks.size());
-        for (Long submissionId : activeTasks.keySet()) {
-            cancelledTasks.add(submissionId);
+        runningTask.heartbeat = heartbeatExecutor.scheduleAtFixedRate(
+                () -> sendHeartbeat(runningTask), 0, interval, TimeUnit.MILLISECONDS);
+    }
+
+    private void sendHeartbeat(RunningTask runningTask) {
+        JudgeTask task = runningTask.task;
+        if (!AgentRunner.this.running.get()
+                || !client.isConnected()
+                || runningTask.isCancelled()
+                || runningTasks.get(task.claimToken()) != runningTask) {
+            stopHeartbeat(runningTask);
+            return;
+        }
+        client.send(JudgeWsMessageType.TASK_HEARTBEAT,
+                new JudgeTaskHeartbeat(task.submissionId(), task.claimToken()));
+    }
+
+    private void stopHeartbeat(RunningTask runningTask) {
+        ScheduledFuture<?> future = runningTask.heartbeat;
+        if (future != null) {
+            future.cancel(false);
+            runningTask.heartbeat = null;
+        }
+    }
+
+    private void cancelTask(Long submissionId, String claimToken, String reason) {
+        RunningTask runningTask = claimToken == null || claimToken.isBlank()
+                ? findBySubmission(submissionId)
+                : runningTasks.get(claimToken);
+        if (runningTask == null) {
+            log.debug("忽略已不存在的任务取消 submissionId={} claimToken={}", submissionId, claimToken);
+            return;
+        }
+        runningTask.cancelled.set(true);
+        stopHeartbeat(runningTask);
+        CompletableFuture<JudgeTaskResultAck> future = resultAcks.remove(
+                ackKey(runningTask.task.submissionId(), runningTask.task.claimToken()));
+        if (future != null) {
+            future.complete(null);
+        }
+        log.warn("主服务器取消任务 submissionId={} claimToken={} reason={}",
+                submissionId, claimToken, reason);
+    }
+
+    private RunningTask findBySubmission(Long submissionId) {
+        for (RunningTask runningTask : runningTasks.values()) {
+            if (runningTask.task.submissionId().equals(submissionId)) {
+                return runningTask;
+            }
+        }
+        return null;
+    }
+
+    private void cancelAllTasks(String reason) {
+        if (runningTasks.isEmpty()) {
+            return;
+        }
+        log.warn("{}，停止 {} 个本地任务", reason, runningTasks.size());
+        for (RunningTask runningTask : runningTasks.values()) {
+            runningTask.cancelled.set(true);
+            stopHeartbeat(runningTask);
         }
         for (CompletableFuture<JudgeTaskResultAck> future : resultAcks.values()) {
             future.complete(null);
         }
+    }
+
+    private void release(JudgeTask task, String reason) {
+        if (task == null) {
+            return;
+        }
+        client.send(JudgeWsMessageType.TASK_RELEASE,
+                new JudgeTaskRelease(task.submissionId(), task.claimToken(), reason));
     }
 
     private String ackKey(Long submissionId, String claimToken) {
@@ -349,6 +443,7 @@ public class AgentRunner {
         if (eventThread != null) {
             eventThread.interrupt();
         }
+        heartbeatExecutor.shutdownNow();
         executor.shutdown();
         try {
             if (!executor.awaitTermination(30, TimeUnit.SECONDS)) {
@@ -361,4 +456,23 @@ public class AgentRunner {
         log.info("判题 Agent 已停止 nodeId={}", properties.getNodeId());
     }
 
+    /**
+     * One running claim. Cancellation is scoped by claim token so a requeued submission cannot be
+     * blocked by the previous claim's cancellation marker.
+     */
+    private static final class RunningTask {
+
+        private final JudgeTask task;
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+        private final AtomicBoolean firstProgressSent = new AtomicBoolean();
+        private volatile ScheduledFuture<?> heartbeat;
+
+        private RunningTask(JudgeTask task) {
+            this.task = task;
+        }
+
+        private boolean isCancelled() {
+            return cancelled.get();
+        }
+    }
 }

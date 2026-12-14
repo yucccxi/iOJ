@@ -47,6 +47,7 @@ class AgentOptions:
     concurrency: int = 1
     isolate_binary: str | None = None
     cache_dir: Path | None = None
+    server_url: str | None = None
     extra_yaml: dict[str, Any] = field(default_factory=dict)
     extra_env: dict[str, str] = field(default_factory=dict)
 
@@ -88,7 +89,7 @@ class Agent:
             "spring": {"main": {"banner-mode": "off"}},
             "ioj": {
                 "agent": {
-                    "server-url": self.server.base_url,
+                    "server-url": self.options.server_url or self.server.base_url,
                     "key": self.key,
                     "node-id": self.node_id,
                     "concurrency": self.options.concurrency,

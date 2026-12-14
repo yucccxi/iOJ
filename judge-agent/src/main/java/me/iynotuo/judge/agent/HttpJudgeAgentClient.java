@@ -7,6 +7,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,9 +15,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 
 /**
  * HTTP implementation for the endpoints that remain outside the WebSocket control plane.
@@ -46,7 +48,8 @@ public class HttpJudgeAgentClient implements JudgeAgentClient {
     }
 
     @Override
-    public void downloadTestcase(Long taskId, String claimToken, long testcaseId, String sha256, Path target)
+    public void downloadTestcase(Long taskId, String claimToken, long testcaseId, String sha256,
+                                 Path target, BooleanSupplier cancelled)
             throws TestcaseChangedException {
         requireKey();
         String path = "/internal/judge/tasks/" + taskId + "/testcases/" + testcaseId
@@ -72,9 +75,21 @@ public class HttpJudgeAgentClient implements JudgeAgentClient {
                 if (!contentType.toLowerCase(Locale.ROOT).contains("zip")) {
                     throw new AgentClientException("主服务器未返回 ZIP 测试数据: Content-Type=" + contentType);
                 }
-                Files.copy(body, target, StandardCopyOption.REPLACE_EXISTING);
+                try (OutputStream out = Files.newOutputStream(target,
+                        StandardOpenOption.CREATE,
+                        StandardOpenOption.TRUNCATE_EXISTING,
+                        StandardOpenOption.WRITE)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = body.read(buffer)) >= 0) {
+                        if (cancelled != null && cancelled.getAsBoolean()) {
+                            throw new TaskCancelledException();
+                        }
+                        out.write(buffer, 0, read);
+                    }
+                }
             }
-        } catch (TestcaseChangedException | AgentClientException ex) {
+        } catch (TestcaseChangedException | AgentClientException | TaskCancelledException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new AgentClientException("下载测试数据失败: " + ex.getMessage(), ex);

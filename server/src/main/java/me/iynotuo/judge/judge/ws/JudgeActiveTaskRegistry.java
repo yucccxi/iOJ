@@ -37,7 +37,12 @@ public class JudgeActiveTaskRegistry {
      */
     public void register(JudgeTask task, Long keyId, String nodeId, int attemptCount) {
         int effectiveTimeLimitMs = effectiveTimeLimitMs(task);
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(initialLeaseMs());
+        long now = System.nanoTime();
+        long setupDeadline = now + TimeUnit.MILLISECONDS.toNanos(
+                Math.max(initialLeaseMs(), setupMaxMs()));
+        long deadline = Math.min(
+                now + TimeUnit.MILLISECONDS.toNanos(initialLeaseMs()),
+                setupDeadline);
         ActiveJudgeTask active = new ActiveJudgeTask(
                 task.submissionId(),
                 task.claimToken(),
@@ -46,6 +51,7 @@ public class JudgeActiveTaskRegistry {
                 attemptCount,
                 task.testcaseRefs().size(),
                 effectiveTimeLimitMs,
+                setupDeadline,
                 deadline,
                 LocalDateTime.now());
         ActiveJudgeTask previous = tasks.putIfAbsent(task.submissionId(), active);
@@ -96,6 +102,33 @@ public class JudgeActiveTaskRegistry {
     public Optional<ActiveJudgeTask.Snapshot> snapshot(Long submissionId) {
         ActiveJudgeTask task = tasks.get(submissionId);
         return task == null ? Optional.empty() : Optional.of(task.snapshot());
+    }
+
+    /**
+     * Extends the setup lease of a task that has not produced its first case yet.
+     *
+     * <p>A heartbeat is advisory. Once the task has progress it is ignored, because progress owns
+     * the lease after the first case; a stale or expired claim is rejected so the agent stops.</p>
+     */
+    public HeartbeatOutcome heartbeat(Long submissionId, Long keyId, String nodeId,
+                                      String claimToken, long nowNanos) {
+        ActiveJudgeTask task = tasks.get(submissionId);
+        if (task == null
+                || !task.keyId().equals(keyId)
+                || !task.nodeId().equals(nodeId)
+                || !task.claimToken().equals(claimToken)
+                || task.isExpired(nowNanos)) {
+            return HeartbeatOutcome.REJECTED;
+        }
+        if (task.hasProgress()) {
+            return HeartbeatOutcome.IGNORED;
+        }
+        if (nowNanos >= task.setupDeadlineNanos()) {
+            return HeartbeatOutcome.REJECTED;
+        }
+        long newDeadline = Math.min(nowNanos + heartbeatLeaseNanos(), task.setupDeadlineNanos());
+        task.extendLease(newDeadline);
+        return HeartbeatOutcome.EXTENDED;
     }
 
     public Optional<ActiveJudgeTask> find(Long submissionId) {
@@ -178,10 +211,32 @@ public class JudgeActiveTaskRegistry {
         return Math.max(1, properties.getDispatch().getInitialLeaseMs());
     }
 
+    private long setupMaxMs() {
+        return Math.max(1, properties.getDispatch().getSetupMaxMs());
+    }
+
+    private long heartbeatLeaseNanos() {
+        long interval = Math.max(0, properties.getDispatch().getTaskHeartbeatIntervalMs());
+        long lease = Math.max(1, properties.getDispatch().getTaskHeartbeatLeaseMs());
+        if (interval > 0 && interval <= Long.MAX_VALUE / 3) {
+            lease = Math.max(lease, interval * 3);
+        }
+        return TimeUnit.MILLISECONDS.toNanos(lease);
+    }
+
     private long progressLeaseNanos(int effectiveTimeLimitMs) {
         double leaseMs = properties.getDispatch().getProgressLeaseMultiplier()
                 * effectiveTimeLimitMs
                 + properties.getDispatch().getProgressLeaseExtraMs();
         return TimeUnit.MILLISECONDS.toNanos(Math.max(1, (long) Math.ceil(leaseMs)));
+    }
+
+    /**
+     * Result of one setup heartbeat.
+     */
+    public enum HeartbeatOutcome {
+        EXTENDED,
+        IGNORED,
+        REJECTED
     }
 }

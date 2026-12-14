@@ -60,6 +60,10 @@ class ServerOptions:
     initial_lease_ms: int = 20_000
     lease_scan_interval_ms: int = 1_000
     progress_lease_extra_ms: int = 10_000
+    progress_lease_multiplier: float = 2.0
+    task_heartbeat_interval_ms: int = 5_000
+    task_heartbeat_lease_ms: int = 30_000
+    setup_max_ms: int = 600_000
     completed_progress_retention_ms: int = 60_000
     progress_cleanup_interval_ms: int = 10_000
     max_attempts: int = 3
@@ -157,6 +161,10 @@ class Server:
                         "initial-lease-ms": options.initial_lease_ms,
                         "lease-scan-interval-ms": options.lease_scan_interval_ms,
                         "progress-lease-extra-ms": options.progress_lease_extra_ms,
+                        "progress-lease-multiplier": options.progress_lease_multiplier,
+                        "task-heartbeat-interval-ms": options.task_heartbeat_interval_ms,
+                        "task-heartbeat-lease-ms": options.task_heartbeat_lease_ms,
+                        "setup-max-ms": options.setup_max_ms,
                         "completed-progress-retention-ms": options.completed_progress_retention_ms,
                         "progress-cleanup-interval-ms": options.progress_cleanup_interval_ms,
                         "max-attempts": options.max_attempts,
