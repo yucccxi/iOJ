@@ -168,6 +168,46 @@ def captcha_limit_server(server_factory: ServerFactory) -> Server:
     )
 
 
+@pytest.fixture(scope="session")
+def submission_rate_limit_server(server_factory: ServerFactory) -> Server:
+    return server_factory.start(
+        ServerOptions(
+            name="submission-rate-limit",
+            db_name=settings.test_db_name("submission_rate_limit"),
+            extra_yaml={
+                "ioj": {
+                    "submission": {
+                        "rate-limit": {
+                            "enabled": True,
+                            "min-interval-seconds": 2,
+                        }
+                    }
+                }
+            },
+        )
+    )
+
+
+@pytest.fixture(scope="session")
+def submission_rate_limit_stress_server(server_factory: ServerFactory) -> Server:
+    return server_factory.start(
+        ServerOptions(
+            name="submission-rate-limit-stress",
+            db_name=settings.test_db_name("submission_rate_limit_stress"),
+            extra_yaml={
+                "ioj": {
+                    "submission": {
+                        "rate-limit": {
+                            "enabled": True,
+                            "min-interval-seconds": 30,
+                        }
+                    }
+                }
+            },
+        )
+    )
+
+
 @pytest.fixture()
 def stress_server(server_factory: ServerFactory) -> Server:
     return server_factory.start(

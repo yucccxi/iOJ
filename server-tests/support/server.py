@@ -144,6 +144,9 @@ class Server:
                 },
                 "testcase": {"root": str(self.run_dir / "testcases")},
                 "problem": {"auto-publish": options.auto_publish},
+                "submission": {
+                    "rate-limit": {"enabled": False},
+                },
                 "captcha": {
                     "enabled": options.captcha,
                     "ttl-seconds": 120,
@@ -185,7 +188,7 @@ class Server:
         if options.max_testcases is not None:
             config["ioj"]["problem"]["max-testcases"] = options.max_testcases
         if options.max_code_length is not None:
-            config["ioj"]["submission"] = {"max-code-length": options.max_code_length}
+            config["ioj"]["submission"]["max-code-length"] = options.max_code_length
         return _deep_merge(config, options.extra_yaml)
 
     def start(self, *, reuse_database: bool = False) -> "Server":

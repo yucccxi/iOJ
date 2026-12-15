@@ -78,6 +78,10 @@ ioj:
   submission:
 # Maximum source length per submission, in characters.
     max-code-length: ${IOJ_SUBMISSION_MAX_CODE_LENGTH:65536}
+# Per-user minimum interval between two successful submissions; admins are exempt.
+    rate-limit:
+      enabled: ${IOJ_SUBMISSION_RATE_LIMIT_ENABLED:true}
+      min-interval-seconds: ${IOJ_SUBMISSION_RATE_LIMIT_MIN_INTERVAL_SECONDS:5}
   captcha:
 # Image CAPTCHA required by login and the two verification-code mail endpoints.
     enabled: ${IOJ_CAPTCHA_ENABLED:true}

@@ -45,6 +45,7 @@ public class SubmissionService {
     private final UserMapper userMapper;
     private final ServerJudgeProperties judgeProperties;
     private final SubmissionProperties submissionProperties;
+    private final SubmissionRateLimiter submissionRateLimiter;
     private final ApplicationEventPublisher eventPublisher;
 
     public SubmissionService(SubmissionMapper submissionMapper,
@@ -54,6 +55,7 @@ public class SubmissionService {
                              UserMapper userMapper,
                              ServerJudgeProperties judgeProperties,
                              SubmissionProperties submissionProperties,
+                             SubmissionRateLimiter submissionRateLimiter,
                              ApplicationEventPublisher eventPublisher) {
         this.submissionMapper = submissionMapper;
         this.submissionCaseMapper = submissionCaseMapper;
@@ -62,6 +64,7 @@ public class SubmissionService {
         this.userMapper = userMapper;
         this.judgeProperties = judgeProperties;
         this.submissionProperties = submissionProperties;
+        this.submissionRateLimiter = submissionRateLimiter;
         this.eventPublisher = eventPublisher;
     }
 
@@ -89,6 +92,9 @@ public class SubmissionService {
         if (testcaseRepository.count(problem.getId()) == 0) {
             throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
         }
+        // Only validation-passed submissions count toward the per-user minimum interval. The
+        // limiter is in-memory and does not participate in the database transaction.
+        submissionRateLimiter.checkAndRecord(current);
 
         Submission submission = new Submission();
         submission.setProblemId(problem.getId());
