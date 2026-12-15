@@ -72,6 +72,9 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_JUDGE_INITIAL_LEASE_MS` | integer | 否 | `20000` | task 下发后的初始内存租约 |
 | `IOJ_JUDGE_PROGRESS_LEASE_MULTIPLIER` | number | 否 | `2` | 每个测试点完成后乘以有效时限的租约倍数 |
 | `IOJ_JUDGE_PROGRESS_LEASE_EXTRA_MS` | integer | 否 | `10000` | 每个测试点完成后追加的租约毫秒数 |
+| `IOJ_JUDGE_TASK_HEARTBEAT_INTERVAL_MS` | integer | 否 | `5000` | setup 阶段任务心跳间隔；通过 `hello_ack.taskHeartbeatIntervalMs` 下发；`0` 时 Agent 不启动任务心跳 |
+| `IOJ_JUDGE_TASK_HEARTBEAT_LEASE_MS` | integer | 否 | `30000` | 每次 setup 心跳续租的基准；实际为 `max(配置值, 3 × interval)`（`interval > 0` 时） |
+| `IOJ_JUDGE_SETUP_MAX_MS` | integer | 否 | `600000` | 从任务注册到首个 `case_progress` 的 setup 总上限；实际 setup deadline 为注册时刻 + `max(initialLeaseMs, setupMaxMs)` |
 | `IOJ_JUDGE_LEASE_SCAN_INTERVAL_MS` | integer | 否 | `1000` | 内存过期租约扫描间隔 |
 | `IOJ_JUDGE_DISPATCH_INTERVAL_MS` | integer | 否 | `1000` | dispatcher 兜底 tick 间隔 |
 | `IOJ_JUDGE_RECONCILE_INTERVAL_MS` | integer | 否 | `30000` | PENDING 队列对账间隔 |
@@ -80,7 +83,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_JUDGE_MAX_ATTEMPTS` | integer | 否 | `3` | 任务最多被下发次数；达到后判 `SYSTEM_ERROR` |
 | `IOJ_JUDGE_NODE_OFFLINE_SECONDS` | integer | 否 | `90` | 超过该秒数没有任何入站 WS 消息则视为离线 |
 | `IOJ_JUDGE_RECOVERY_BATCH_SIZE` | integer | 否 | `500` | 启动恢复和对账扫描的批大小 |
-| `IOJ_JUDGE_WS_PING_INTERVAL_MS` | integer | 否 | `15000` | 服务端应用层 ping 间隔 |
+| `IOJ_JUDGE_WS_PING_INTERVAL_MS` | integer | 否 | `15000` | 服务端连接层 ping 间隔 |
 | `IOJ_JUDGE_WS_MAX_MESSAGE_BYTES` | integer | 否 | `1048576` | 单条入站 WS 消息上限 |
 | `IOJ_JUDGE_WS_SEND_BUFFER_BYTES` | integer | 否 | `4194304` | 出站 WS 缓冲区上限 |
 | `IOJ_JUDGE_WS_SEND_TIME_LIMIT_MS` | integer | 否 | `10000` | 单次出站发送的最长阻塞时间 |
@@ -104,6 +107,8 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_CAPTCHA_CLEANUP_RETENTION_HOURS` | integer | 否 | `24` | 过期图形验证码保留时间 |
 
 `ioj.datasource-check.enabled` 是 YAML 键（默认 `true`），不是环境变量；启动自检失败会打印实际生效的 URL/用户名并终止启动。
+
+> setup 心跳参数在 `register`/`heartbeat` 时计算，启动时没有配置校验或 warn。`setup-max-ms` 低于初始租约时不会调低初始租约，实际 cap 取两者较大值；`task-heartbeat-lease-ms` 低于 `3 × interval` 时按后者放大。心跳只改内存，不写数据库，不需要 schema 迁移。
 
 `ioj.judge.dispatch.startup-recovery-enabled` 是 Spring 配置键（默认 `true`），`application.yaml` 未提供对应的环境变量占位符；无数据库、仅生成文档或仅提供元数据的进程可设为 `false`（`-Popenapi` 构建已自动设置），生产环境保持默认。
 
@@ -416,7 +421,7 @@ flowchart LR
 - **主服务器必须单实例运行**：WS session、内存租约和 pending queue 不共享；多实例需要粘性会话、共享队列和分布式锁，当前未实现。
 - Agent 不需要对外开放端口，只需要能出站访问主服务器的 HTTP 与 WS。
 - 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
-- 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；WS 断线/心跳超时会立即重排该连接的任务。
+- 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；首个 `case_progress` 前 Agent 可发 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 的进度租约接管。WS 断线/连接层心跳超时会立即重排该连接的任务，不等租约到期。
 - 重启时启动恢复会重排**所有** `JUDGING`（内存租约和 WS 连接已丢失），并重建 `PENDING` 队列。
 - 运行时直接执行 SQL 插入 `PENDING` 会在下一个 30 秒对账周期进入内存队列，不需要重启 server。
 - 一个 key 对应一个 `nodeId`；更换 key 或 nodeId 时先停旧 Agent，再启用新 key。禁用/删除旧 key 会关闭其 WS 连接并重排任务。
@@ -477,7 +482,7 @@ sudo systemctl stop ioj
 sudo cp server/target/server-0.0.1-SNAPSHOT.jar /opt/ioj/server.jar
 sudo systemctl start ioj
 
-# 判题机（v6 不兼容 v5：需在维护窗口升级所有 Agent；逐台替换时旧 Agent 会退出 78）
+# 判题机（v7 不兼容 v6：需在维护窗口升级所有 Agent；旧 Agent 启动会退出 78）
 ./mvnw -B -pl judge-agent -am clean package
 sudo systemctl stop ioj-judge-agent
 sudo cp judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar /opt/ioj-agent/judge-agent.jar
@@ -498,9 +503,11 @@ sudo tar -C /var/lib/ioj -xzf /backup/testcases-before-upgrade-<timestamp>.tar.g
 sudo chown -R ioj:ioj /var/lib/ioj/testcases
 ```
 
-> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。v6 不兼容 v5：升级顺序必须是“先升级主服务器，再升级所有 Agent”，或维护窗口内一起升级；旧 Agent 会在 `/config` 校验时发现版本不匹配，以退出码 `78` 拒绝启动，不会领取任务。排障先看 `ProtocolVersion` 和发布说明。
+> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。v7 不兼容 v6：升级方案必须是维护窗口内同时升级 server 和所有 Agent，或先停掉所有旧 Agent，再升级 server 并逐台启动 v7 Agent。
 >
-> 当前协议版本为 `6`。v6 删除 HTTP claim/task heartbeat/result/release，新增 `/internal/judge/ws`，任务租约和逐点进度迁到主服务器内存。`lease_expires_at`/`idx_submissions_lease` 暂时保留但代码不使用，不需要执行删除迁移。回滚必须同时回滚主服务器和所有 Agent 到 v5；只回滚 server 会让 v6 Agent 因协议不匹配退出。
+> 新启动/重启的旧 Agent 会在 `/config` 校验时发现版本不匹配，以退出码 `78` 拒绝启动；已运行的旧 Agent 不会重新拉 `/config`，它会在 WS `hello` 阶段被 `1008` 关闭（reason 为“协议版本不匹配，请升级判题 Agent”），按退避重连且不能领取任务。排障先看 `ProtocolVersion` 和发布说明。
+>
+> 当前协议版本为 `7`。v6 删除 HTTP claim/task heartbeat/result/release 并新增 `/internal/judge/ws`；v7 在 WS 控制面上增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，任务租约和逐点进度仍在主服务器内存。`lease_expires_at`/`idx_submissions_lease` 暂时保留但代码不使用，不需要执行删除迁移。回滚必须同时回滚主服务器和所有 Agent 到 v6；只回滚 server 会让 v7 Agent 在 `/config`（重启时）或 WS `hello`（已运行时）因协议不匹配被拒绝。
 
 ### 9.1 CI 部署
 
@@ -526,6 +533,7 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 - [ ] 已在 `/api/v1/admin/judge-keys` 为每台判题机创建独立 key，旧 key 已禁用
 - [ ] 判题机已安装 Isolate，`isolate.service` 为 active，运行用户能执行 `isolate --version`，`isolate --check-config` 通过
 - [ ] Agent 配置的 `IOJ_JUDGE_SERVER_URL` 使用内网地址；公网 Nginx 未暴露 `/internal/judge/**` 或 `/internal/judge/ws`；内网代理已配置 WebSocket upgrade 和足够的 `proxy_read_timeout`
+- [ ] 主服务器与所有 Agent 的 `ProtocolVersion.CURRENT` 一致（当前 `7`）；v7 不支持 v6 Agent 混跑，升级/回滚在维护窗口内同时处理
 - [ ] Agent 配置的 key 只出现在环境变量/权限 0640（属主为运行用户）的配置文件中，没有写进仓库
 - [ ] `IOJ_TESTCASE_ROOT` 指向持久化磁盘，目录属主为运行 server 的用户且权限为 `0700`；数据库和 testcase 目录都已纳入备份
 - [ ] `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘，目录属主为运行 Agent 的用户且权限为 `0700`；`IOJ_TESTCASE_CACHE_MAX_BYTES` 符合磁盘容量

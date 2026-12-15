@@ -167,7 +167,7 @@ uv run pytest -m 'not e2e and not stress'
 
 - 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
 - Agent 启动时拉取语言与探测命令，校验全部工具链后建立 WS、发送 `hello`；缺少任意语言会拒绝启动。
-- 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在 `task` 发送成功后登记内存租约，`case_progress` 延长租约，过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
+- 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在 `task` 发送成功后登记内存租约，首个 `case_progress` 前由 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 按进度租约延长；过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
 - 当前只支持单个主服务器实例（WS session、租约和队列在内存）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
 - testcase 存在 server 本地文件仓库；WS `task` 消息下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
@@ -205,7 +205,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 提交一直“评测中” | 检查 Agent WS 连接和节点是否 ONLINE；正常断线会立即回 `PENDING`，半开连接最多等 `node-offline-seconds`；再查 Agent 日志和内存租约 |
 | Agent 启动报 `ioj.agent.key 未配置` | 没有设置管理员创建的 `IOJ_JUDGE_KEY` |
 | Agent WS 握手 / config 返回 `401` | key 错误、被禁用或已过期；重新创建/启用 key |
-| Agent WS `hello` 收到 `error` 并断开 | 同一 `nodeId` 已绑定其他 key，或一个 key 绑定了另一个 `nodeId`；换一个 `IOJ_JUDGE_NODE_ID`，或删除旧 key（会级联删除旧节点）后重建 |
+| Agent WS `hello` 被 `1008` 关闭或注册后收到 `error` | 查看 close reason：协议版本不一致、缺少主服务器要求的语言、同一 `nodeId` 已绑定其他 key，或一个 key 绑定了另一个 `nodeId`。当前协议版本为 `7`；旧 Agent 启动时 `/config` 不匹配会退出 `78`，已运行 Agent 在 WS `hello` 被关闭后按退避重连，不能领取任务。`nodeId` 冲突时换一个 `IOJ_JUDGE_NODE_ID`，或删除旧 key 后重建 |
 | 注册返回 `2009` / 收不到验证码邮件 | 看日志中的 `验证码邮件发送失败`：检查 `IOJ_MAIL_HOST`、端口/加密方式（465 用 SSL，587 用 STARTTLS）以及 `IOJ_MAIL_FROM` 是否与 SMTP 账号匹配 |
 | 注册返回 `2008` | 同邮箱 60 秒冷却 / 每小时上限默认 5 次；按 `message` 提示用户等待 |
 | 本地开发不想配 SMTP | 设 `IOJ_EMAIL_CODE_ENABLED=false`，注册不再校验验证码 |

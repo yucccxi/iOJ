@@ -45,7 +45,7 @@ GET /internal/judge/config（key 认证）
 收到 hello_ack → 进入 WS 事件循环，可接收 task
 ```
 
-- 启动配置的 `protocolVersion` 必须等于 Agent 的 `ProtocolVersion.CURRENT`（当前 `6`）；旧 Agent 会因版本不匹配以退出码 `78` 退出，不会接收任务。
+- 启动配置的 `protocolVersion` 必须等于 Agent 的 `ProtocolVersion.CURRENT`（当前 `7`）；v7 与 v6 不兼容，server 和所有 Agent 必须同时升级。新启动/重启的旧 Agent 会因版本不匹配以退出码 `78` 退出，不会接收任务；已运行旧 Agent 在 WS `hello` 阶段被 `1008` 关闭后按普通断线退避重连，也不会领取任务。
 - 如果主服务器支持的语言在本机探测失败，Agent **拒绝启动**并打印缺失语言和失败的探测命令。
 - 工具链校验完成前不会建立 WS，也不会收到任务。
 - 判题机是同构的：`requiredLanguages` 默认等于主服务器 `ioj.judge.languages` 的全部 key。
@@ -147,12 +147,13 @@ Agent 启动失败时不会建立 WS；缺少工具链会打印具体语言和�
 
 ### 连接、租约与重连
 
-- **任务租约**：只在主服务器内存，初始 `initialLeaseMs`（默认 20s），每个 `case_progress` 延长到 `now + 2×有效时限 + 10s`，且不会缩短已有 deadline。Agent 不需要 `leaseSeconds`，也没有任务心跳接口。
-- **应用层心跳**：服务端每 `pingIntervalMs`（默认 15s）发 `ping`，Agent 原样回 `pong`。超过 `node-offline-seconds`（默认 90s）没有任何入站消息，服务端按半开连接关闭。
-- **断线**：Agent 检测到 WS 关闭后立即取消所有本地任务、丢弃未确认结果；服务端立即重排该连接的任务。重连后只接收新任务，不恢复旧任务。
+- **任务租约**：只在主服务器内存，初始 `initialLeaseMs`（默认 20s）。首个 `case_progress` 之前，Agent 接受任务后立即发送一次 `task_heartbeat`，之后每 `hello_ack.taskHeartbeatIntervalMs`（默认 5s，`0` 关闭；Agent 本地没有独立心跳间隔配置）发送；每次把 deadline 延长到 `now + max(taskHeartbeatLeaseMs, 3 × interval)`，封顶到注册时刻 + `max(initialLeaseMs, setupMaxMs)`（默认 600s），且不缩短已有 deadline。首个 `case_progress` 成功发送后 Agent 停止心跳，之后由进度租约 `now + 2×有效时限 + 10s` 接管。心跳只改内存，不写数据库。
+- **setup 心跳结果**：成功静默、无 ack；任务已有进度且未过期时服务端忽略；token/key/node 不匹配、租约过期或到达 setup 上限时服务端回 `task_cancelled`（`reason=heartbeat rejected`），Agent 应停止该任务。没有产生任何 `case_progress` 的任务（例如编译错误）心跳可继续到结果返回/结束，但仍受 setup 上限约束；结果 ack 重试窗口不受 setup 心跳覆盖。
+- **连接层心跳**：服务端每 `pingIntervalMs`（默认 15s）发 `ping`，Agent 原样回 `pong`。超过 `node-offline-seconds`（默认 90s）没有任何入站消息，服务端按半开连接关闭。`task_heartbeat` 不能替代 `ping`/`pong`。
+- **断线**：Agent 检测到 WS 关闭后停止 setup 心跳、按 `claimToken` 取消所有本地任务、尽力中止测试数据下载并丢弃未确认结果；服务端立即重排该连接的任务。重连后只接收新任务，不恢复旧任务。
 - **重连退避**：普通连接失败按 `ws-reconnect-min-ms` 起、`ws-reconnect-max-ms` 封顶退避并带 jitter；握手 401/403 视为认证失败，直接退出 `78`，不要无限重试。
-- **key 失效**：禁用/删除 key 会关闭已有连接；过期在服务端 WS 心跳检查时关闭。Agent 应重新创建/启用 key 后重启。
-- **结果确认**：发送 `task_result` 后等待 `task_result_ack`，超时默认 10s；`success=false, retryable=true` 时用同一 token 重试，窗口约 2 分钟；`retryable=false` 或收到 `task_cancelled` 时停止并丢弃结果。
+- **key 失效**：禁用/删除 key 会关闭已有连接；过期在服务端连接层 WS 心跳检查时关闭。Agent 应重新创建/启用 key 后重启。
+- **结果确认**：发送 `task_result` 后等待 `task_result_ack`，超时默认 10s；`success=false, retryable=true` 时用同一 token 重试，最多约 2 分钟；`retryable=false` 或收到 `task_cancelled` 时停止并丢弃结果。首个 progress 后 setup 心跳已停止，是否接受重试仍受当前进度租约和是否已重排限制。
 - **单实例**：主服务器只能有一个 dispatcher/reaper/启动恢复实例，WS session 和租约不共享。
 
 ### 测试数据缓存
@@ -256,16 +257,17 @@ Agent 启动失败时的退出码：
 | --- | --- | --- |
 | HTTP | `GET /internal/judge/config` | 启动时拉取语言、探测命令、checker 和协议版本 |
 | HTTP | `GET /internal/judge/tasks/{id}/testcases/{testcaseId}?claimToken=...&sha256=...` | 下载单个测试用例 ZIP（`<random>.in` / `<random>.out`） |
-| WS 客户端 → 服务端 | `hello`、`case_progress`、`task_result`、`task_release`、`pong` | 注册、逐点进度、终态结果、释放、心跳回应 |
-| WS 服务端 → 客户端 | `hello_ack`、`task`、`task_cancelled`、`task_result_ack`、`ping`、`error` | 注册确认、任务下发、取消、结果确认、心跳、错误 |
+| WS 客户端 → 服务端 | `hello`、`task_heartbeat`、`case_progress`、`task_result`、`task_release`、`pong` | 注册、setup 续租、逐点进度、终态结果、释放、连接心跳回应 |
+| WS 服务端 → 客户端 | `hello_ack`、`task`、`task_cancelled`、`task_result_ack`、`ping`、`error` | 注册确认（含 `taskHeartbeatIntervalMs`）、任务下发、取消、结果确认、连接层心跳、错误 |
 
 - 任务通过 WS `task` 消息下发，包含 `problemId`、`claimToken`、`testcaseRefs` 和 `languageConfig`；不存在 HTTP claim。
 - 每个 testcase 通过 HTTP 下载；`Accept: application/zip`，ZIP 只有 `<random>.in` 和 `<random>.out` 两个条目。
 - Agent 按 `problemId + testcaseId` 缓存，用每个引用的 `sha256` 判断是否需要重新下载。
 - 下载接口返回 `409` 或下载后 SHA-256 不一致时，Agent 发送 `task_release`，等待新任务，而不是继续使用旧任务。
-- 每完成一个测试点发送 `case_progress`；结束后发送 `task_result` 并等待 `task_result_ack`。
+- 收到 `task_cancelled` 时按 `claimToken` 取消对应任务；下载中的取消检查会中止下载并抛 `TaskCancelledException`，此时不发送 `task_release`、不回报结果。
+- 每完成一个测试点发送 `case_progress`；首个 `case_progress` 成功发送后停止 setup 心跳。结束后发送 `task_result` 并等待 `task_result_ack`。
 - 结果写入会校验 `claimToken` 和 `JUDGING` 状态；同一 token 重复回报幂等，旧 token 返回 `success=false, code=1005`。
-- 租约过期/断线后主服务器重新排队任务；达到 `max-attempts` 判 `SYSTEM_ERROR`。
+- 租约过期/断线后主服务器重新排队任务；setup 心跳到达 setup deadline 后被拒绝并发送 `task_cancelled`；达到 `max-attempts` 判 `SYSTEM_ERROR`。
 
 ## 9. 排障
 
@@ -273,14 +275,15 @@ Agent 启动失败时的退出码：
 | --- | --- |
 | `ioj.agent.key 未配置` | 设置 `IOJ_JUDGE_KEY` |
 | WS 握手 / config 返回 `401` | key 错误/禁用/过期；重新创建或启用；Agent 以 `78` 退出 |
-| WS `hello` 收到 `error` 或连接关闭 | `nodeId` 已绑定其他 key、一个 key 绑定了另一个 nodeId、协议版本不符或语言缺失；按 `message` 修正 |
+| WS `hello` 被 `1008` 关闭或注册后收到 `error` | 查看 close reason：`nodeId` 已绑定其他 key、一个 key 绑定了另一个 `nodeId`、协议版本不符或语言缺失；按 reason 修正。首次 `hello` 校验失败不会收到 `error` 文本消息 |
 | 启动失败 `判题机能力校验失败` | 本机缺少主服务器要求的语言工具链；按日志中的探测命令安装后重启 |
-| 启动失败 `主服务器协议版本不匹配` | 主服务器与 Agent 的 `ProtocolVersion.CURRENT` 不一致（当前 `6`）；升级 Agent 或回滚主服务器 |
+| 启动失败 `主服务器协议版本不匹配` | 主服务器与 Agent 的 `ProtocolVersion.CURRENT` 不一致（当前 `7`）；升级 Agent 或回滚主服务器。已运行 Agent 在 WS `hello` 被 `1008` 关闭后按退避重连，重启后才会在 `/config` 退出 `78` |
 | 启动失败 `无法从主服务器获取判题配置` | 检查 `IOJ_JUDGE_SERVER_URL`、网络和主服务器状态；Agent 会按 `config-fetch-retries` 重试 |
 | 一直收不到任务 | 检查 `GET /api/v1/admin/judge-nodes`、节点是否 ONLINE、主服务器是否有 PENDING、Agent 并发是否已满 |
-| 任务一直 JUDGING | 检查 Agent WS 日志、节点状态和 progress；正常断线应立即回 `PENDING`，半开连接最多等 `node-offline-seconds` |
+| 任务一直 JUDGING | 检查 Agent WS 日志、节点状态和 progress；正常断线应立即回 `PENDING`，半开连接最多等 `node-offline-seconds`；首个 case 前没有心跳或被拒绝时检查 `task-heartbeat-interval-ms` / `setup-max-ms`，等待租约到期重排 |
+| 收到 `task_cancelled(reason=heartbeat rejected)` | 检查 setup 上限、心跳间隔和 `claimToken`；Agent 应停止该任务，不要继续发送旧 token 的结果 |
 | 日志 `测试数据缓存不可用，将直接下载` | 检查 `IOJ_TESTCASE_CACHE_DIR`、目录属主和 `0700` 权限；Agent 会继续直接下载 |
-| `测试数据 bundle 哈希不一致` | 确认双方协议版本为 `6`，发送 `task_release` 后等待新任务；不要手工修改缓存目录中的 `.sha256` |
+| `测试数据 bundle 哈希不一致` | 确认双方协议版本为 `7`，发送 `task_release` 后等待新任务；不要手工修改缓存目录中的 `.sha256` |
 | Python 运行失败 | 确认主服务器 Python 配置同时有 `compile-command: python3 -m py_compile main.py` 和 `copy-source-to-run: true`，见 03-judge.md §4 |
 | `isolate binary is not executable` | 给运行用户执行权限，确认 `isolate --version` |
 | `This box belongs to a different user` | 换 `box-id-start` 或清理旧 box |

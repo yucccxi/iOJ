@@ -1,6 +1,6 @@
 # 内部判题 API
 
-本文是主服务器与判题 Agent 之间的内部协议契约（v6），读者为 Agent 开发、后端开发和判题机运维人员。协议分为 HTTP 与 WebSocket 两部分：HTTP 只负责启动配置和测试数据下载，任务调度、逐点进度、终态结果、释放/取消和连接心跳走 WebSocket。Isolate 参数和状态机解释见 [判题设计](../../server/03-judge.md)。
+本文是主服务器与判题 Agent 之间的内部协议契约（v7），读者为 Agent 开发、后端开发和判题机运维人员。协议分为 HTTP 与 WebSocket 两部分：HTTP 只负责启动配置和测试数据下载，任务调度、setup 任务心跳、逐点进度、终态结果、释放/取消和连接层心跳走 WebSocket。Isolate 参数和状态机解释见 [判题设计](../../server/03-judge.md)。
 
 > 返回目录：[内部判题 API 索引](README.md)
 
@@ -23,7 +23,7 @@ key 失效条件：
 
 - key 不存在、被禁用、已过期，或请求头缺失/格式错误：HTTP 返回 `401 + 1002`，WS 握手返回 HTTP `401`，不升级连接。
 - 使用用户 JWT 访问内部接口：`403 + 1003`（身份有效但不是 JUDGE）。
-- 已建立的 WS 连接：禁用、删除 key 会立即关闭；过期由 WS 心跳检查周期关闭（默认每 15 秒检查一次）。
+- 已建立的 WS 连接：禁用、删除 key 会立即关闭；过期由连接层 WS 心跳（`ping`/`pong`）检查周期关闭（默认每 15 秒检查一次）。
 - 一个 key 只能绑定一个 `nodeId`；同一 `nodeId` 换 key 注册会返回 `409 + 1005`（WS 上为 `error` 后关闭）。处理方式是换一个 `nodeId`，或删除旧 key（会级联删除旧节点）后重建。
 
 > Agent 不需要入站端口，只需要出站访问主服务器的 HTTP 与 WS。不要把 key 放在查询参数中，避免进入 access log。
@@ -61,7 +61,7 @@ WS 不使用该信封，所有消息都是 UTF-8 JSON 文本帧：
 
 ### 1.3 协议版本
 
-当前 `ProtocolVersion.CURRENT = 6`。
+当前 `ProtocolVersion.CURRENT = 7`。
 
 | 版本 | 变更 |
 | --- | --- |
@@ -70,9 +70,11 @@ WS 不使用该信封，所有消息都是 UTF-8 JSON 文本帧：
 | v4 | 删除恒为空的 `testcases` 和冗余的 `testcaseBundleUrl`，所有任务从 HTTP 下载 bundle |
 | v5 | 删除整题 bundle 和 `bundleSha256`，改为 `testcaseRefs`；每个 testcase 单独下载并校验 SHA-256 |
 | v6 | 删除 HTTP claim/task heartbeat/result/release，新增 `/internal/judge/ws`；任务租约和逐点进度迁到主服务器内存 |
+| v7 | 增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`；首个 `case_progress` 前心跳续租，setup 受总上限约束 |
 
-- Agent 启动时拉取 `/config`，校验 `protocolVersion == 6`；不一致时拒绝启动，退出码 `78`。
-- v6 与 v5 不兼容：主服务器与所有 Agent 必须同时升级，不能让旧 Agent 连接到 v6 主服务器。
+- Agent 启动时拉取 `/config`，校验 `protocolVersion == 7`；不一致时拒绝启动，退出码 `78`。
+- v7 与 v6 不兼容：主服务器与所有 Agent 必须同时升级，不能让旧 Agent 连接到 v7 主服务器；v7 不支持滚动混跑。
+- 已运行的旧 Agent 不会在重连时重新拉取 `/config`。它向 v7 主服务器发送 `hello` 时会在注册前被 `1008` 关闭，原因写入 close reason（`协议版本不匹配，请升级判题 Agent`）；Agent 按普通断线退避重连，不能领取任务。重启后重新拉取 `/config` 才会以退出码 `78` 退出。
 - 请求中不再有 `protocolVersion` 诊断字段；兼容性由启动校验和 WS `hello` 校验共同保证。
 
 ## 2. 启动配置
@@ -92,7 +94,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
   "code": 0,
   "message": "ok",
   "data": {
-    "protocolVersion": 6,
+    "protocolVersion": 7,
     "configVersion": "<sha256-hex>",
     "requiredLanguages": ["JAVA", "CPP", "C", "PYTHON3"],
     "languages": {
@@ -149,7 +151,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data.protocolVersion` | integer | 内部协议版本，当前 `6` |
+| `data.protocolVersion` | integer | 内部协议版本，当前 `7` |
 | `data.configVersion` | string | 语言/checker 配置的 SHA-256，十六进制，用于诊断 |
 | `data.requiredLanguages` | string[] | Agent 必须支持的全部语言；等于主服务器 `ioj.judge.languages` 的 key 集合 |
 | `data.languages` | object | 按语言名索引的命令快照，见 §9.2 |
@@ -180,7 +182,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 - 握手由 `JudgeKeyAuthenticationFilter` 认证，`JudgeHandshakeInterceptor` 把 `keyId` 写入 WS session attributes。
 - 允许无 `Origin` 的客户端（Agent 不是浏览器）；服务端配置 `setAllowedOriginPatterns("*")`，安全边界由 judge key 与内网限制保证。
-- 连接建立后 5 秒内必须发送 `hello`；服务端在 WS 心跳检查时关闭超时的未注册连接。
+- 连接建立后 5 秒内必须发送 `hello`；服务端在连接层 WS 心跳检查时关闭超时的未注册连接。
 - 同一 `nodeId` 重复连接：新连接替换旧连接，旧连接被关闭，旧连接上的任务会被重排。
 - 同一 key 只能绑定一个 `nodeId`；`hello` 中的 nodeId 与数据库绑定不一致时返回 `error` 并关闭。
 
@@ -188,7 +190,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `protocolVersion` | integer | 是 | 必须等于 `6` |
+| `protocolVersion` | integer | 是 | 必须等于 `7` |
 | `nodeId` | string | 是 | Agent 实例唯一 id，一台 Agent 一个 |
 | `hostname` | string / null | 否 | 主机名，供运维查看 |
 | `version` | string / null | 否 | Agent 版本 |
@@ -200,7 +202,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 {
   "type": "hello",
   "payload": {
-    "protocolVersion": 6,
+    "protocolVersion": 7,
     "nodeId": "judge-1",
     "hostname": "judge-1.campus",
     "version": "0.0.1",
@@ -215,25 +217,27 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `protocolVersion` | integer | 服务端协议版本，当前 `6` |
+| `protocolVersion` | integer | 服务端协议版本，当前 `7` |
 | `nodeId` | string | 注册成功的节点 id |
 | `serverTimeEpochMs` | integer | 服务端墙钟时间，Unix epoch 毫秒 |
 | `initialLeaseMs` | integer | 任务下发后的初始内存租约，默认 `20000` |
 | `progressLeaseMultiplier` | number | 每个测试点完成后的租约倍数，默认 `2` |
 | `progressLeaseExtraMs` | integer | 每个测试点完成后的额外租约，默认 `10000` |
-| `pingIntervalMs` | integer | 服务端应用层 ping 间隔，默认 `15000` |
+| `pingIntervalMs` | integer | 服务端连接层 ping 间隔，默认 `15000` |
+| `taskHeartbeatIntervalMs` | integer | setup 阶段任务心跳间隔，默认 `5000`；`0` 时 Agent 不启动任务心跳；由 `ioj.judge.dispatch.task-heartbeat-interval-ms` 下发 |
 
 ```json
 {
   "type": "hello_ack",
   "payload": {
-    "protocolVersion": 6,
+    "protocolVersion": 7,
     "nodeId": "judge-1",
     "serverTimeEpochMs": 1765458000000,
     "initialLeaseMs": 20000,
     "progressLeaseMultiplier": 2,
     "progressLeaseExtraMs": 10000,
-    "pingIntervalMs": 15000
+    "pingIntervalMs": 15000,
+    "taskHeartbeatIntervalMs": 5000
   }
 }
 ```
@@ -251,8 +255,9 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 | 正常关闭 / 网络断开 | `JudgeSessionRegistry` 移除 session，标记节点 `OFFLINE`，立即重排该连接的任务 | 取消所有本地任务，丢弃未确认结果，退避重连 |
 | 同一 nodeId 新连接 | 旧连接以 `1008` 关闭，reason `replaced`；旧连接任务重排 | 旧连接停止；新连接重新 hello |
 | 5 秒内未 hello | 未注册连接被关闭（`1008`，reason `hello timeout`） | 检查启动逻辑，重连后先发 hello |
+| 首次 hello 校验失败（协议版本、语言、nodeId/key） | 连接尚未注册，不发送 `error` 文本；以 `1008` 关闭并在 close reason 给出原因。协议版本不符的 reason 为 `协议版本不匹配，请升级判题 Agent` | 修正认证/语言配置或升级到同一协议版本后重连 |
 | key 禁用/删除 | 事件触发，立即关闭该 key 的连接（`1008`，reason `key expired`） | 认证失败，退出 `78`，不要无限重连 |
-| key 过期 | 心跳检查时关闭连接（`1008`，reason `key expired`） | 重新创建/启用 key 后重启 |
+| key 过期 | 连接层心跳检查时关闭连接（`1008`，reason `key expired`） | 重新创建/启用 key 后重启 |
 | 超过 `node-offline-seconds` 无任何入站消息 | 关闭连接（`1004`，reason `stale`）并重排任务 | 检查网络和 ping/pong 处理，重连 |
 
 - 连接关闭后，Agent 不得再补发旧任务的 `case_progress` 或 `task_result`；重连后只接收新任务。
@@ -260,7 +265,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 - 关闭码 `1008` 通常表示策略/认证问题，不要原样无限重试；`1004` 通常表示半开连接，可以重连。
 - 节点列表的在线状态、运行中任务数和最近心跳时间以管理接口为准，见 [管理后台](../frontend/05-admin.md#6-判题节点列表)。
 
-### 3.3 应用层心跳
+### 3.3 连接层心跳（ping/pong）
 
 服务端每 `pingIntervalMs`（默认 15 秒）发送：
 
@@ -280,7 +285,35 @@ Agent 必须原样返回 `nonce`：
 }
 ```
 
-`pong`、`case_progress`、`task_result` 都会刷新服务端的 `lastSeenAt`。超过 `ioj.judge.dispatch.node-offline-seconds`（默认 90 秒）没有任何入站消息，连接按半开处理。
+注册后的任意入站 WS 消息（包括 `pong`、`task_heartbeat`、`case_progress`、`task_result`、`task_release`）都会刷新服务端的 `lastSeenAt`。超过 `ioj.judge.dispatch.node-offline-seconds`（默认 90 秒）没有任何入站消息，连接按半开处理。`task_heartbeat` 是 setup 租约续租，不是连接层 `ping` 的替代；服务端仍按 `pingIntervalMs` 发送 `ping`。
+
+### 3.4 任务心跳（setup）
+
+`task_heartbeat` 是客户端 → 服务端的独立消息，只在首个 `case_progress` 之前用于延长 setup 租约；它不是连接层 ping/pong。
+
+```json
+{
+  "type": "task_heartbeat",
+  "payload": {
+    "submissionId": 500,
+    "claimToken": "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f"
+  }
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `submissionId` | integer | 是 | 当前 setup 中的提交 id |
+| `claimToken` | string | 是 | 当前 claim 的 fencing token |
+
+行为：
+
+- Agent 接受 `task` 后立即发送一次，之后每 `hello_ack.taskHeartbeatIntervalMs`（默认 `5000`，`0` 不启动）发送；首个 `case_progress` 成功发送后、任务结束、收到 `task_cancelled`、断线或 Agent 停机时停止。
+- 同一连接上的消息按现有单线程 executor 串行处理；成功静默，没有 ack。
+- 任务已有首个 `case_progress` 且未过期：静默忽略（`IGNORED`），不延长租约，也不回错误。
+- 任务不存在、key/node/claimToken 不匹配、租约已过期或到达 setup 总上限：返回 `task_cancelled`，`reason` 为 `heartbeat rejected`。Agent 应停止该任务；任务是否重新入队仍由 reaper/断线逻辑决定。
+- 缺少 `submissionId`、`claimToken` 缺失或空白的畸形心跳：只记录日志并忽略，不产生业务响应，不延长租约。
+- 心跳只修改内存 deadline，不写数据库，也不更新逐点进度；首个 `case_progress` 后由进度租约接管。租约计算和 setup 上限见 §10.1。
 
 ## 4. 消息一览
 
@@ -290,6 +323,7 @@ Agent 必须原样返回 `nonce`：
 | --- | --- | --- |
 | `hello` | 注册节点；连接后的第一条消息 | `protocolVersion`、`nodeId`、`hostname`、`version`、`languages`、`maxConcurrency`、`isolateVersion` |
 | `case_progress` | 回报一个已完成的测试点 | `submissionId`、`claimToken`、`ordinal`、`status`、`timeUsedMs`、`memoryUsedKb`、`message` |
+| `task_heartbeat` | setup 阶段续租；首个 `case_progress` 前有效 | `submissionId`、`claimToken` |
 | `task_result` | 回报完整终态结果 | `submissionId`、`claimToken`、`status`、`timeUsedMs`、`memoryUsedKb`、`compileMessage`、`judgeMessage`、`cases` |
 | `task_release` | 释放尚未执行的任务 | `submissionId`、`claimToken`、`reason` |
 | `pong` | 回应服务端心跳 | `nonce`（原样返回） |
@@ -298,16 +332,17 @@ Agent 必须原样返回 `nonce`：
 
 | type | 作用 | payload 关键字段 |
 | --- | --- | --- |
-| `hello_ack` | 节点注册成功，可以接收任务 | `protocolVersion`、`nodeId`、`serverTimeEpochMs`、`initialLeaseMs`、`progressLeaseMultiplier`、`progressLeaseExtraMs`、`pingIntervalMs` |
+| `hello_ack` | 节点注册成功，可以接收任务 | `protocolVersion`、`nodeId`、`serverTimeEpochMs`、`initialLeaseMs`、`progressLeaseMultiplier`、`progressLeaseExtraMs`、`pingIntervalMs`、`taskHeartbeatIntervalMs` |
 | `task` | 下发一个任务 | 与 `JudgeTask` 相同；没有 `leaseSeconds` |
 | `task_cancelled` | 任务已被重排/失效，Agent 必须停止并丢弃结果 | `submissionId`、`claimToken`、`reason` |
 | `task_result_ack` | 终态结果已落库或幂等成功/失败 | `submissionId`、`claimToken`、`success`、`code`、`message`、`retryable` |
-| `ping` | 应用层心跳 | `nonce` |
+| `ping` | 连接层心跳 | `nonce` |
 | `error` | 协议/鉴权/业务错误 | `code`、`message` |
 
-- 未知 `type`：服务端返回 `error`，当前连接保持。
-- 非法 JSON、缺少 `type`、在 `hello` 前发送其他消息：服务端返回 `error` 后关闭连接。
-- 协议版本不符、语言缺失、nodeId/key 冲突、重复 `hello`：服务端返回 `error` 后关闭连接。
+- 未知 `type`：已注册连接收到服务端 `error`，当前连接保持。
+- 首次 `hello` 校验失败（协议版本不符、语言缺失、nodeId 为空/冲突、key 失效）：连接尚未注册，服务端不发送 `error` 文本，直接以 `1008` 关闭并在 close reason 给出原因；协议版本不符的 reason 为 `协议版本不匹配，请升级判题 Agent`。
+- 非法 JSON、缺少 `type`：已注册连接收到 `error` 后以 `1008` 关闭；未注册连接（包括在 `hello` 前发送其他消息）仅按关闭处理，不发送 `error` 文本。
+- 已注册连接重复 `hello`：服务端发送 `error` 后以 `1008` 关闭。
 
 ## 5. 任务下发与领取
 
@@ -369,7 +404,7 @@ Agent 必须原样返回 `nonce`：
 - 单节点在途任务数不超过 `hello.maxConcurrency`；服务端以自身 active 计数为准，不信任 Agent 上报。
 - Agent 收到 task 但没有空闲执行槽时，必须立即发送 `task_release`，服务端释放并重新排队。
 - 新提交的 pending 事件在事务提交前入队；dispatcher 的兜底定时 tick 和 30 秒 PENDING 对账共同保证不漏任务。
-- 节点断线、租约过期、达到最大尝试次数分别按 §10 处理；没有任务心跳接口。
+- 节点断线、租约过期、达到最大尝试次数分别按 §10 处理；setup 阶段心跳见 §3.4，只在首个 `case_progress` 前有效。
 
 ## 6. 逐点进度与终态结果
 
@@ -553,7 +588,7 @@ Agent 必须原样返回 `nonce`：
 - ZIP 只有 `<random>.in` 和 `<random>.out` 两个条目，没有整题 bundle。
 - Agent 下载后再计算一次 SHA-256，与 `testcaseRefs[].sha256` 比较；不一致或收到 `409` 时不得使用该内容，应发送 `task_release` 并等待新任务。
 - 响应 `Cache-Control: no-store`；重复下载是安全的，但会增加带宽。
-- 下载本身不延长内存租约；首次下载耗时仍受初始租约约束。
+- 下载请求本身不延长内存租约；首个 `case_progress` 前，Agent 的 setup `task_heartbeat` 会为包含下载/编译在内的 setup 阶段续租，但受 setup 总上限约束（见 §10.1）。
 
 ## 8. 典型时序
 
@@ -565,7 +600,7 @@ sequenceDiagram
     participant FE as 前端
 
     A->>S: GET /internal/judge/config（HTTP）
-    S-->>A: protocolVersion=6 / languages / probes
+    S-->>A: protocolVersion=7 / languages / probes
     A->>A: 工具链 + Isolate 自检
     A->>S: WS 握手 Authorization: Bearer <key>
     S-->>A: 101 Switching Protocols
@@ -576,6 +611,10 @@ sequenceDiagram
     S->>DB: UPDATE submissions SET JUDGING, claim_token ...
     S-->>A: task(JudgeTask)
     A->>A: 下载/校验 testcase，编译，逐点运行
+    loop 首个 case_progress 之前
+        A->>S: task_heartbeat(submissionId, claimToken)
+        S->>S: 延长内存 setup lease（受 setup-max 上限）
+    end
     loop 每个测试点
         A->>S: case_progress(ordinal, status, time, memory)
         S->>S: 更新内存进度，延长租约
@@ -592,8 +631,8 @@ sequenceDiagram
 
 异常分支：
 
-- WS 断开：Agent 取消本地任务；服务端立即重排该连接任务。
-- 租约过期：reaper 发送 `task_cancelled`，DB 条件更新回 `PENDING` 或 `SYSTEM_ERROR`。
+- WS 断开：Agent 停止 setup 心跳并按 `claimToken` 取消本地任务；服务端立即重排该连接任务。
+- 租约过期/心跳到达 setup 上限：reaper/心跳拒绝发送 `task_cancelled`，DB 条件更新回 `PENDING` 或 `SYSTEM_ERROR`。
 - 结果落库失败：ack `retryable=true`，Agent 用同一 token 重试；不可重试时停止。
 - 服务器重启：所有 `JUDGING` 重排/失败，内存进度丢失；旧 Agent 的结果因 claim token 变化被拒绝。
 
@@ -651,12 +690,13 @@ sequenceDiagram
 | `sha256` | string | 该测试用例 ZIP 的 SHA-256（64 位小写十六进制） |
 | `size` | integer | ZIP 字节数 |
 
-### 9.5 `JudgeCaseProgress` / `JudgeTaskResult` / `JudgeTaskResultAck`
+### 9.5 WS 消息模型
 
 - `JudgeCaseProgress` 字段见 §6.1。
 - `JudgeTaskResult` 字段见 §6.2；`JudgeResult` 是服务端内部转换后的结果模型，字段相同但不含 `submissionId`。
 - `JudgeTaskResultAck` 字段见 §6.3。
 - `JudgeTaskCancelled`：`submissionId`、`claimToken`、`reason`。
+- `JudgeTaskHeartbeat`：`submissionId`、`claimToken`，见 §3.4。
 - `JudgeTaskRelease`：`submissionId`、`claimToken`、`reason`。
 - `JudgePing` / `JudgePong`：`nonce`。
 - `JudgeWsError`：`code`、`message`。
@@ -674,11 +714,12 @@ sequenceDiagram
 ### 10.1 租约
 
 - 主服务器在 `task` 发送成功后登记 active task；初始 deadline = `now + initialLeaseMs`，默认 20 秒。
-- 每个合法 `case_progress` 将 deadline 延长到 `now + progressLeaseMultiplier × effectiveTimeLimitMs + progressLeaseExtraMs`，且不会缩短已有 deadline。
+- 注册时同时计算 setup deadline = `now + max(initialLeaseMs, setupMaxMs)`（默认 `max(20s, 600s) = 600s`）；它只限制首个 `case_progress` 前的心跳续租，不限制之后的进度租约。
+- 首个 `case_progress` 前，合法 `task_heartbeat` 将 deadline 延长到 `now + max(taskHeartbeatLeaseMs, 3 × taskHeartbeatIntervalMs)`，并封顶到 setup deadline。默认间隔 `5000 ms`、单次租约 `30000 ms`；配置的租约低于 `3 × interval` 时按后者放大。`taskHeartbeatIntervalMs = 0` 时 Agent 不启动任务心跳。心跳不会缩短已有 deadline，也不更新逐点进度的 `updatedAt`。
+- 首个 `case_progress` 后（任务未过期时），服务端忽略 `task_heartbeat`；每个合法 `case_progress` 将 deadline 延长到 `now + progressLeaseMultiplier × effectiveTimeLimitMs + progressLeaseExtraMs`，且不会缩短已有 deadline。
 - `effectiveTimeLimitMs = ceil(problem.timeLimitMs × languageConfig.timeMultiplier)`；语言系数参与计算。
 - 默认 `progressLeaseMultiplier=2`、`progressLeaseExtraMs=10000`。
-- 编译阶段不单独续租；极端慢编译可能被重排，这是已知取舍。
-- 进度和租约只改内存，不写数据库、不写 `lease_expires_at`。
+- 进度、心跳和租约只改内存，不写数据库、不写 `lease_expires_at`。没有产生任何 `case_progress` 的任务（例如编译错误）可继续发送心跳直到结果返回/任务结束，但仍受 setup deadline 约束；结果 ack 丢失后的重试窗口不受 setup 心跳覆盖。
 - 租约过期后，`JudgeLeaseReaper` 每 `lease-scan-interval-ms`（默认 1 秒）扫描内存：
   - 从 active registry 原子移除；
   - 如果节点仍在线，发送 `task_cancelled`；
@@ -688,8 +729,9 @@ sequenceDiagram
 
 ### 10.2 断线与重启
 
-- Agent 检测到 WS 关闭后立即取消所有本地任务：设置取消标志、停止接收新任务、丢弃未确认结果；当前测试点由引擎在安全点停止/清理。
-- 服务端检测到连接关闭/心跳超时后立即移除该连接（或该节点）的 active tasks 并重排，不等租约到期。
+- Agent 检测到 WS 关闭后立即取消所有本地任务：停止 setup 心跳、设置取消标志、停止接收新任务、丢弃未确认结果；下载中的任务在取消检查点中止，当前测试点由引擎在安全点停止/清理。
+- 收到 `task_cancelled` 时按 payload 的 `claimToken` 取消对应任务；同一 submission 的新 claim 使用新 token，不受旧 claim 取消状态影响。
+- 服务端检测到连接关闭/连接层心跳超时后立即移除该连接（或该节点）的 active tasks 并重排，不等租约到期。
 - 重连后 Agent 只接收新任务，不会恢复断线前的任务。
 - 如果 Agent 在服务端尚未检测到断线时发送结果，DB 的 `claim_token + status='JUDGING'` 条件仍负责 fencing；结果可能成功，也可能在重排后被拒绝。
 - 服务器启动时：
@@ -717,7 +759,8 @@ sequenceDiagram
 | --- | --- |
 | `/config` 网络失败 | 按 `config-fetch-retries` / `config-fetch-retry-delay-ms` 重试；耗尽后退出 `75` |
 | `/config` 401/403 | key 错误/禁用/过期；退出 `78`，不要无限重试 |
-| 协议版本不匹配 | 升级 Agent 或回滚主服务器；退出 `78` |
+| 启动 `/config` 协议版本不匹配 | 升级 Agent 或回滚主服务器；退出 `78` |
+| WS `hello` 协议版本不匹配 | 服务端以 `1008` 关闭并在 close reason 提示；Agent 按退避重连，不能领取任务。重启后 `/config` 仍不匹配会退出 `78` |
 | 工具链/Isolate 探测失败 | 安装缺失工具链后重启；退出 `78` |
 | WS 握手 401/403 | key 无效或角色不对；退出 `78` |
 | WS 普通连接失败 | 指数/退避重连（当前 1s 起、最大 30s、带 jitter），不要退出 |
@@ -725,7 +768,8 @@ sequenceDiagram
 | 收到 `error` 后连接关闭 | 按关闭原因处理；协议/认证错误不要原样重试 |
 | testcase 下载 409 | 测试用例替换或任务失效；发送 `task_release`，等待新任务 |
 | testcase 下载其他错误 | 当前任务内不重试，按 `SYSTEM_ERROR` 结束或释放任务 |
-| `task_result` 等待 ack 超时 | 用同一 token 重试；默认 ack 超时 10 秒，窗口约 2 分钟 |
+| 收到 `task_cancelled(reason=heartbeat rejected)` | 停止任务，检查 setup 上限/心跳间隔/claimToken；等待租约到期后重排，不要继续发送旧 token 的结果 |
+| `task_result` 等待 ack 超时 | 用同一 token 重试；默认 ack 超时 10 秒，Agent 最多重试约 2 分钟。首个 progress 后 setup 心跳已停止，能否接受仍受当前进度租约和是否已重排限制 |
 | ack `success=false, retryable=true` | 用同一 token 重试 |
 | ack `success=false, retryable=false` | 停止该任务，不要重试 |
 | 空任务/无任务 | 不需要轮询；等待服务端 `task` 或重连 |

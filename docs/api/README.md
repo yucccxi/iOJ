@@ -48,7 +48,7 @@ Authorization: Bearer <judge-key>
 ```
 
 - key 的明文只在创建响应中出现一次；服务端只保存 SHA-256 哈希和前 12 位前缀。
-- key 可以设置过期时间，也可以被禁用或删除；失效后 HTTP 内部接口返回 `401`，已建立的 WS 连接会被服务端关闭并重排任务。禁用/删除立即触发关闭；过期由 WS 心跳检查周期关闭。
+- key 可以设置过期时间，也可以被禁用或删除；失效后 HTTP 内部接口返回 `401`，已建立的 WS 连接会被服务端关闭并重排任务。禁用/删除立即触发关闭；过期由连接层 WS 心跳（`ping`/`pong`）检查周期关闭。
 - 用户 JWT 不得访问 `/internal/judge/**`，判题 key 也不得访问 `/api/v1/**`；两类凭据不得混用。
 - 一个 key 只对应一个判题节点。
 
@@ -248,7 +248,8 @@ Authorization: Bearer <judge-key>
 - 前端接口使用 `/api/v1` 前缀；新增可选字段视为兼容变更，删除字段、改变字段含义或枚举取值视为不兼容变更。
 - 不兼容变更必须新增版本前缀或提供迁移期。
 - 已废弃：`GET /api/v1/problems`（题目列表）。登录状态下返回 `405` + `1000`，未登录时可能先返回 `401`；替代接口为 `GET /api/v1/catalog`。
-- 内部判题协议使用独立版本号（当前 `6`），详见 [内部判题 API](judge/README.md)。v6 使用 `/internal/judge/ws` 作为控制面；协议版本不兼容时 Agent 拒绝启动，而不是带着不匹配的字段继续运行。
+- 内部判题协议使用独立版本号（当前 `7`），详见 [内部判题 API](judge/README.md)。v6 使用 `/internal/judge/ws` 作为控制面；v7 增加 setup 阶段的 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，server 与所有 Agent 必须同时升级，不支持 v6 Agent 混跑。
+- 协议版本不兼容时，Agent 启动拉取 `/config` 会以退出码 `78` 拒绝启动；已运行的旧 Agent 在 WS `hello` 阶段会被 `1008` 关闭并按退避重连，不能领取任务。
 
 ## 10. 相关文档
 

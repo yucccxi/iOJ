@@ -14,6 +14,7 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 │   ├── JudgeTask / JudgeTestcaseRef / JudgeLanguageConfig
 │   ├── JudgeResult / JudgeCaseResult
 │   ├── JudgeHello / JudgeHelloAck / JudgeCaseProgress
+│   ├── JudgeTaskHeartbeat
 │   ├── JudgeTaskResult / JudgeTaskResultAck / JudgeTaskCancelled / JudgeTaskRelease
 │   ├── JudgeWsMessage / JudgeWsMessageType / JudgePing / JudgePong / JudgeWsError
 │   ├── TestcaseBundleFormat
@@ -31,7 +32,8 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 │   ├── AgentRunner / AgentBootstrap / DefaultAgentBootstrap / AgentTaskMapper / AgentProperties
 │   ├── JudgeAgentWebSocketClient / JudgeAgentEvent
 │   ├── TestcaseCache / TestcaseZipReader
-│   └── HttpJudgeAgentClient（只保留 config/testcase 下载）
+│   ├── HttpJudgeAgentClient（只保留 config/testcase 下载）
+│   └── TaskCancelledException（下载取消）
 ├── server-tests/            # Python + pytest 黑盒测试（api / judge / stress）
 └── server/                  # Web API + 数据库 + 调度
     └── me.iynotuo.judge
@@ -50,6 +52,8 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 ```
 
 `server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置。`server-tests` 是独立的 Python 测试工程，不参与 Maven 构建。
+
+> v7 的 Agent 本地任务状态以 `claimToken` 为作用域：`AgentRunner` 的 `runningTasks` 用 token 作为 key，收到 `task_cancelled` 只取消匹配 token 的 `RunningTask`；同一 submission 的新 claim 不受旧 claim 取消状态影响。`TestcaseCache` / `HttpJudgeAgentClient` 在下载过程中检查取消并抛 `TaskCancelledException`，`execute` 捕获后不发送 release、不回报结果；HTTP 409/测试用例哈希变化仍走 `TestcaseChangedException` 并发送 `task_release`。
 
 分层职责：
 

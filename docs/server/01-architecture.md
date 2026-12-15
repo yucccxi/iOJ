@@ -39,8 +39,8 @@ flowchart LR
 
     FE -- HTTPS/JSON --> F --> C --> S --> M --> DB
     S -- 写入 PENDING --> DB
-    A1 -- WS hello/task/progress/result --> W
-    A2 -- WS hello/task/progress/result --> W
+    A1 -- WS hello/task/task_heartbeat/progress/result --> W
+    A2 -- WS hello/task/task_heartbeat/progress/result --> W
     A1 -- HTTP config/testcase --> D
     A2 -- HTTP config/testcase --> D
     W --> D
@@ -140,6 +140,10 @@ sequenceDiagram
     else CAS 更新 0 行
         TS->>TS: 丢弃陈旧候选 id
     end
+    loop setup 期间（与下载/编译并行，首个 case_progress 之前）
+        Agent->>WS: task_heartbeat(submissionId, claimToken)
+        WS->>WS: 延长内存 setup 租约（受 setup-max 上限）
+    end
     loop 每个 testcaseRef
         Agent->>Agent: 比对本地缓存 testcaseId.sha256
         opt 缓存未命中或哈希不一致
@@ -163,11 +167,11 @@ sequenceDiagram
 - **发送成功后登记租约**：WS `task` 发送成功才在 `JudgeActiveTaskRegistry` 登记 active task；发送失败释放 DB claim 并放回队列。
 - **启动恢复**：启动时重排**所有** `JUDGING`（内存租约已丢失），再扫描 `PENDING` 重建队列；队列 ready 前不下发任务。运行期每 30 秒对账一次 `PENDING`。
 - **单实例前提**：主服务器只能运行一个 dispatcher/reaper/启动恢复实例；WS session、租约和队列都在内存，多实例需要粘性会话和共享状态，当前未实现。
-- **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `6`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会建立 WS。
+- **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `7`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会建立 WS。v7 与 v6 不兼容，server 和所有 Agent 必须同时升级；旧 Agent 启动时在 `/config` 退出 `78`，已运行 Agent 在 WS `hello` 被 `1008` 关闭后按退避重连，不能领取任务。
 - **短事务**：每个 claim 的 `markClaimed` 和结果落库都是短事务；`buildTask` 在 claim 事务外读取 testcase manifest，判题过程不持有数据库连接。
 - **测试数据缓存**：Agent 按 `problemId + testcaseId` 缓存单个测试用例 ZIP，用 `testcaseRefs[].sha256` 判断是否失效；主服务器不主动推送缓存失效通知。
-- **过期回收**：`JudgeLeaseReaper` 扫描内存过期租约，把任务重新变回 `PENDING` 并入队；达到 `max-attempts` 后判 `SYSTEM_ERROR`。
-- **断线重排**：WS 关闭/心跳超时会立即重排该连接或节点的任务，不等租约到期。
+- **过期回收**：`JudgeLeaseReaper` 扫描内存过期租约，把任务重新变回 `PENDING` 并入队；达到 `max-attempts` 后判 `SYSTEM_ERROR`。首个 `case_progress` 前，`task_heartbeat` 只能把 setup deadline 延长到“注册时刻 + `max(initialLeaseMs, setupMaxMs)`”（默认 600s），不能把卡死任务永久保活。
+- **断线重排**：WS 关闭/连接层心跳超时会立即重排该连接或节点的任务，不等租约到期。
 - **幂等**：同一 `claim_token` 的重复结果在 `task_result_ack` 中返回成功但不重复写；不同 token 的迟到结果返回 `success=false, code=1005`。
 - **fail-fast**：某个测试点失败后不再执行后续测试点，节省机器资源。
 - **主服务器不执行用户代码**：server 不包含本地判题引擎或 worker，只接收 WS 进度/结果并落库。
@@ -213,7 +217,7 @@ sequenceDiagram
 | 决策 | 原因 | 代价 / 何时改 |
 | --- | --- | --- |
 | 主服务器与判题 Agent 分离 | 判题峰值不抢 Web/数据库 CPU；判题机可横向扩展 | 多一个进程和内部网络；需要 key、租约和结果幂等 |
-| 判题 Agent 使用出站 WS 长连接 | 服务端可主动下发任务和逐点进度，去掉 DB 心跳写；判题机仍位于 NAT/内网，不需要入站端口 | 需要 WS 握手/重连/心跳；主服务器只能单实例或做粘性会话 + 共享状态 |
+| 判题 Agent 使用出站 WS 长连接 | 服务端可主动下发任务和逐点进度，去掉 DB 心跳写；判题机仍位于 NAT/内网，不需要入站端口 | 需要 WS 握手/重连、连接层心跳和 setup 任务心跳；主服务器只能单实例或做粘性会话 + 共享状态 |
 | 数据库持久化 + 内存待判队列 | 少一个组件，数据库仍是事实来源，队列负责顺序与去重 | 仅支持单主服务器；重启需要启动恢复；30 秒对账兜底 |
 | 租约/进度内存化 | 每个测试点不写 DB，progress 轮询 0 次 DB | 重启丢失进度；断线/重启需要重排；completed 只保留 1 分钟 |
 | 测试数据存本地文件仓库 | 不占数据库、单测试用例 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |

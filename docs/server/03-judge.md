@@ -49,7 +49,7 @@ stateDiagram-v2
 `judge-core` 只有一个引擎实现 `IsolateJudgeEngine`，它固定使用 `IsolateSandbox`，Agent 没有其他执行引擎可选，也没有本机进程或无沙箱回退。Isolate 不可用时，Agent 在启动自检或判题阶段失败，而不是改用其他方式执行用户代码。
 
 - 主服务器没有本地判题 worker 或执行引擎；服务端调度配置见 `ServerJudgeProperties`。
-- server 端流程测试不启动 Agent：提交后只验证 `PENDING` 和接口行为；内部协议、Agent 启动、WS 任务下发/租约/队列由 [后端测试](10-testing.md) 的 `judge/` 用例覆盖；真实 Isolate 的编译、运行、判题器与缓存链路由带 `e2e` 标记的用例覆盖。
+- server 端流程测试不启动 Agent：提交后只验证 `PENDING` 和接口行为；内部协议、Agent 启动、WS 任务下发/setup 心跳/租约/队列由 [后端测试](10-testing.md) 的 `judge/` 用例覆盖；真实 Isolate 的编译、运行、判题器与缓存链路由带 `e2e` 标记的用例覆盖。
 - **自定义判题器（Special Judge）在 Isolate 沙箱中执行**。Agent 本地 `ioj.judge.checker.enabled=false` 时，带 `checker_code` 的题目返回 `CHECKER_ERROR`（见 §9），不会退回内置 token 比较。
 
 ### 2.1 代码分层
@@ -66,7 +66,7 @@ stateDiagram-v2
 judge-protocol/
 ├── SubmissionStatus / Language
 ├── JudgeTask / JudgeTestcaseRef / JudgeResult 等任务与结果 DTO
-└── JudgeHello / JudgeCaseProgress / JudgeTaskResultAck 等 WS 消息 DTO
+└── JudgeHello / JudgeCaseProgress / JudgeTaskResultAck / JudgeTaskHeartbeat 等 WS 消息 DTO
 
 judge-core/
 ├── JudgeContext / JudgeOutcome / JudgeSubmission / JudgeProblem / JudgeTestcase
@@ -81,6 +81,7 @@ judge-agent/
 ├── JudgeAgentWebSocketClient / JudgeAgentEvent
 ├── TestcaseCache / TestcaseZipReader
 ├── HttpJudgeAgentClient（只保留 config/testcase）
+├── TaskCancelledException（下载取消）
 └── AgentProperties
 
 server/judge/
@@ -105,7 +106,7 @@ server/judge/
 | --- | --- | --- |
 | 配置 | `GET /internal/judge/config` | Agent 启动时拉取语言、探测命令、checker 引导开关和协议版本；不下发 checker 运行时限/内存 |
 | 测试数据 | `GET /internal/judge/tasks/{id}/testcases/{testcaseId}?claimToken=...&sha256=...` | 下载单个测试用例 ZIP（`<random>.in` / `<random>.out`） |
-| 控制面 | WS `/internal/judge/ws` | hello/hello_ack、task、case_progress、task_result/ack、task_release、task_cancelled、ping/pong、error |
+| 控制面 | WS `/internal/judge/ws` | hello/hello_ack、task、task_heartbeat、case_progress、task_result/ack、task_release、task_cancelled、ping/pong、error |
 
 任务归属靠 `submissions` 上的字段：
 
@@ -117,23 +118,24 @@ judge_key_id / judge_node_id / claim_token / claimed_at / attempt_count
 - 主服务器没有本地判题回退：Agent 不在线或没有可用 Agent 时，提交保持 `PENDING`，不会在 server 上执行。
 - claim 候选来自内存 `PendingSubmissionQueue`；`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定归属，影响 0 行的陈旧 id 会被丢弃。
 - WS `hello.languages` 必须覆盖主服务器当前 `ioj.judge.languages` 的全部 key；缺少任意语言会 `error` 并关闭连接。Agent 启动探测正常时不会触发该错误。
-- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `6`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会建立 WS。
-- 当前内部协议版本为 `6`。`JudgeTask` 包含 `problemId` 和 `testcaseRefs`，每个引用是 `JudgeTestcaseRef`：`id`、`ordinal`、`sha256`、`size`；不再有整题 `bundleSha256`、`testcaseBundleUrl` 或 `leaseSeconds`。
+- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `7`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会建立 WS。
+- 当前内部协议版本为 `7`。v7 增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，与 v6 不兼容；server 和所有 Agent 必须同时升级，不能滚动混跑。`JudgeTask` 包含 `problemId` 和 `testcaseRefs`，每个引用是 `JudgeTestcaseRef`：`id`、`ordinal`、`sha256`、`size`；不再有整题 `bundleSha256`、`testcaseBundleUrl` 或 `leaseSeconds`。
 - 每个 testcase 单独打包成一个 ZIP，文件名由服务端文件仓库随机生成，ZIP 内只有 `<random>.in` 和 `<random>.out` 两个条目；每个 ZIP 单独计算 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存并逐个下载缺失或哈希变化的测试用例；下载 URL 是 `/internal/judge/tasks/{taskId}/testcases/{testcaseId}?claimToken=...&sha256=...`。
 - 下载时服务端先校验内存 active 租约，再校验 DB `JUDGING + claimToken`，最后校验 manifest 中的 SHA-256；任一不一致返回 `409`。Agent 应发送 `task_release` 并等待新任务，避免把替换后的新内容交给旧任务。
-- 任务租约只在主服务器内存：初始 `ioj.judge.dispatch.initial-lease-ms`（默认 20s）；每个 `case_progress` 延长到 `now + ioj.judge.dispatch.progress-lease-multiplier × 有效时限 + ioj.judge.dispatch.progress-lease-extra-ms`，且不缩短已有 deadline。没有任务心跳接口，`lease_expires_at` 不再读写。
+- 任务租约只在主服务器内存：初始 `ioj.judge.dispatch.initial-lease-ms`（默认 20s），setup deadline 为注册时刻 + `max(initial-lease-ms, setup-max-ms)`（默认 600s）。首个 `case_progress` 前，合法 `task_heartbeat` 将 deadline 延长到 `now + max(task-heartbeat-lease-ms, 3 × task-heartbeat-interval-ms)`，封顶到 setup deadline，且不缩短已有 deadline；首个 case 后（任务未过期时）心跳被忽略，`case_progress` 按 `now + progress-lease-multiplier × 有效时限 + progress-lease-extra-ms` 续租。心跳和进度只改内存，`lease_expires_at` 不再读写。
 - 节点离线阈值由 `ioj.judge.dispatch.node-offline-seconds`（默认 90s）决定；服务端每 `ping-interval-ms` 发送 `ping`，Agent 回 `pong`；超过阈值没有任何入站消息则关闭连接并重排任务。
 - 主服务器启动时，`PendingSubmissionRecovery` 会把**所有** `JUDGING` 重排/失败（内存租约和 WS 连接已丢失），并扫描 `PENDING` 重建内存队列；`ioj.judge.dispatch.startup-recovery-enabled=false` 时跳过启动恢复，仅用于无数据库的文档生成或元数据进程。
-- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。WS 断开/心跳超时会立即重排，不等租约到期。
+- 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。WS 断开/连接层心跳超时会立即重排，不等租约到期；setup 心跳到达 setup deadline 后会被拒绝并发送 `task_cancelled`，不会无限保活。
 - 同一 token 的重复结果在 `task_result_ack` 中幂等成功；旧 token 的迟到结果返回 `success=false, code=1005`，不会覆盖新结果。
 - `accepted_count` 只在条件更新真正把提交写成 `ACCEPTED` 时 +1。
 
 ## 3. 一次判题做了什么（Isolate）
 
 ```text
-AgentRunner.execute(task)
-├── TestcaseCache.loadOrFetch(task)（按 testcaseRefs 逐个命中缓存或下载并校验 sha256）
+AgentRunner.execute(RunningTask)（RunningTask 以 claimToken 区分）
+├── setup 阶段 `task_heartbeat`（首个 `case_progress` 成功发送后停止）
+├── TestcaseCache.loadOrFetch(task, runningTask::isCancelled)（按 testcaseRefs 逐个命中缓存或下载并校验 sha256）
 ├── AgentTaskMapper.toContext(task, testcases)
 ├── IsolateJudgeEngine.judge(context)
 │   ├── 从 box-id 池取一个编号，创建临时工作目录
@@ -168,6 +170,7 @@ AgentRunner.execute(task)
 - 外层还有 `Process.waitFor` 看门狗，Isolate 自身挂起时会被强制结束。该路径在 `classifyExecution` 中先按 `!finished` 判为 `TIME_LIMIT_EXCEEDED`；只有 Isolate `status=XX` 才判 `SYSTEM_ERROR`。
 - **判题器与选手程序跑在两个不同的目录里**：`answer.txt` 只出现在判题器的目录，选手程序的目录里永远没有答案文件，因此选手无法 `cat` 到标准答案，也无法覆写判题器二进制。
 - 沙箱把程序输出写进自己管理的 `stdout.txt` / `stderr.txt`，因此判题器目录里可以放心地放一份名为 `output.txt` 的选手输出副本而不会被覆盖。
+- **取消按 claimToken 作用域**：`task_cancelled` 只取消匹配 token 的 `RunningTask`；旧 claim 的状态不会阻塞同一 submission 的新 claim。`TestcaseCache`/`HttpJudgeAgentClient` 在下载中检查取消并抛 `TaskCancelledException`，`execute` 捕获后不发送 `task_release`、不回报结果，由 `finally` 释放 per-problem 锁和并发 slot；HTTP `409`/testcase 哈希变化仍走 `TestcaseChangedException` → `task_release`。
 
 ### 3.1 测试数据文件仓库
 
@@ -300,13 +303,14 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 | `pthread_create failed (EAGAIN)` | `--processes` 太小，JVM 无法创建线程 | 提高 Java 的 `isolate-processes`（默认 64）或 `compile-processes` |
 | 内存超限没有判成 MLE | Isolate 服务/cgroup 未启用，或 meta 缺少 `cg-oom-killed`（手工命令遗漏 `--cg` 也会如此） | 确认 `isolate.service` 与 cgroup v2 正常；查看该测试点的 meta |
 | 提交一直 `PENDING` | 没有在线 Agent、Agent 未配置 key 或队列积压；server 不会本地回退 | 检查 `GET /api/v1/admin/judge-nodes`、Agent 日志、`GET /api/v1/submissions?status=PENDING` |
-| 提交一直 `JUDGING` | Agent 崩溃/失联，或正在编译/运行 | 正常断线会立即重排；半开连接最多等 `node-offline-seconds`。检查 Agent WS 日志和节点状态 |
+| 提交一直 `JUDGING` | Agent 崩溃/失联，或正在下载/编译/运行；setup 心跳被拒绝时会等待租约到期重排 | 正常断线会立即重排；半开连接最多等 `node-offline-seconds`。首个 case 前检查 `task-heartbeat-interval-ms`、`setup-max-ms` 和 Agent 日志；查看 Agent WS 日志和节点状态 |
 | 编译超时（`COMPILATION_ERROR: Compile Time Exceeded`） | `compile-time-seconds` / `compile-wall-time-seconds` 太小 | 提高配置，注意编译与运行限制分开设置 |
 | `/var/lib/isolate` 残留目录 | 进程被强杀，未执行 cleanup | 确认服务日志；用对应用户执行 `isolate --cg --box-id=N --cleanup` |
 
 ## 8. 可观测性
 
 - 远程判题完成日志：`远程判题完成 submissionId=... status=... keyId=... nodeId=...`。
+- 心跳日志：服务端拒绝 setup 心跳时打印 `拒绝任务心跳 submissionId=... nodeId=...`（info），`IGNORED` 为 debug，不逐条打印成功心跳；Agent 收到取消时打印 `主服务器取消任务 ... reason=...`。排查 setup 上限优先看这两个关键字。
 - 缓存日志：`测试数据已缓存 problemId=... testcaseId=... sha256=...`、`测试数据缓存命中`（debug）、`淘汰测试数据缓存 file=... bytes=...`；目录不可用时打印 `测试数据缓存不可用，将直接下载`。
 - 沙箱清理失败会打印 `isolate --cleanup failed for box ...`，需要关注是否有残留 box。
 - 建议采集：待判队列长度、各状态占比、判题耗时 P95、`cg-mem` 分布、Isolate 内部错误（`status=XX`）次数。

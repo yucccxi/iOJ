@@ -199,7 +199,7 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | created_at | DATETIME | NOT NULL | 提交时间 |
 | judged_at | DATETIME | NULL | 判题完成时间 |
 
-> 任务租约不再存数据库：`JudgeActiveTaskRegistry` 在内存维护 deadline，reaper 只对真正过期的条目做一次 DB 条件更新。`lease_expires_at`/`idx_submissions_lease` 仅为回滚保留，后续手动删除时再同步本文与 `schema.sql`。
+> 任务租约不再存数据库：`JudgeActiveTaskRegistry` 在内存维护 deadline，reaper 只对真正过期的条目做一次 DB 条件更新。v7 的 setup `task_heartbeat` 同样只修改内存 deadline，不写数据库；`lease_expires_at`/`idx_submissions_lease` 仍仅为回滚保留，后续手动删除时再同步本文与 `schema.sql`。
 
 ### 4.8 submission_cases —— 逐测试点结果
 
@@ -314,7 +314,7 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 | key_prefix | VARCHAR(16) | NOT NULL | 展示用前缀，如 `jsk_3f9a2c7e` |
 | key_hash | VARCHAR(64) | NOT NULL, UNIQUE | SHA-256 hex |
 | enabled | BOOLEAN | NOT NULL DEFAULT TRUE | 禁用后现有 WS 连接会关闭，且无法再建立新连接或下发任务 |
-| expires_at | DATETIME | NULL | 可选过期时间；过期在 WS 心跳检查时关闭连接 |
+| expires_at | DATETIME | NULL | 可选过期时间；过期在连接层 WS 心跳（`ping`/`pong`）检查时关闭连接 |
 | last_used_at | DATETIME | NULL | 仅在成功下发任务时更新；没有任务下发不会刷新 |
 | created_by | BIGINT | FK → users.id, SET NULL | 创建者 |
 | created_at | DATETIME | NOT NULL | |
@@ -334,7 +334,7 @@ Agent 通过 WS `hello` 注册自己；所有 Agent 必须支持主服务器的�
 | running_tasks | INT | NOT NULL DEFAULT 0 | 保留/诊断字段；执行期间不再更新，运行时数量以管理接口的内存叠加值为准 |
 | isolate_version | VARCHAR(64) | NULL | Isolate 版本 |
 | status | VARCHAR(16) | NOT NULL DEFAULT 'ONLINE' | `ONLINE` / `OFFLINE`；由 WS 连接建立/关闭驱动 |
-| last_heartbeat_at | DATETIME | NULL | 最近连接建立/断开时间；在线时管理接口显示查询时刻 |
+| last_heartbeat_at | DATETIME | NULL | WS 连接建立/断开时间；在线时管理接口显示查询时刻。连接层 ping/pong 活跃度由 `JudgeConnection` 内存维护，setup `task_heartbeat` 不写此字段 |
 | created_at / updated_at | DATETIME | NOT NULL | |
 
 ## 5. 索引设计与关键 SQL
@@ -360,7 +360,7 @@ Agent 通过 WS `hello` 注册自己；所有 Agent 必须支持主服务器的�
 | `idx_submissions_lease (status, lease_expires_at)` | **已废弃**；租约在内存，索引暂时保留供回滚 |
 | `idx_submissions_judge_key (judge_key_id, status)` | 按节点/key 排查任务 |
 | `idx_judge_keys_prefix (key_prefix)` | 管理后台按前缀展示/排查 |
-| `idx_judge_nodes_heartbeat (last_heartbeat_at)` | 保留；当前离线由 WS 连接关闭/心跳超时驱动，不再按该索引扫描 |
+| `idx_judge_nodes_heartbeat (last_heartbeat_at)` | 保留；当前离线由 WS 连接关闭/连接层心跳超时驱动，不再按该索引扫描 |
 | `idx_email_verification_codes_email (email, purpose, id)` | 取该邮箱最新的验证码、统计最近一小时发码数 |
 | `idx_email_verification_codes_expires (expires_at)` | 定时清理过期行 |
 | `idx_captcha_ip_created (client_ip, created_at)` | 按 IP 统计最近一分钟/一小时的图形验证码申请量 |
@@ -397,7 +397,7 @@ WHERE id = ?
 - 领取任务：每个候选 id 在 `JudgeTaskClaimer` 的独立短事务中执行 `markClaimed ... WHERE id=? AND status='PENDING'`；`buildTask` 在该事务提交后执行，不在事务内读取 testcase 文件。
 - 启动恢复：`PendingSubmissionRecovery` 先把所有 `JUDGING` 重排/失败（内存租约和 WS 连接都已丢失），再扫描 `PENDING` 重建队列；达到 `max-attempts` 的任务标记 `SYSTEM_ERROR`。队列标记 ready 之前 dispatcher 不下发任务。
 - 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号；结果事务提交后，`SubmissionAcceptedListener` 通过 `AcceptedCountUpdater` 在独立事务中把 `accepted_count + 1`，失败只记录日志。
-- 租约回收：reaper 扫描内存过期任务；未达 `max-attempts` 改回 `PENDING` 并重新入队，达到上限改判 `SYSTEM_ERROR`。WS 连接关闭会立即触发同样的重排，不等租约过期。所有时间使用服务器时钟。
+- 租约回收：reaper 扫描内存过期任务；未达 `max-attempts` 改回 `PENDING` 并重新入队，达到上限改判 `SYSTEM_ERROR`。setup 心跳只延长内存租约并受 `setup-max-ms` 上限约束，不落库；WS 连接关闭会立即触发同样的重排，不等租约过期。所有时间使用服务器时钟。
 - 删除题目：外键 `ON DELETE CASCADE` 清理样例、标签关联与提交记录；testcase 目录由 `TestcaseRepository.deleteProblem` 在数据库删除后清理，失败时保留孤儿目录供后续处理。
 - 注册时验证码与建号的关系：`verify` 只读校验，`users` 插入与 `markConsumed` 在**同一个事务**里，所以插库失败时验证码仍可用、成功时不可能被重放；而“输错次数 +1”走 `REQUIRES_NEW`（`EmailCodeAttemptRecorder`），否则它会随注册事务的回滚一起丢失，尝试次数上限就永远触发不了。
 

@@ -13,10 +13,10 @@
 | 类别 | 目录 | 启动的进程 | 外部依赖 | 覆盖内容 |
 | --- | --- | --- | --- | --- |
 | 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、限额、权限矩阵、OpenAPI |
-| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
+| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、setup 心跳、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
 | 压力 | `stress/` | server | MySQL | 热点读接口、提交突发、验证码/限流并发 |
 
-压力组还包含 `judge/test_token_comparison_concurrency.py`：文件位于 `judge/`，标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`stress/` 目录本身只启动 server。
+压力组还包含 `judge/test_token_comparison_concurrency.py`：文件位于 `judge/`，标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate。`judge/test_task_heartbeat_stress.py` 同样位于 `judge/`，标记 `judge` / `stress`，只使用假 WS 客户端；`stress/` 目录本身只启动 server。
 
 设计原则：
 
@@ -42,7 +42,7 @@ server-tests/
 | 路径 | 职责 |
 | --- | --- |
 | `api/` | 通过公开 API 和数据库验证接口契约、权限和状态；不启动 Agent |
-| `judge/` | 验证 WS 判题协议、Agent 启动、任务下发/内存租约/队列、逐点进度、缓存和真实 Isolate 判题 |
+| `judge/` | 验证 WS 判题协议、Agent 启动、任务下发/setup 心跳/内存租约/队列、逐点进度、缓存和真实 Isolate 判题 |
 | `stress/` | 用线程并发验证热点接口、提交突发和限流；不启动 Agent |
 | `support/` | 启动/停止进程、管理 MySQL、封装 HTTP、构造测试数据、捕获邮件和验证码 |
 | `conftest.py` | 建立会话级 MySQL、假 SMTP、`ServerFactory` 和常用 fixture |
@@ -53,15 +53,16 @@ server-tests/
 
 | 模块 | 作用 |
 | --- | --- |
-| `support/server.py` | 生成 server 临时 YAML，启动/停止 server jar，等待就绪，提供管理员登录和 judge key 创建 |
-| `support/agent.py` | 生成 agent 临时 YAML，启动/停止 agent jar，等待节点上线 |
+| `support/server.py` | 生成 server 临时 YAML，启动/停止 server jar，等待就绪，提供管理员登录和 judge key 创建；`ServerOptions` 还控制租约和 setup 心跳参数 |
+| `support/agent.py` | 生成 agent 临时 YAML，启动/停止 agent jar，等待节点上线；`AgentOptions.server_url` 可指向 throttle proxy |
 | `support/docker_mysql.py` / `support/database.py` | 启动 MySQL 容器或连接外部 MySQL；建库、执行 `schema.sql` / `seed.sql`、查询和清库 |
 | `support/http.py` | `ApiClient` / `ApiResponse`，提供 `assert_ok` / `assert_error` 和统一错误描述 |
 | `support/factories.py` | 唯一后缀、注册登录、题目、测试点、提交、等待判题和管理员操作 |
 | `support/smtp.py` | 进程内 `aiosmtpd` 捕获邮件，支持按收件人等待邮件和读取验证码 |
 | `support/captcha.py` / `support/email_flow.py` | 插入已知答案的图形验证码，驱动邮箱验证码和找回密码流程 |
-| `support/settings.py` / `support/proc.py` | 路径、环境变量、测试数据库命名、自由端口和带日志的子进程管理 |
-| `support/ws.py` | `JudgeWs` 同步 WS 客户端：connect/hello/wait_task/progress/result/ack/release/close，并自动回应服务端 `ping`；依赖 `pyproject.toml` 中的 `websockets>=15.0` |
+| `support/settings.py` / `support/proc.py` | 路径、环境变量、测试数据库命名、`PROTOCOL_VERSION`、自由端口和带日志的子进程管理 |
+| `support/ws.py` | `JudgeWs` 同步 WS 客户端：connect/hello/wait_task/progress/result/ack/release/close、`heartbeat`、`pump`，并自动回应服务端 `ping`；`hello(protocol_version=...)` 可覆盖版本，`hello_ack` 保存注册确认；依赖 `pyproject.toml` 中的 `websockets>=15.0` |
+| `support/throttle_proxy.py` | 纯 TCP 限速代理：小于 `chunk_threshold`（默认 4 KiB）的块立即转发，大块按 `bytes_per_second` 延迟，用于慢下载 e2e 同时保持 WS 控制面响应 |
 
 关键脚本：
 
@@ -72,7 +73,10 @@ server-tests/
 | `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、管理员、限额、权限矩阵、启动 |
 | `api/test_submission_detail_public.py` | 提交详情对匿名/其他用户/提交者/作者/管理员一致公开；未发布和已下架题目公开；列表仍不含代码和判题字段 |
 | `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
-| `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release、鉴权 |
+| `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release、鉴权；`PROTOCOL_VERSION` 断言为 7 |
+| `judge/test_task_heartbeat.py` | 协议级用例：`hello_ack` 心跳间隔、心跳延长 setup 租约、错误 token 拒绝、首个 `case_progress` 后忽略、setup 上限、畸形心跳、跨任务 token、v6 `hello` 被拒绝 |
+| `judge/test_task_heartbeat_e2e.py` | 真实 Agent：慢测试用例下载（`throttle_proxy` 限速）和慢编译在首个 `case_progress` 前不被误取消 |
+| `judge/test_task_heartbeat_stress.py` | 20 个任务并发发送 setup 心跳，断言无重复下发/错误重排；标记 `judge` / `stress`，假 WS 客户端 |
 | `judge/test_agent_bootstrap.py` | 工具链探测、缺少 Isolate 时拒绝启动（假 Isolate） |
 | `judge/test_claim_concurrency.py` | 20 个并发 WS 连接，确认同一提交不会重复下发、无死锁 |
 | `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 内存租约回收、队列顺序/去重、server 重启后重排所有 JUDGING 并恢复 PENDING |
@@ -195,11 +199,16 @@ uv run pytest -m 'not e2e and not stress'
 | `openapi` | `false` | 是否启用 `/v3/api-docs` |
 | `auto_publish` | `true` | 用户上传题目后是否直接发布 |
 | `initial_lease_ms` / `lease_scan_interval_ms` / `progress_lease_extra_ms` | `20000` / `1000` / `10000` | 初始内存租约、租约扫描间隔、进度追加租约 |
+| `progress_lease_multiplier` | `2.0` | `case_progress` 的进度租约倍数 |
+| `task_heartbeat_interval_ms` / `task_heartbeat_lease_ms` | `5000` / `30000` | setup 心跳间隔与单次续租基准；测试中常降到 100～300 / 1.5～2 秒 |
+| `setup_max_ms` | `600000` | setup 总上限；心跳用例中常设为 1.5 秒或 60 秒 |
 | `completed_progress_retention_ms` / `progress_cleanup_interval_ms` | `60000` / `10000` | completed progress 保留与清理间隔 |
 | `max_attempts` / `node_offline_seconds` | `3` / `90` | 最大下发次数、WS 无消息离线阈值 |
 | `max_testcase_bytes` / `max_code_length` / `max_testcases` | 不覆盖 | 测试点字节数、代码长度和测试点数量上限；`limits_server` 会显式收紧 |
 
-`support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、WS 连接/重连/ack 超时和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录和额外 YAML / 环境变量。
+`support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、WS 连接/重连/ack 超时和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录、`server_url` 和额外 YAML / 环境变量；`server_url` 不传时使用 `server.base_url`，慢下载 e2e 会把它指向 `ThrottleProxy.base_url`。
+
+心跳测试不依赖新的 session fixture；`test_task_heartbeat*.py` 在用例内通过 `server_factory` 创建专用 server，以便单独设置租约、心跳和 setup 上限参数。
 
 ### 5.2 数据库隔离
 
@@ -260,7 +269,7 @@ uv run pytest -m 'not e2e and not stress'
 | `slow` | 耗时明显较长 | 不单独增加依赖 |
 | `mysql` | 保留标记，当前用例未使用 | MySQL |
 
-`stress` 标记不绑定目录：`judge/test_token_comparison_concurrency.py` 位于 `judge/`，同样使用 `stress` 标记，并额外带 `isolate`、`slow`。
+`stress` 标记不绑定目录：`judge/test_token_comparison_concurrency.py` 位于 `judge/`，同样使用 `stress` 标记，并额外带 `isolate`、`slow`；`judge/test_task_heartbeat_stress.py` 也位于 `judge/`，使用 `judge` / `stress` 标记，不需要 Isolate。
 
 常用筛选：
 
@@ -434,6 +443,7 @@ uv run pytest api/test_openapi.py -q
 ## 10. 维护约定
 
 - 测试目录、依赖、fixture、标记、环境变量或 CI 测试流程变化时，同步更新本文档。
+- 修改 `ProtocolVersion.CURRENT` 或 WS 消息类型时，同步更新 `server-tests/support/settings.py` 的 `PROTOCOL_VERSION`、`judge/test_internal_protocol.py` 的版本断言、`docs/api/judge/` 和部署升级说明。
 - 修改 `pyproject.toml` 依赖后在 `server-tests` 目录运行 `uv lock` 并提交 `uv.lock`；CI 使用 `uv sync --frozen`，锁文件不一致会失败。
 - 测试专用环境变量以本文档为准；部署和运行时环境变量见 [部署与运维](04-deployment.md)，不要在两处重复维护默认值。
 - `schema.sql` / `seed.sql` 变化时，除了更新 [数据库设计](02-database.md)，还要跑一遍 API/judge 用例，因为测试会在真实 MySQL 8 上执行它们。
