@@ -57,6 +57,8 @@ public class AgentRunner {
     private final Semaphore slots;
     private final ExecutorService executor;
     private final ScheduledExecutorService heartbeatExecutor;
+
+    // submissionId + ":" + claimToken
     private final ConcurrentHashMap<String, RunningTask> runningTasks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<JudgeTaskResultAck>> resultAcks =
             new ConcurrentHashMap<>();
