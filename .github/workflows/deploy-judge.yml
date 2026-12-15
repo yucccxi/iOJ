@@ -1,0 +1,141 @@
+name: deploy-judge
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "judge-agent/**"
+      - "judge-protocol/**"
+      - "judge-core/**"
+      - "pom.xml"
+      - "mvnw"
+      - "mvnw.cmd"
+      - ".mvn/**"
+      - ".github/workflows/deploy-judge.yml"
+      - ".github/workflows/backend-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: tests
+    uses: ./.github/workflows/backend-tests.yml
+
+  deploy:
+    name: deploy
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: deploy
+      COMMIT_SHA: ${{ github.sha }}
+
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SERVER_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SERVER_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+
+      - name: Build and deploy on production
+        run: |
+          ssh \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 \
+            -o ServerAliveCountMax=3 \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -se -- '$COMMIT_SHA'" <<'REMOTE'
+          set -euo pipefail
+          COMMIT_SHA="$1"
+
+          SOURCE_DIR=/home/deploy/ioj-source
+          DEPLOY_DIR=/home/deploy/oj-judge
+          JAR_NAME=judge-agent-0.0.1-SNAPSHOT.jar
+          JAR_PATH="$DEPLOY_DIR/$JAR_NAME"
+          SERVICE=ioj-judge.service
+
+          cd "$SOURCE_DIR"
+
+          # 防止生产机上同时执行多次构建/替换（与 deploy-server 共用同一把锁）
+          exec 9>/home/deploy/ioj-build.lock
+          flock -n 9
+
+          # 只部署当前 workflow 对应的 commit；如果已经有更新的 main，跳过旧 commit。
+          git fetch --quiet origin main
+          LATEST_MAIN=$(git rev-parse origin/main)
+          if [ "$LATEST_MAIN" != "$COMMIT_SHA" ]; then
+            echo "skip stale commit: $COMMIT_SHA (latest main: $LATEST_MAIN)"
+            exit 0
+          fi
+
+          git checkout --detach "$COMMIT_SHA"
+
+          # 测试已经在 backend-tests 中完成，这里只构建。
+          ./mvnw -B -pl judge-agent -am clean package -Dmaven.test.skip=true
+          test -f "judge-agent/target/$JAR_NAME"
+
+          if [ -f "$JAR_PATH" ]; then
+            cp "$JAR_PATH" "$JAR_PATH.bak"
+          fi
+
+          cp "judge-agent/target/$JAR_NAME" "$JAR_PATH.next"
+          mv "$JAR_PATH.next" "$JAR_PATH"
+
+          sudo -n systemctl restart "$SERVICE"
+
+          # 健康检查：Agent 没有 HTTP 端口，检查 systemd 服务保持 active 且 MainPID 稳定。
+          HEALTHY=0
+          DEADLINE=$((SECONDS + 30))
+          while [ "$SECONDS" -lt "$DEADLINE" ]; do
+            if systemctl is-active --quiet "$SERVICE"; then
+              PID_1=$(systemctl show -p MainPID --value "$SERVICE")
+              sleep 5
+              if systemctl is-active --quiet "$SERVICE"; then
+                PID_2=$(systemctl show -p MainPID --value "$SERVICE")
+                if [ -n "$PID_1" ] && [ "$PID_1" = "$PID_2" ] && [ "$PID_1" -gt 1 ]; then
+                  HEALTHY=1
+                  break
+                fi
+              fi
+            elif systemctl is-failed --quiet "$SERVICE"; then
+              break
+            else
+              sleep 1
+            fi
+          done
+
+          if [ "$HEALTHY" != "1" ]; then
+            echo "health check failed: $SERVICE did not stay active with a stable MainPID"
+            echo "---- systemctl status (first 60 lines) ----"
+            systemctl status "$SERVICE" --no-pager -l 2>&1 | head -60 || true
+            echo "---- recent logs (best effort) ----"
+            journalctl -u "$SERVICE" -n 80 --no-pager 2>&1 | tail -80 || true
+            echo "------------------------------------------"
+            if [ -f "$JAR_PATH.bak" ]; then
+              cp "$JAR_PATH.bak" "$JAR_PATH"
+              sudo -n systemctl restart "$SERVICE"
+              sleep 5
+              echo "rollback service state: $(systemctl is-active "$SERVICE" || true)"
+            fi
+            exit 1
+          fi
+
+          echo "deployed commit $COMMIT_SHA"
+          REMOTE
+
+      - name: Remove SSH private key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519
