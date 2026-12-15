@@ -134,7 +134,7 @@ erDiagram
 - 该列**不会**出现在 `ProblemMapper.findById` 的查询里：公开的 `GET /problems/{id}` 与判题取数是两条不同的查询，避免判题逻辑通过公开接口泄漏。列表接口同样不返回，详情接口只返回 `hasChecker` 布尔值。
 - 修改判题器走独立端点 `PUT /problems/{id}/checker`，**不并入** `PUT /problems/{id}`：后者是整体替换，客户端漏传一次就会静默退回内置比对。
 
-`submit_count` / `accepted_count` 是冗余字段：列表页要展示通过率，如果每次都 `COUNT(submissions)` 会拖慢列表。写入时机：提交时 `+1`，判题通过时 `accepted_count + 1`（定义为"通过提交数"，与主流 OJ 一致）。
+`submit_count` / `accepted_count` 是冗余字段：列表页要展示通过率，如果每次都 `COUNT(submissions)` 会拖慢列表。写入时机：校验通过且未被提交限流拒绝、实际写入提交时 `+1`，判题通过时 `accepted_count + 1`（定义为"通过提交数"，与主流 OJ 一致）。
 
 ### 4.4 problem_samples —— 题面展示样例
 
@@ -393,7 +393,7 @@ WHERE id = ?
 
 - 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成。
 - testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；不参与数据库事务。
-- 提交：先更新 `problems.submit_count`，再插入 `submissions`，两者同一事务；提交、release、断线重排、租约回收和启动恢复都会发布 `SubmissionPendingEvent`（或直接加入队列），由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
+- 提交：全部业务校验通过后，先在内存中做普通用户最小提交间隔检查（管理员跳过；`SubmissionRateLimiter` / `IntervalRateLimiter`，不访问数据库、不参与数据库事务，无表结构或索引变更），通过后再更新 `problems.submit_count`、插入 `submissions`，两者同一事务；校验失败请求不调用限流器、不占配额、不刷新冷却时间，被限流拒绝的请求不写数据库、不增加 `submit_count`。放行后如果数据库写入异常回滚，已记录的限流时间戳不会退还。提交、release、断线重排、租约回收和启动恢复都会发布 `SubmissionPendingEvent`（或直接加入队列），由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
 - 领取任务：每个候选 id 在 `JudgeTaskClaimer` 的独立短事务中执行 `markClaimed ... WHERE id=? AND status='PENDING'`；`buildTask` 在该事务提交后执行，不在事务内读取 testcase 文件。
 - 启动恢复：`PendingSubmissionRecovery` 先把所有 `JUDGING` 重排/失败（内存租约和 WS 连接都已丢失），再扫描 `PENDING` 重建队列；达到 `max-attempts` 的任务标记 `SYSTEM_ERROR`。队列标记 ready 之前 dispatcher 不下发任务。
 - 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号；结果事务提交后，`SubmissionAcceptedListener` 通过 `AcceptedCountUpdater` 在独立事务中把 `accepted_count + 1`，失败只记录日志。
@@ -404,6 +404,7 @@ WHERE id = ?
 ### 6.1 单实例与队列边界
 
 - 当前设计假设**单个主服务器实例**。WS session、内存租约和队列都不共享；多实例部署需要粘性会话、共享队列和分布式锁，当前未实现。
+- 普通用户提交最小间隔状态保存在主服务器 JVM 内存中（不访问数据库），重启清零，多实例之间不共享；图形验证码和邮箱验证码的限流则使用数据库台账。
 - 队列由提交、release、断线重排、租约回收、启动恢复和 30 秒 `PendingSubmissionReconciliation` 对账填充。
 - 运行时直接执行 SQL 插入 `PENDING` 会在下一个对账周期（默认 30 秒）被发现，不需要重启；对账只读取 `PENDING`，不依赖 `lease_expires_at`。
 - 启动恢复会重置**所有** `JUDGING`，包括未过期任务，因为内存租约和 WS 连接在重启后不可恢复。

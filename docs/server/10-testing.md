@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- |
 | 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、公开用户资料、限额、权限矩阵、OpenAPI |
 | 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、setup 心跳、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
-| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/限流并发 |
+| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/提交限流并发 |
 
 压力组还包含 4 个位于 `judge/` 的脚本：`judge/test_token_comparison_concurrency.py` 标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 标记 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 标记 `judge` / `slow` / `stress`，使用 `stress_server`，只启动 server。`stress/` 目录本身只启动 server；除 `test_token_comparison_concurrency.py` 外，其余压力用例不需要 Isolate。
 
@@ -72,6 +72,7 @@ server-tests/
 | `api/test_api_flow.py` | 注册登录 → 建题/测试点 → 提交 → `PENDING` 的完整链路 |
 | `api/test_auth.py`、`test_jwt.py`、`test_captcha.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、图形/邮箱验证码、找回密码 |
 | `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_user_profile_lookup.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、公开用户资料查询、管理员、限额、权限矩阵、启动 |
+| `api/test_submission_rate_limit.py` | 提交最小间隔拒绝及恢复、被拒绝不延长冷却、用户隔离、管理员豁免、校验失败不计数、关闭配置 |
 | `api/test_submission_detail_public.py` | 未发布和已下架题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
 | `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
 | `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release、鉴权；`PROTOCOL_VERSION` 断言为 7 |
@@ -90,6 +91,7 @@ server-tests/
 | `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
 | `judge/test_token_comparison_concurrency.py` | 并发提交下 token message 隔离；位于 `judge/`，标记 `stress` / `isolate` / `slow` |
 | `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_rate_limits.py`、`test_profile_lookup_concurrency.py` | 热点接口并发、提交突发、验证码限流并发、公开用户资料查询并发 |
+| `stress/test_submission_rate_limit_stress.py` | 提交限流并发：同用户 50 并发仅 1 个成功且落库为 1，20 个不同用户并发独立成功，管理员 30 并发豁免，输出 p50/p95 |
 | `stress/test_public_submission_detail_stress.py` | 60 KB 代码、40 并发 × 5 轮匿名读取提交详情；校验内容、无 5xx，输出 p50/p95 |
 
 ## 3. 前置条件
@@ -209,6 +211,8 @@ uv run pytest -m 'not e2e and not stress'
 | `max_attempts` / `node_offline_seconds` | `3` / `90` | 最大下发次数、WS 无消息离线阈值 |
 | `max_testcase_bytes` / `max_code_length` / `max_testcases` | 不覆盖 | 测试点字节数、代码长度和测试点数量上限；`limits_server` 会显式收紧 |
 
+`support/server.py` 生成的测试 YAML 默认设置 `ioj.submission.rate-limit.enabled=false`，关闭提交限流，避免影响既有普通 API、e2e 和 `stress/test_submission_burst.py`（50 并发提交全部成功）；需要使用限流的场景通过 `ServerOptions.extra_yaml` 覆盖 `ioj.submission.rate-limit`。生产 `application.yaml` 默认仍为开启、间隔 5 秒。
+
 `support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、WS 连接/重连/ack 超时和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录、`server_url` 和额外 YAML / 环境变量；`server_url` 不传时使用 `server.base_url`，慢下载 e2e 会把它指向 `ThrottleProxy.base_url`。
 
 心跳测试不依赖新的 session fixture；`test_task_heartbeat*.py` 在用例内通过 `server_factory` 创建专用 server，以便单独设置租约、心跳和 setup 上限参数。
@@ -217,7 +221,7 @@ uv run pytest -m 'not e2e and not stress'
 
 每个 server 使用独立数据库，命名格式为 `ioj_test_<run-id>_<name>`。创建数据库后依次执行 `server/src/main/resources/db/schema.sql` 和 `seed.sql`；测试结束时停止进程并删除数据库。
 
-- 大多数测试使用 `default_server`，它关闭图形/邮箱验证码，适合常规 API 流程。
+- 大多数测试使用 `default_server`，它关闭图形/邮箱验证码和提交限流，适合常规 API 流程。
 - 测试数据用 `support.factories.unique()` 加唯一后缀，避免不同用例互相干扰。
 - 只有断言全量计数、需要从空表开始时才使用 `clean_db`；它会 `TRUNCATE` 所有表并重新执行 `seed.sql`。
 - 需要特殊配置时用 `server_factory.start(ServerOptions(...))` 启动独立实例，不要修改全局 fixture 的数据库。
@@ -239,13 +243,15 @@ uv run pytest -m 'not e2e and not stress'
 | `mysql_server` | session | 容器或外部 MySQL |
 | `smtp_server` | session | 进程内假 SMTP |
 | `server_factory` | session | server 工厂，按需启动多个实例 |
-| `default_server` | session | 关闭图形/邮箱验证码的通用 server |
+| `default_server` | session | 关闭图形/邮箱验证码和提交限流的通用 server |
 | `auth_server` | session | 打开图形/邮箱验证码和 OpenAPI，SMTP 指向假服务 |
 | `lease_server` | function | 初始租约 2 秒、扫描间隔 250 毫秒、最大 3 次尝试 |
 | `progress_server` | session | 5 秒初始租约、200 毫秒扫描、completed 保留 1 秒、清理间隔 100 毫秒 |
 | `limits_server` | session | 测试点 64 字节、代码 32 字符、测试点最多 2 个 |
 | `review_server` | session | 关闭自动发布，用于审核和可见性 |
 | `captcha_limit_server` | session | 图形验证码限额 2 次/分钟、100 次/小时 |
+| `submission_rate_limit_server` | session | 开启提交限流，最小间隔 2 秒，独立数据库（普通 API 限流用例） |
+| `submission_rate_limit_stress_server` | session | 开启提交限流，最小间隔 30 秒，独立数据库（提交限流压力用例） |
 | `stress_server` | function | 300 秒初始租约、30 秒扫描，供并发和压力用例使用 |
 | `queue_server` / `protocol_server` / `e2e_server` | session | 独立数据库的内部协议、队列和 e2e server |
 | `judge_agent` | session | 连接 `e2e_server` 的 agent，节点 `judge-e2e`，并发 2 |
@@ -256,7 +262,7 @@ uv run pytest -m 'not e2e and not stress'
 
 `auth_server` 的邮箱验证码配置为：重发间隔 1 秒、每小时最多 3 次、最多 3 次尝试、有效期 10 分钟；图形验证码限额为 100 次/分钟、1000 次/小时。需要其他配置时在 `ServerOptions.extra_yaml` 中覆盖 `ioj.*`。
 
-`default_server` 关闭验证码只影响测试 server；生产默认仍需要图形验证码，`auth_server` 会显式打开。
+`default_server` 关闭验证码和提交限流只影响测试 server；生产默认仍需要图形验证码且提交限流默认开启，`auth_server` 会显式打开验证码。
 
 ## 6. 测试标记
 

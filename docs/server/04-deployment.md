@@ -69,6 +69,8 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_PROBLEM_MAX_TESTCASE_BYTES` | integer | 否 | `4194304` | 单条测试点 `input`/`output` 各自的 UTF-8 字节上限 |
 | `IOJ_TESTCASE_ROOT` | string | 否 | `./data/testcases` | testcase 文件仓库根目录；生产必须指向持久化磁盘，建议使用绝对路径 |
 | `IOJ_SUBMISSION_MAX_CODE_LENGTH` | integer | 否 | `65536` | 单次提交代码字符数上限 |
+| `IOJ_SUBMISSION_RATE_LIMIT_ENABLED` | boolean | 否 | `true` | 是否启用提交接口用户级最小间隔限流；`false` 时所有用户直接放行且不写内存状态 |
+| `IOJ_SUBMISSION_RATE_LIMIT_MIN_INTERVAL_SECONDS` | integer | 否 | `5` | 同一普通用户两次提交的最小间隔（秒）；`<= 0` 关闭间隔检查；管理员豁免 |
 | `IOJ_JUDGE_INITIAL_LEASE_MS` | integer | 否 | `20000` | task 下发后的初始内存租约 |
 | `IOJ_JUDGE_PROGRESS_LEASE_MULTIPLIER` | number | 否 | `2` | 每个测试点完成后乘以有效时限的租约倍数 |
 | `IOJ_JUDGE_PROGRESS_LEASE_EXTRA_MS` | integer | 否 | `10000` | 每个测试点完成后追加的租约毫秒数 |
@@ -111,6 +113,8 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 > setup 心跳参数在 `register`/`heartbeat` 时计算，启动时没有配置校验或 warn。`setup-max-ms` 低于初始租约时不会调低初始租约，实际 cap 取两者较大值；`task-heartbeat-lease-ms` 低于 `3 × interval` 时按后者放大。心跳只改内存，不写数据库，不需要 schema 迁移。
 
 `ioj.judge.dispatch.startup-recovery-enabled` 是 Spring 配置键（默认 `true`），`application.yaml` 未提供对应的环境变量占位符；无数据库、仅生成文档或仅提供元数据的进程可设为 `false`（`-Popenapi` 构建已自动设置），生产环境保持默认。
+
+`ioj.submission.rate-limit.cleanup-interval-ms` 是 Spring 配置键（默认 `600000` ms），控制提交限流过期内存条目的清理间隔；`application.yaml` 未提供对应的环境变量占位符，可通过启动参数覆盖。清理只遍历内存、不访问数据库。
 
 `ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server，Agent 在下一次 WS `task`（或重连时的 `/config`）接收新快照。
 
@@ -418,7 +422,7 @@ flowchart LR
 注意：
 
 - 主服务器只负责任务调度和结果落库，不加载 Isolate，也不执行用户代码。
-- **主服务器必须单实例运行**：WS session、内存租约和 pending queue 不共享；多实例需要粘性会话、共享队列和分布式锁，当前未实现。
+- **主服务器必须单实例运行**：WS session、内存租约、pending queue 和普通用户提交限流状态不共享；提交限流状态重启清零，多实例部署会各自独立计数。多实例需要粘性会话、共享队列和分布式锁，当前未实现。
 - Agent 不需要对外开放端口，只需要能出站访问主服务器的 HTTP 与 WS。
 - 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
 - 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；首个 `case_progress` 前 Agent 可发 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 的进度租约接管。WS 断线/连接层心跳超时会立即重排该连接的任务，不等租约到期。
@@ -544,6 +548,7 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 - [ ] SMTP 已配置并实测过一封验证码邮件（`IOJ_MAIL_HOST` / `IOJ_MAIL_FROM` 必填，凭据不得写入受版本控制的文件）
 - [ ] 若数据库、JWT 或 SMTP 凭据曾进入 Git 历史，已在对应服务端轮换，而不是只删除文件
 - [ ] `IOJ_EMAIL_CODE_*` 限流值符合预期（冷却、每小时上限、输错上限），或确认已显式关闭邮箱验证
+- [ ] `IOJ_SUBMISSION_RATE_LIMIT_ENABLED` / `IOJ_SUBMISSION_RATE_LIMIT_MIN_INTERVAL_SECONDS` 符合预期（默认开启、间隔 5 秒），或确认已显式关闭；提交限流状态在内存、重启清零，主服务器保持单实例
 - [ ] Agent 用户为非 root，`/tmp` 与 `/var/lib/isolate` 有足够空间或独立配额
 - [ ] 主服务器与判题机时间同步（`timedatectl`），避免 JWT、日志和诊断时间漂移
 
