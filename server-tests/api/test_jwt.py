@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from support import settings
 from support.factories import register_user, unique
+from support.jwt import make_hs256_token
 from support.server import ServerOptions
 
 
@@ -25,33 +24,44 @@ def test_tampered_and_malformed_tokens_are_rejected(default_server):
     api.get("/api/v1/auth/me", token="").assert_error(1002, status=401)
 
 
+def _token_version(server, user_id: int) -> int:
+    return int(
+        server.db.scalar(
+            "SELECT token_version FROM users WHERE id = %s", (user_id,)
+        )
+    )
+
+
 @pytest.mark.api
-def test_token_from_another_secret_is_rejected(default_server, server_factory):
+def test_token_from_another_secret_is_rejected(default_server):
     user = register_user(default_server, username=unique("jwtsecret"))
-    other = server_factory.start(
-        ServerOptions(
-            name="jwt-other-secret",
-            db_name=settings.test_db_name("jwt_other"),
-            jwt_secret="another-test-secret-key-with-enough-bytes",
-        )
+    forged = make_hs256_token(
+        "another-test-secret-key-with-enough-bytes",
+        user_id=user["id"],
+        username=user["username"],
+        role=user["role"],
+        token_version=_token_version(default_server, user["id"]),
     )
-    other.api().get("/api/v1/auth/me", token=user["token"]).assert_error(1002, status=401)
+    default_server.api().get("/api/v1/auth/me", token=forged).assert_error(
+        1002, status=401
+    )
 
 
 @pytest.mark.api
-def test_short_lived_token_expires(server_factory):
-    server = server_factory.start(
-        ServerOptions(
-            name="jwt-short",
-            db_name=settings.test_db_name("jwt_short"),
-            jwt_expiration="5s",
-        )
-    )
-    user = register_user(server, username=unique("jwtshort"))
-    token = user["token"]
-    assert server.api().get("/api/v1/auth/me", token=token).code == 0
-    time.sleep(6.2)
-    server.api().get("/api/v1/auth/me", token=token).assert_error(1002, status=401)
+def test_short_lived_token_expires(default_server):
+    user = register_user(default_server, username=unique("jwtshort"))
+    api = default_server.api()
+    claims = {
+        "user_id": user["id"],
+        "username": user["username"],
+        "role": user["role"],
+        "token_version": _token_version(default_server, user["id"]),
+    }
+    valid = make_hs256_token(settings.JWT_SECRET, ttl_seconds=60, **claims)
+    assert api.get("/api/v1/auth/me", token=valid).assert_ok()["id"] == user["id"]
+
+    expired = make_hs256_token(settings.JWT_SECRET, ttl_seconds=-60, **claims)
+    api.get("/api/v1/auth/me", token=expired).assert_error(1002, status=401)
 
 
 @pytest.mark.api

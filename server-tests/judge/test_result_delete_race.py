@@ -20,6 +20,7 @@ ROUNDS = 5
 
 @pytest.mark.judge
 @pytest.mark.slow
+@pytest.mark.stress
 def test_result_report_and_problem_delete_do_not_deadlock(stress_server):
     server = stress_server
     author = register_user(server, username=unique("race"))

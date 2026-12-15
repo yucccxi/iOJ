@@ -18,6 +18,7 @@ WORKERS = 20
 
 @pytest.mark.judge
 @pytest.mark.slow
+@pytest.mark.stress
 def test_concurrent_connections_never_receive_the_same_submission_twice(stress_server):
     server = stress_server
     author = register_user(server, username=unique("claim"))

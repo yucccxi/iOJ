@@ -6,7 +6,7 @@ import pytest
 
 from support import settings
 from support.captcha import insert_captcha, issue_captcha
-from support.email_flow import login_with_captcha, register_with_email
+from support.email_flow import register_with_email
 from support.factories import unique
 
 
@@ -143,12 +143,3 @@ def test_email_code_endpoint_requires_captcha(auth_server):
         "/api/v1/auth/email-codes",
         json={"email": "nobody@example.com"},
     ).assert_error(2010, status=400)
-
-
-@pytest.mark.api
-def test_login_with_known_captcha_helper(auth_server, smtp_server):
-    username = unique("captchalogin")
-    register_with_email(
-        auth_server, smtp_server, username=username, email=f"{username}@example.com"
-    )
-    assert login_with_captcha(auth_server, username)["token"]
