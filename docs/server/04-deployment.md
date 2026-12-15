@@ -511,15 +511,16 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 
 ### 9.1 CI 部署
 
-仓库提供三个 GitHub Actions 工作流，它们只是把上述步骤自动化，不是唯一部署方式：
+仓库提供四个 GitHub Actions 工作流，它们只是把上述步骤自动化，不是唯一部署方式：
 
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
 | `.github/workflows/backend-tests.yml` | PR 修改 `server/**`、`judge-protocol/**`、`judge-core/**`、`judge-agent/**`、`server-tests/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**` 或工作流自身；也支持手动触发和 `workflow_call` | 构建 jar；在 `server-tests` 下分 api、e2e、stress 三组运行 pytest，细节见 [后端测试](10-testing.md) |
 | `.github/workflows/deploy-server.yml` | `main` 分支上 `server/**`、`judge-protocol/**`、`judge-core/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**`、`backend-tests.yml` 或工作流自身变化 | 先调用 `backend-tests.yml`；通过后 SSH 到部署机，拉取对应 commit，执行 `./mvnw -B -pl server -am clean package -Dmaven.test.skip=true`，替换 jar、重启 `ioj.service` 并做健康检查 |
+| `.github/workflows/deploy-judge.yml` | `main` 分支上 `judge-agent/**`、`judge-protocol/**`、`judge-core/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**`、`backend-tests.yml` 或工作流自身变化；也支持手动触发 | 先调用 `backend-tests.yml`；通过后 SSH 到部署机，拉取对应 commit，执行 `./mvnw -B -pl judge-agent -am clean package -Dmaven.test.skip=true`，替换 `/home/deploy/oj-judge/judge-agent-0.0.1-SNAPSHOT.jar`，重启 `ioj-judge.service`；健康检查要求服务保持 active 且 MainPID 在 30 秒内稳定，失败时恢复上一版 jar 并重启 |
 | `.github/workflows/deploy-client.yml` | `main` 分支上 `client/**` 或工作流自身变化 | 安装 pnpm/Node，构建前端，通过 rsync 同步 `dist/` 到静态站点目录 |
 
-测试失败会阻止 `deploy-server` 部署；测试分组、依赖和排障见 [后端测试](10-testing.md)。
+测试失败会阻止 `deploy-server` 与 `deploy-judge` 部署；`deploy-server` 和 `deploy-judge` 共用 `production-deploy` concurrency group 与部署机 `/home/deploy/ioj-build.lock`，避免并发构建/替换。测试分组、依赖和排障见 [后端测试](10-testing.md)。
 
 主机、SSH key、known_hosts 等通过 GitHub Secrets 提供；仓库和文档中不保存这些值。使用 CI 前先确认服务器上的部署目录、服务名和权限与工作流一致。
 

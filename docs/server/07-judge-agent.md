@@ -59,6 +59,8 @@ GET /internal/judge/config（key 认证）
 ls judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar
 ```
 
+判题 Agent 也支持通过 `.github/workflows/deploy-judge.yml` 自动部署，触发路径、健康检查和回滚流程见 [部署与运维 §9.1](04-deployment.md#91-ci-部署)。
+
 ## 4. 创建 key
 
 管理员登录后调用：

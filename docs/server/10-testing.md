@@ -12,11 +12,11 @@
 
 | 类别 | 目录 | 启动的进程 | 外部依赖 | 覆盖内容 |
 | --- | --- | --- | --- | --- |
-| 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、限额、权限矩阵、OpenAPI |
+| 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、公开用户资料、限额、权限矩阵、OpenAPI |
 | 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、setup 心跳、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
-| 压力 | `stress/` | server | MySQL | 热点读接口、提交突发、验证码/限流并发 |
+| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/限流并发 |
 
-压力组还包含 `judge/test_token_comparison_concurrency.py`：文件位于 `judge/`，标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate。`judge/test_task_heartbeat_stress.py` 同样位于 `judge/`，标记 `judge` / `stress`，只使用假 WS 客户端；`stress/` 目录本身只启动 server。
+压力组还包含 4 个位于 `judge/` 的脚本：`judge/test_token_comparison_concurrency.py` 标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 标记 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 标记 `judge` / `slow` / `stress`，使用 `stress_server`，只启动 server。`stress/` 目录本身只启动 server；除 `test_token_comparison_concurrency.py` 外，其余压力用例不需要 Isolate。
 
 设计原则：
 
@@ -31,7 +31,7 @@
 server-tests/
 ├── api/                  # 公开 HTTP API、数据库、OpenAPI、权限矩阵
 ├── judge/                # WS 协议、Agent、Isolate、缓存、内存租约、进度、恢复、并发
-├── stress/               # 提交突发、热点接口、限流压力
+├── stress/               # 提交突发、热点接口、资料查询、限流压力
 ├── support/              # MySQL/进程/HTTP/SMTP/数据工厂等测试基础设施
 ├── conftest.py           # 会话级 fixture
 ├── docker-compose.yml    # 默认 MySQL 8 容器
@@ -43,7 +43,7 @@ server-tests/
 | --- | --- |
 | `api/` | 通过公开 API 和数据库验证接口契约、权限和状态；不启动 Agent |
 | `judge/` | 验证 WS 判题协议、Agent 启动、任务下发/setup 心跳/内存租约/队列、逐点进度、缓存和真实 Isolate 判题 |
-| `stress/` | 用线程并发验证热点接口、提交突发和限流；不启动 Agent |
+| `stress/` | 用线程并发验证热点接口、公开用户资料查询、提交突发和限流；不启动 Agent |
 | `support/` | 启动/停止进程、管理 MySQL、封装 HTTP、构造测试数据、捕获邮件和验证码 |
 | `conftest.py` | 建立会话级 MySQL、假 SMTP、`ServerFactory` 和常用 fixture |
 | `docker-compose.yml` | 没有外部 MySQL 时启动 MySQL 8 容器 |
@@ -57,6 +57,7 @@ server-tests/
 | `support/agent.py` | 生成 agent 临时 YAML，启动/停止 agent jar，等待节点上线；`AgentOptions.server_url` 可指向 throttle proxy |
 | `support/docker_mysql.py` / `support/database.py` | 启动 MySQL 容器或连接外部 MySQL；建库、执行 `schema.sql` / `seed.sql`、查询和清库 |
 | `support/http.py` | `ApiClient` / `ApiResponse`，提供 `assert_ok` / `assert_error` 和统一错误描述 |
+| `support/jwt.py` | 使用标准库构造与 `JwtTokenProvider` 兼容的 HS256 token（`make_hs256_token`），供 JWT 测试在不启动额外 server 的情况下构造有效、过期和跨密钥 token |
 | `support/factories.py` | 唯一后缀、注册登录、题目、测试点、提交、等待判题和管理员操作 |
 | `support/smtp.py` | 进程内 `aiosmtpd` 捕获邮件，支持按收件人等待邮件和读取验证码 |
 | `support/captcha.py` / `support/email_flow.py` | 插入已知答案的图形验证码，驱动邮箱验证码和找回密码流程 |
@@ -70,25 +71,25 @@ server-tests/
 | --- | --- |
 | `api/test_api_flow.py` | 注册登录 → 建题/测试点 → 提交 → `PENDING` 的完整链路 |
 | `api/test_auth.py`、`test_jwt.py`、`test_captcha.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、图形/邮箱验证码、找回密码 |
-| `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、管理员、限额、权限矩阵、启动 |
-| `api/test_submission_detail_public.py` | 提交详情对匿名/其他用户/提交者/作者/管理员一致公开；未发布和已下架题目公开；列表仍不含代码和判题字段 |
+| `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_user_profile_lookup.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、公开用户资料查询、管理员、限额、权限矩阵、启动 |
+| `api/test_submission_detail_public.py` | 未发布和已下架题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
 | `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
 | `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release、鉴权；`PROTOCOL_VERSION` 断言为 7 |
 | `judge/test_task_heartbeat.py` | 协议级用例：`hello_ack` 心跳间隔、心跳延长 setup 租约、错误 token 拒绝、首个 `case_progress` 后忽略、setup 上限、畸形心跳、跨任务 token、v6 `hello` 被拒绝 |
 | `judge/test_task_heartbeat_e2e.py` | 真实 Agent：慢测试用例下载（`throttle_proxy` 限速）和慢编译在首个 `case_progress` 前不被误取消 |
 | `judge/test_task_heartbeat_stress.py` | 20 个任务并发发送 setup 心跳，断言无重复下发/错误重排；标记 `judge` / `stress`，假 WS 客户端 |
 | `judge/test_agent_bootstrap.py` | 工具链探测、缺少 Isolate 时拒绝启动（假 Isolate） |
-| `judge/test_claim_concurrency.py` | 20 个并发 WS 连接，确认同一提交不会重复下发、无死锁 |
+| `judge/test_claim_concurrency.py` | 20 个并发 WS 连接，确认同一提交不会重复下发、无死锁；标记 `judge` / `slow` / `stress`，由 `stress-tests` 执行 |
 | `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 内存租约回收、队列顺序/去重、server 重启后重排所有 JUDGING 并恢复 PENDING |
 | `judge/test_progress_polling.py` | progress 公开逐点结果、纯内存过滤、completed 1 分钟清理、去重、100 个 id 上限 |
-| `judge/test_result_delete_race.py` | 结果上报与删除题目并发不死锁 |
+| `judge/test_result_delete_race.py` | 结果上报与删除题目并发不死锁；标记 `judge` / `slow` / `stress`，由 `stress-tests` 执行 |
 | `judge/test_judge_e2e.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、实时进度、缓存刷新、命令行限额 |
 | `judge/test_public_submission_detail_e2e.py` | 真实 Isolate：编译错误 `compileMessage` 公开；WA 的 `judgeMessage` / `cases[].message` 公开；已下架题目判题信息公开 |
 | `api/test_admin_judge_access.py` | key 生命周期、WS 握手 401、key 禁用关闭连接、节点注册/离线 |
 | `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；所有调用方看到相同消息；多条 AC case 都有 message |
 | `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
 | `judge/test_token_comparison_concurrency.py` | 并发提交下 token message 隔离；位于 `judge/`，标记 `stress` / `isolate` / `slow` |
-| `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_rate_limits.py` | 热点接口并发、提交突发、验证码限流并发 |
+| `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_rate_limits.py`、`test_profile_lookup_concurrency.py` | 热点接口并发、提交突发、验证码限流并发、公开用户资料查询并发 |
 | `stress/test_public_submission_detail_stress.py` | 60 KB 代码、40 并发 × 5 轮匿名读取提交详情；校验内容、无 5xx，输出 p50/p95 |
 
 ## 3. 前置条件
@@ -128,11 +129,13 @@ uv sync --frozen
 | `uv run pytest` | 执行全部用例，包含 `e2e` 和 `stress`；没有 Isolate 时不要直接运行 |
 | `uv run pytest -m 'not e2e and not stress'` | API、内部协议、租约、队列、缓存等，不依赖真实 Isolate |
 | `uv run pytest api` | 只跑公开 API |
-| `uv run pytest judge -m 'not e2e'` | 只跑内部协议、租约、队列和 Agent 启动自检 |
+| `uv run pytest judge -m 'not e2e and not stress'` | 只跑 `judge/` 下不依赖真实 Isolate 的内部协议、setup 心跳、内存租约、队列、恢复、逐点进度和 Agent 启动自检 |
 | `uv run pytest -m e2e` | 真实 judge-agent + Isolate 端到端 |
 | `uv run pytest -m stress` | 并发与压力测试 |
 | `uv run pytest api/test_openapi.py -q` | 只检查 OpenAPI 漂移 |
 | `uv run pytest judge/test_judge_e2e.py -q` | 只跑单个脚本 |
+
+`uv run pytest judge -m 'not e2e'` 仍会选中 `judge/` 下带 `stress` 标记的用例（包括需要 Isolate 的 `judge/test_token_comparison_concurrency.py`），无 Isolate 环境请使用 `-m 'not e2e and not stress'`。
 
 pytest 配置在 `pyproject.toml`：默认 `-ra --strict-markers`，每个用例超时 300 秒；未声明的标记会直接报错。
 
@@ -269,7 +272,7 @@ uv run pytest -m 'not e2e and not stress'
 | `slow` | 耗时明显较长 | 不单独增加依赖 |
 | `mysql` | 保留标记，当前用例未使用 | MySQL |
 
-`stress` 标记不绑定目录：`judge/test_token_comparison_concurrency.py` 位于 `judge/`，同样使用 `stress` 标记，并额外带 `isolate`、`slow`；`judge/test_task_heartbeat_stress.py` 也位于 `judge/`，使用 `judge` / `stress` 标记，不需要 Isolate。
+`stress` 标记不绑定目录：`judge/test_token_comparison_concurrency.py` 位于 `judge/`，使用 `stress` / `isolate` / `slow`，需要真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 位于 `judge/`，使用 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 使用 `judge` / `slow` / `stress`，使用 `stress_server`，不需要 Isolate。
 
 常用筛选：
 
@@ -346,7 +349,7 @@ uv run pytest -m 'not e2e and not stress'
 
 `deploy-server.yml` 在 `main` 分支相关路径变化或手动触发时运行，先通过 `workflow_call` 调用 `backend-tests.yml`；`deploy` job 使用 `needs: test`，只有 `api`、`e2e`、`stress` 全部通过才会在部署机构建、替换 jar、重启 `ioj.service` 并做健康检查，失败时恢复上一版 jar。PR 和手动运行 `backend-tests.yml` 只跑测试，不部署。部署步骤和 Secrets 见 [部署与运维 §9.1](04-deployment.md#91-ci-部署)。
 
-> `stress/test_rate_limits.py` 会并发放大验证码签发限额的 check-then-insert 竞态。当前 `CaptchaService.issue` 先查询计数再插入，未做原子化；后端未修复时该用例可能失败并阻止部署。修复实现后应保持断言不变，不要通过放宽限额断言或移除 CI 用例来绕过。
+> `stress/test_rate_limits.py` 是验证码签发限额的并发回归：10 个并发请求下，限额为 2 时只能成功签发 2 张，其余返回 `429` + `1006`。`CaptchaService.issue` 当前通过进程内按客户端 IP 分片的 `StripedLock` 串行化“检查计数 + 插入”，该保证以单服务器实例为前提；若后续改为事务或多实例部署，需要重新评估并发限额实现。不要通过放宽限额断言或移除 CI 用例来绕过失败。
 
 ## 9. 排障
 
