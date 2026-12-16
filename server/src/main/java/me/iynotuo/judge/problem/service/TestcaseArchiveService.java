@@ -129,7 +129,7 @@ public class TestcaseArchiveService {
 
     private TestcaseSummaryVO toSummary(TestcaseInfo info) {
         TestcaseSummaryVO summary = new TestcaseSummaryVO();
-        summary.setId(info.id());
+        summary.setId(Long.toString(info.id()));
         summary.setOrdinal(info.ordinal());
         summary.setInputBytes(info.inputBytes());
         summary.setOutputBytes(info.outputBytes());

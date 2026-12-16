@@ -2,6 +2,8 @@ package me.iynotuo.judge.problem.controller;
 
 import jakarta.validation.Valid;
 import me.iynotuo.judge.common.api.ApiResponse;
+import me.iynotuo.judge.common.exception.BusinessException;
+import me.iynotuo.judge.common.exception.ErrorCode;
 import me.iynotuo.judge.problem.dto.TestcaseDetailVO;
 import me.iynotuo.judge.problem.dto.TestcaseRequest;
 import me.iynotuo.judge.problem.dto.TestcaseSummaryVO;
@@ -68,8 +70,8 @@ public class ProblemTestcaseController {
     @GetMapping("/{testcaseId}")
     public ApiResponse<TestcaseDetailVO> get(@AuthenticationPrincipal LoginUser current,
                                              @PathVariable Long problemId,
-                                             @PathVariable Long testcaseId) {
-        return ApiResponse.ok(testcaseService.get(current, problemId, testcaseId));
+                                             @PathVariable String testcaseId) {
+        return ApiResponse.ok(testcaseService.get(current, problemId, parseTestcaseId(testcaseId)));
     }
 
     /**
@@ -150,8 +152,16 @@ public class ProblemTestcaseController {
     @DeleteMapping("/{testcaseId}")
     public ApiResponse<Void> delete(@AuthenticationPrincipal LoginUser current,
                                     @PathVariable Long problemId,
-                                    @PathVariable Long testcaseId) {
-        testcaseService.delete(current, problemId, testcaseId);
+                                    @PathVariable String testcaseId) {
+        testcaseService.delete(current, problemId, parseTestcaseId(testcaseId));
         return ApiResponse.ok();
+    }
+
+    private static long parseTestcaseId(String testcaseId) {
+        try {
+            return Long.parseLong(testcaseId);
+        } catch (NumberFormatException ex) {
+            throw BusinessException.of(ErrorCode.BAD_REQUEST);
+        }
     }
 }

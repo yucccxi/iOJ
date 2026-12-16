@@ -45,6 +45,18 @@ def test_openapi_matches_committed_contract(auth_server):
         assert "statusText" not in schema["properties"]
         assert "statusText" not in schema["required"]
 
+    for name in ("TestcaseSummaryVO", "TestcaseDetailVO"):
+        assert generated["components"]["schemas"][name]["properties"]["id"]["type"] == "string"
+
+    for method in ("get", "delete"):
+        operation = generated["paths"]["/api/v1/problems/{problemId}/testcases/{testcaseId}"][
+            method
+        ]
+        testcase_param = next(
+            param for param in operation["parameters"] if param["name"] == "testcaseId"
+        )
+        assert testcase_param["schema"] == {"type": "string"}
+
 
 @pytest.mark.api
 def test_openapi_static_file_is_served(auth_server):

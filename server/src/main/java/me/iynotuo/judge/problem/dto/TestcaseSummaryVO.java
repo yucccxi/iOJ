@@ -8,7 +8,7 @@ import lombok.Data;
 @Data
 public class TestcaseSummaryVO {
 
-    private Long id;
+    private String id;
 
     private Integer ordinal;
 

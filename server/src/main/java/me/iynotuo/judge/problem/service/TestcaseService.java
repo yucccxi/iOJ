@@ -45,7 +45,8 @@ public class TestcaseService {
         problemService.assertManageable(current, problemId);
         TestcaseContent content = testcaseRepository.findContent(problemId, testcaseId)
                 .orElseThrow(() -> BusinessException.of(ErrorCode.TESTCASE_NOT_FOUND));
-        return new TestcaseDetailVO(content.id(), content.ordinal(), content.input(), content.output());
+        return new TestcaseDetailVO(Long.toString(content.id()), content.ordinal(),
+                content.input(), content.output());
     }
 
     public TestcaseSummaryVO add(LoginUser current, Long problemId, TestcaseRequest request) {
@@ -104,7 +105,7 @@ public class TestcaseService {
 
     private TestcaseSummaryVO toSummary(TestcaseInfo info) {
         TestcaseSummaryVO summary = new TestcaseSummaryVO();
-        summary.setId(info.id());
+        summary.setId(Long.toString(info.id()));
         summary.setOrdinal(info.ordinal());
         summary.setInputBytes(info.inputBytes());
         summary.setOutputBytes(info.outputBytes());
