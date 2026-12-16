@@ -6,10 +6,10 @@
 
 ## 1. 目标与约束
 
-- 用户自行上传题目，所有登录用户（甚至匿名访客）都能浏览、提交。
+- 用户自行上传题目；所有用户（含匿名访客）都能浏览公开内容，登录用户可上传题目和提交代码。
 - 面向校内俱乐部：**几十到几百名用户、每天几百次提交**，不需要微服务/MQ/Redis。
 - 主服务器负责 Web、数据库、任务调度；判题执行放在独立判题 Agent 上，可横向增加机器。
-- 单人维护友好：一个主服务器 + 一个 MySQL + 若干判题 Agent，备份 = `mysqldump`。
+- 单人维护友好：一个主服务器 + 一个 MySQL + 若干判题 Agent，备份 = `mysqldump` + `${IOJ_TESTCASE_ROOT}` 目录。
 - 判题必须隔离用户代码，且不得让一次死循环拖垮主服务器或判题机。
 
 ## 2. 总体架构
@@ -26,6 +26,7 @@ flowchart LR
         S[Service 层]
         M[MyBatis Mapper]
         W[JudgeWebSocketHandler<br/>Session / Dispatcher]
+        API[InternalJudgeController / JudgeBootstrapService]
         D[JudgeTaskService / JudgeResultService]
     end
 
@@ -39,10 +40,13 @@ flowchart LR
 
     FE -- HTTPS/JSON --> F --> C --> S --> M --> DB
     S -- 写入 PENDING --> DB
-    A1 -- WS hello/task/task_heartbeat/progress/result --> W
-    A2 -- WS hello/task/task_heartbeat/progress/result --> W
-    A1 -- HTTP config/testcase --> D
-    A2 -- HTTP config/testcase --> D
+    A1 -- WS hello/task_heartbeat/case_progress/task_result --> W
+    W -- WS hello_ack/task/ping --> A1
+    A2 -- WS hello/task_heartbeat/case_progress/task_result --> W
+    W -- WS hello_ack/task/ping --> A2
+    A1 -- HTTP config/testcase --> API
+    A2 -- HTTP config/testcase --> API
+    API --> M
     W --> D
     D --> M
     A1 -- 编译/运行 用户代码 --> TMP
@@ -71,12 +75,13 @@ iOJ/
         ├── common/        统一响应 ApiResponse、分页、ErrorCode、全局异常、业务枚举
         ├── config/        SecurityConfig、JwtProperties、ServerJudgeProperties、*Properties
         ├── security/      JwtTokenProvider、JwtAuthenticationFilter、JudgeKeyAuthenticationFilter、LoginUser
+        ├── captcha/       图形验证码签发、校验、图片生成、尝试次数与按 IP 限流/清理
         ├── user/          entity / mapper / service / controller / dto / mail（邮箱验证码发信）
         ├── problem/       entity / mapper / service / controller / dto（题目、样例、testcase API 编排、标签、scope、外部题库元数据与统一搜索）
         ├── testcase/      TestcaseRepository / FileSystemTestcaseRepository / manifest / 单用例 ZIP
         ├── submission/    提交记录
-        └── judge/         JudgeTaskService、JudgeResultService、JudgeLeaseReaper、JudgeKeyService、JudgeNodeService
-            └── ws/        WebSocket handler、session registry、dispatcher、active task、completed cache、cleanup
+        └── judge/         JudgeTaskService、JudgeResultService、JudgeKeyService、JudgeNodeService、key/节点管理与调度
+            └── ws/        WebSocket handler、session registry、dispatcher、active task、completed cache、cleanup、JudgeLeaseReaper
 ```
 
 `server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`JudgeProperties`、引擎、沙箱和输出比对属于 `judge-core`/`judge-agent`。
@@ -86,7 +91,7 @@ iOJ/
 - Controller 只做参数绑定、权限注解和 VO 组装，不写业务分支。
 - Service 持有事务边界（`@Transactional`），负责权限校验与领域规则。
 - Mapper 只写 SQL；动态查询条件用 `Criteria` POJO 承载；列表行用 `*Row` POJO 接收 join 结果。
-- 数据库实体（entity）与对外模型（dto/VO）分离，避免把 `password_hash`、测试数据、代码泄露给前端。
+- 数据库实体（entity）与对外模型（dto/VO）分离，避免把 `password_hash`、隐藏测试数据、判题器源码等敏感数据泄露给前端；选手提交代码按公开的提交详情契约返回。
 
 ## 4. 请求链路（以"提交代码"为例）
 
@@ -100,7 +105,7 @@ sequenceDiagram
     participant DB as MySQL
 
     U->>F: POST /api/v1/submissions + Bearer token
-    F->>DB: SELECT * FROM users WHERE id = ?
+    F->>DB: 查询 users 主键列
     F->>F: 校验 status=ACTIVE，构造 LoginUser 放入 SecurityContext
     F->>C: 放行
     C->>S: submit(LoginUser, SubmitRequest)
@@ -117,7 +122,7 @@ sequenceDiagram
 
 关键点：
 
-- **每次请求都查一次 users 表**（`JwtAuthenticationFilter`）。代价是一次主键查询，收益是封禁、改角色、改密/登出所有设备立即生效；旧 token 通过 `users.token_version` 比对失效，不需要额外黑名单表。
+- **每个携带 Bearer token 且尚未认证的请求都会查一次 users 表**（`JwtAuthenticationFilter`）。代价是一次主键查询，收益是封禁、改角色、改密/登出所有设备立即生效；旧 token 通过 `users.token_version` 比对失效，不需要额外黑名单表。
 - JWT 中仍然带 `username`/`role` 便于日志排查，但**权限判定以数据库为准**。
 - 提交的最小间隔检查在全部业务校验通过之后、写数据库之前执行；普通用户按 `userId` 在内存中检查和记录，管理员跳过；被限流拒绝的请求不写数据库、不增加 `submit_count`，限流状态不参与数据库事务。
 - 提交先更新 `problems.submit_count`，再插入 `submissions`；反过来会在外键校验的共享锁上升级锁，导致并发提交死锁。
@@ -170,8 +175,8 @@ sequenceDiagram
 ```
 
 - **队列 + CAS 领取**：dispatcher 的候选来自内存 `PendingSubmissionQueue`，`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定最终归属；陈旧 id 影响 0 行后丢弃。
-- **发送成功后登记租约**：WS `task` 发送成功才在 `JudgeActiveTaskRegistry` 登记 active task；发送失败释放 DB claim 并放回队列。
-- **启动恢复**：启动时重排**所有** `JUDGING`（内存租约已丢失），再扫描 `PENDING` 重建队列；队列 ready 前不下发任务。运行期每 30 秒对账一次 `PENDING`。
+- **发送前登记租约**：dispatcher 在发送 WS `task` 前把 active task 登记到 `JudgeActiveTaskRegistry`；发送失败时移除租约、释放 DB claim 并把 id 放回队列。
+- **启动恢复**：启动时先将所有节点标记 `OFFLINE`，重排**所有** `JUDGING`（内存租约已丢失），再扫描 `PENDING` 重建队列；队列 ready 前不下发任务。运行期按 `reconcile-interval-ms`（默认 30 秒）对账 `PENDING`。
 - **单实例前提**：主服务器只能运行一个 dispatcher/reaper/启动恢复实例；WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态都在内存；两类限流状态重启清零，多实例之间不共享，需要粘性会话和共享状态，当前未实现。
 - **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `7`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会建立 WS。v7 与 v6 不兼容，server 和所有 Agent 必须同时升级；旧 Agent 启动时在 `/config` 退出 `78`，已运行 Agent 在 WS `hello` 被 `1008` 关闭后按退避重连，不能领取任务。
 - **短事务**：每个 claim 的 `markClaimed` 和结果落库都是短事务；`buildTask` 在 claim 事务外读取 testcase manifest，判题过程不持有数据库连接。
@@ -199,6 +204,7 @@ sequenceDiagram
 | 查看隐藏测试点 | ❌ | ❌ | ✅ | ✅ |
 | 查看未发布题目详情 | ❌ | ❌ | ✅ | ✅ |
 | 审核上下架 / 用户管理 | ❌ | ❌ | ❌ | ✅ |
+| 维护标签/Scope 字典、管理 judge key、查看 judge node | ❌ | ❌ | ❌ | ✅ |
 
 实现位置：
 
@@ -225,12 +231,12 @@ sequenceDiagram
 | 主服务器与判题 Agent 分离 | 判题峰值不抢 Web/数据库 CPU；判题机可横向扩展 | 多一个进程和内部网络；需要 key、租约和结果幂等 |
 | 判题 Agent 使用出站 WS 长连接 | 服务端可主动下发任务和逐点进度，去掉 DB 心跳写；判题机仍位于 NAT/内网，不需要入站端口 | 需要 WS 握手/重连、连接层心跳和 setup 任务心跳；主服务器只能单实例或做粘性会话 + 共享状态 |
 | 数据库持久化 + 内存待判队列 | 少一个组件，数据库仍是事实来源，队列负责顺序与去重 | 仅支持单主服务器；重启需要启动恢复；30 秒对账兜底 |
-| 租约/进度内存化 | 每个测试点不写 DB，progress 轮询 0 次 DB | 重启丢失进度；断线/重启需要重排；completed 只保留 1 分钟 |
+| 租约/进度内存化 | 每个测试点不写 DB，progress 轮询 0 次 DB | 重启丢失进度；断线/重启需要重排；completed 默认保留 60 秒（周期清理最长约 70 秒） |
 | 提交最小间隔进程内限流 | 不增加数据库台账或事务，单 key `compute` 原子检查与计数 | 状态只在单实例内存，重启清零，多实例不共享；需要多实例时改用共享存储 |
 | 图形验证码申请最小间隔进程内限流 | 每次签发不再做数据库统计查询，去掉 `StripedLock`，单 key `compute` 原子检查与记录 | 状态只在单实例内存，重启清零、多实例不共享；`LOGIN` / `EMAIL_SENDING` 共用间隔；共享 NAT 可调大间隔或关闭 |
 | 测试数据存本地文件仓库 | 不占数据库、单测试用例 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
-| 提交异步、前端轮询 progress | 前端无需 WebSocket；批量接口只读内存 | 每 500-1000 ms 轮询 progress，终态后查详情；completed 只保留 1 分钟 |
+| 提交异步、前端轮询 progress | 前端无需 WebSocket；批量接口只读内存 | 每 500-1000 ms 轮询 progress，终态后查详情；completed 默认保留 60 秒（周期清理最长约 70 秒） |
 | 输出比对按逐行 token 比较，只忽略行尾空格与文末空行 | 减少"格式错误"类无效 WA | 需要严格/自定义判定的题，作者上传 C++ 判题器（Special Judge，见 03-judge.md §9） |
 
 默认比较按行、按单个空格拆 token；只忽略行尾空格和文末空行，行首/行中空格、Tab 和行数都敏感。完整规则见 [自定义判题器](08-special-judge.md)。

@@ -8,12 +8,12 @@
 
 | 顺序 | 文档 | 覆盖资源 |
 | --- | --- | --- |
-| 1 | [账号与用户](01-auth.md) | 图形验证码、邮箱验证码、注册、登录、找回密码、个人资料、管理员用户管理 |
+| 1 | [账号与用户](01-auth.md) | 图形验证码、邮箱验证码、注册、登录、找回密码、个人资料 |
 | 2 | [统一题库与参考数据](02-catalog.md) | 本地题 + 外部 OJ 的统一搜索、语言、标签、scope |
 | 3 | [题目与测试数据](03-problems.md) | 题目详情/CRUD、判题器、隐藏测试点、我的题目 |
 | 4 | [提交与评测](04-submissions.md) | 提交代码、提交列表/详情、实时逐点进度、评测状态 |
 | 5 | [管理后台](05-admin.md) | 题目审核、用户角色/封禁、标签、scope、判题 key、判题节点 |
-| 6 | [参考与页面映射](06-reference.md) | 枚举、可能为 `null` 的字段、常见现象、页面接口对照 |
+| 6 | [参考与排障](06-reference.md) | 可能为 `null` 的字段、状态补充、常见现象与处理、枚举补充 |
 
 ## 2. 调用方与认证
 
@@ -38,7 +38,7 @@
 | 提交结果 | `GET /submissions/progress?ids=...`（轮询）、终态后 `GET /submissions/{id}`、`GET /submissions?userId={id}` |
 | 我的题目 | `GET /problems/mine`、`PUT /problems/{id}`、`DELETE /problems/{id}` |
 | 上传 / 编辑题目 | `GET /meta/tags`、`GET /meta/languages`、`POST /problems`、`PUT /problems/{id}` |
-| 测试数据管理 | `GET/POST/PUT/DELETE /problems/{problemId}/testcases`、`GET/DELETE .../{testcaseId}` |
+| 测试数据管理 | `GET/POST/PUT /problems/{problemId}/testcases`、`GET/DELETE /problems/{problemId}/testcases/{testcaseId}` |
 | 判题器管理 | `GET /problems/{id}/checker`、`PUT /problems/{id}/checker`（作者/管理员） |
 | 个人主页 | `GET /users/by-id/{id}`、`GET /users/by-username/{username}`、`GET /submissions?userId={id}` |
 | 账号设置 | `PATCH /users/me`、`PUT /users/me/password`、`POST /auth/logout-all` |
@@ -52,41 +52,29 @@
 
 ### 4.1 注册与登录
 
-1. 注册页按需获取图形验证码（`purpose=EMAIL_SENDING`），再请求邮箱验证码。
-2. 提交 `username`、`email`、`password`、`emailCode` 注册；成功响应包含 `token`、`tokenType`、`expiresIn`，服务端同时写入 `last_login_at`。
-3. 保存注册响应中的 `data.token` 和用户字段，直接进入已登录态；不需要再调用 `POST /auth/login`。
-4. 已有账号登录时，获取 `purpose=LOGIN` 的图形验证码，提交账号/密码/验证码，保存登录响应的 `token` 和 `user`。
-5. 后续请求带 `Authorization: Bearer <token>`。
-
-图形验证码一次性使用：密码错误、发码失败、验证码过期后都需要重新获取。部署关闭 `IOJ_CAPTCHA_ENABLED` 时，`captchaId` / `captchaCode` 可以省略，`POST /captcha` 返回 `1000`。
+1. 需要验证码的页面先获取图形验证码（发邮箱码用 `purpose=EMAIL_SENDING`，登录用 `purpose=LOGIN`），再按需请求邮箱验证码或直接登录。
+2. 注册或登录成功后保存响应中的 `token`，后续请求带 `Authorization: Bearer <token>`。
+3. 接口字段、验证码有效期/限流与完整失败情况见 [账号与用户](01-auth.md)。
 
 ### 4.2 出题与测试数据
 
-1. 从 `GET /meta/tags` 取已有标签 id，`POST /problems` 创建题目。
-2. 新题状态由服务端决定：管理员或 `auto-publish=true` 时为 `PUBLISHED`，否则为 `PENDING_REVIEW`。
-3. 用 `PUT /problems/{problemId}/testcases` 一次性上传全部隐藏测试点；空数组会清空。
-4. 题目没有测试点时可以打开题面，但提交返回 `3003`；管理员上架时也会被 `3003` 拒绝。
-5. 需要 Special Judge 时，单独调用 `PUT /problems/{id}/checker`，不得塞进题目整体更新。
+1. 从 `GET /meta/tags` 取已有标签 id，调用 `POST /problems` 创建题目；题目初始状态遵循部署的自动发布策略。
+2. 用 `PUT /problems/{problemId}/testcases` 一次性上传或替换隐藏测试点（空数组会清空）；提交前题目至少需要一个测试点。
+3. 自定义判题器使用独立接口 `PUT /problems/{id}/checker` 维护，不要塞进题目整体更新。完整字段与失败情况见 [题目与测试数据](03-problems.md)。
 
 ### 4.3 提交与轮询
 
-1. `POST /submissions` 创建提交，响应 `status=PENDING`。
-2. 每 500-1000 ms 轮询 `GET /submissions/progress?ids=...`，批量获取 `PENDING` / `JUDGING` 和已完成的逐点结果；可一次传多个 id（最多 100 个）。
-3. item 进入终态后停止该 id 的 progress 轮询，调用 `GET /submissions/{id}` 获取代码、编译信息和最终 `cases`。progress 的 completed 条目只保留 1 分钟；id 从 `items` 消失不代表提交不存在。
-4. progress 的 `cases` 和 `message` 对所有调用方公开；详情接口的 `cases`、`code`、`compileMessage`、`judgeMessage` 也全部公开。区别是 progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`，completed 条目只保留 1 分钟。
-5. 评测失败即停，`cases` 可能少于测试点总数；`CHECKER_ERROR` / `SYSTEM_ERROR` 是系统侧问题，必须提示稍后重试或联系出题者。
+1. `POST /submissions` 创建提交，响应状态为 `PENDING`。
+2. 在提交未完成时轮询 `GET /submissions/progress?ids=...`（可批量传多个 id，最多 100 个）；终态后调用 `GET /submissions/{id}` 获取代码、编译信息和完整逐点结果。
+3. progress 只读内存，completed 条目有保留期限；字段可见性、状态含义、轮询示例和保留期说明见 [提交与评测](04-submissions.md) 与 [参考与排障](06-reference.md)。
 
 ## 5. 容易踩的契约点
 
-- 旧版 `GET /api/v1/problems` 列表接口已废弃：登录状态下调用返回 `405` + `1000`，未登录时可能先被安全过滤器拦截为 `401`；公开列表改用 `GET /api/v1/catalog`。
-- 旧版 `GET /api/v1/users/{id}` 已删除：调用返回 `404` + `1004`；按 id 查询改用 `GET /api/v1/users/by-id/{id}`，按登录名查询改用 `GET /api/v1/users/by-username/{username}`（大小写不敏感，不匹配昵称）。
-- `POST/PUT /problems` 不接受 `scopeId`；本地题一律使用保留 scope `LOCAL`，传了也会被忽略。
-- `PUT /problems/{id}` 是**整体替换**：未传的 `rating`、样例、标签会被清空，时限/内存恢复默认值；它不会改变发布状态，也不会改变判题器。
-- `rating` 未评分时接口返回 `-1`（数据库为 `NULL`），按 `rating` 精确筛选不会命中未评分题。
-- `GET /catalog` 不再返回 `kind`；用 `url != null` 判断外部题，或 `scopeName == "LOCAL"` 判断本地题。
-- 提交列表不返回代码、编译信息和逐点结果；提交详情对所有调用方返回这些字段。`GET /submissions/progress` 也公开 `cases` 和 `message`，但不返回代码、`compileMessage` 和顶层 `judgeMessage`。
-- 管理员用户列表不含邮箱和封禁状态；需要展示封禁状态时先与后端约定扩展字段。
-- 管理后台的标签/scope 列表使用公开的 `GET /meta/tags` / `GET /meta/scopes`，没有单独的 `GET /admin/tags` 或 `GET /admin/scopes`。
+易错点的权威说明统一维护在对应领域文档中，本文不重复复制：
+
+- 旧接口废弃/删除及替代路径、整体响应/认证/限流约定见 [API 通用约定](../README.md) 与 [本文 §3 页面与接口对照](#3-页面与接口对照)。
+- `PUT /problems/{id}` 整体替换、`rating=-1`、统一题库不返回 `kind` 等见 [题目与测试数据](03-problems.md)、[统一题库与参考数据](02-catalog.md)。
+- 提交详情/progress 的公开字段、轮询保留时间、管理员用户列表字段限制等见 [提交与评测](04-submissions.md)、[管理后台](05-admin.md) 与 [参考与排障](06-reference.md)。
 
 ## 6. 相关文档
 

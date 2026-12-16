@@ -45,6 +45,13 @@ docs/
 
 > **内部接口**：`/internal/judge/**` 仅供判题 Agent 使用，不得暴露到公网或写进公开调用示例。
 
+### 2.4 前端文档（前端维护）
+
+| 文档 | 读者 | 内容 |
+| --- | --- | --- |
+| [client/RULES.md](client/RULES.md) | 前端开发 | 前端开发规则、交付门禁、组件/样式与排障约定 |
+| [client/TODO.md](client/TODO.md) | 前端开发、维护者 | 前端已完成事项、待办与验证记录 |
+
 ## 3. 后端技术文档
 
 | 文档 | 读者 | 内容 |
@@ -58,7 +65,7 @@ docs/
 | [server/06-isolate.md](server/06-isolate.md) | 运维 | Isolate 安装、cgroup、权限、实际命令、手工验证、容量与排障 |
 | [server/07-judge-agent.md](server/07-judge-agent.md) | 运维、后端 | Agent 启动校验、构建、key、配置、systemd、多节点、排障、安全 |
 | [server/08-special-judge.md](server/08-special-judge.md) | 出题者、后端 | Checker 适用场景、文件协议、退出码、限制、本地测试、上传 |
-| [server/09-catalog-sync.md](server/09-catalog-sync.md) | 运维、后端 | clist.by 外部题库同步、字段映射、增量水位、全量重建、排障 |
+| [server/09-catalog-sync.md](server/09-catalog-sync.md) | 运维、后端 | 外部题库数据模型、读取接口与当前手工维护方式 |
 | [server/10-testing.md](server/10-testing.md) | 后端、运维 | Python pytest 黑盒测试：目录、前置条件、fixture、标记、CI、排障 |
 
 ## 4. 文档规范
@@ -85,14 +92,17 @@ docs/
 | 后端开发 | [后端总览](server/README.md) 跑起来 → [架构设计](server/01-architecture.md) → [数据库设计](server/02-database.md) → [判题设计](server/03-judge.md) → [开发指南](server/05-development.md) → [后端测试](server/10-testing.md) |
 | 判题机运维 | [部署与运维](server/04-deployment.md) → [Isolate 沙箱运维](server/06-isolate.md) → [判题 Agent 部署与运维](server/07-judge-agent.md) → [内部判题 API](api/judge/README.md)（含 WS 控制面、setup 心跳与断线重连） |
 | 出题者 | [自定义判题器](server/08-special-judge.md) → [题目与测试数据 API](api/frontend/03-problems.md) |
-| 外部题库维护 | [外部题库同步](server/09-catalog-sync.md) → [数据库设计](server/02-database.md) |
+| 外部题库维护 | [外部题库数据维护](server/09-catalog-sync.md) → [数据库设计](server/02-database.md) |
 | 文档编写与评审 | [通用文档规范](spec/README.md) → 按章节阅读；后端再读 [后端文档规范](spec/server/README.md)，前端再读 [前端文档规范](spec/client/README.md)；提交前用 [维护与评审](spec/05-maintenance.md) 的清单自查 |
 
 ## 6. 维护约定
 
 - API 行为有变化时，先更新 `docs/api/` 下对应的领域文档，再改实现；接口字段、枚举、错误码、权限变化必须同步。
 - 表结构、索引或迁移脚本变化时，同时更新 [数据库设计](server/02-database.md) 与 `server/src/main/resources/db/schema.sql`。
-- 配置项、默认值或环境变量变化时，更新 [部署与运维](server/04-deployment.md) 的环境变量总表；其他文档只链接，不复制默认值。
+- 配置项、默认值或环境变量变化时，更新 [部署与运维](server/04-deployment.md) §3 的环境变量总表；测试专用环境变量（`IOJ_TEST_*`）以 [后端测试](server/10-testing.md) 为准；其他文档只链接，不复制默认值。
+- 架构或模块边界变化时，更新 [架构设计](server/01-architecture.md) 和 [开发指南](server/05-development.md)。
+- 部署方式、依赖或端口变化时，更新 [部署与运维](server/04-deployment.md) 和根 `README.md` 的快速开始。
+- 外部题库数据模型、读取或维护流程变化时，更新 [外部题库数据维护](server/09-catalog-sync.md) 与 [数据库设计](server/02-database.md)。
 - 核心流程、状态机或协议变化时，更新 [判题设计](server/03-judge.md) 与 [内部判题 API](api/judge/01-internal-api.md)。
 - 测试目录、依赖、fixture、标记或 CI 测试流程变化时，更新 [后端测试](server/10-testing.md)。
 - 新增、重命名或删除文档时，在同一次修改中更新本索引和所有相对链接。

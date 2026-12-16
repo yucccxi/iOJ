@@ -11,6 +11,7 @@ stateDiagram-v2
     [*] --> PENDING: 用户提交
     PENDING --> JUDGING: WS 下发任务（claim_token + 内存租约）
     JUDGING --> PENDING: task_release / WS 断线 / 租约过期 / 启动恢复
+    PENDING --> SYSTEM_ERROR: 启动恢复时达到最大尝试次数
     JUDGING --> ACCEPTED: 全部测试点通过
     JUDGING --> WRONG_ANSWER: 输出不一致
     JUDGING --> TIME_LIMIT_EXCEEDED: 超过 CPU/墙钟限制
@@ -19,7 +20,7 @@ stateDiagram-v2
     JUDGING --> RUNTIME_ERROR: 非零退出码/信号
     JUDGING --> COMPILATION_ERROR: 编译失败/超时
     JUDGING --> CHECKER_ERROR: 判题器编译失败/判题器超时崩溃
-    JUDGING --> SYSTEM_ERROR: 题目/测试点/语言/沙箱异常
+    JUDGING --> SYSTEM_ERROR: 题目/测试点/语言/沙箱异常或重试耗尽
     ACCEPTED --> [*]
     WRONG_ANSWER --> [*]
     TIME_LIMIT_EXCEEDED --> [*]
@@ -32,7 +33,7 @@ stateDiagram-v2
 ```
 
 - Agent 固定使用 Isolate 执行，内存超限由 cgroup OOM 事件判定。
-- 所有终态都会写入 `judged_at`。正常终态（AC/WA/TLE/MLE/OLE/RE，以及 checker 运行阶段返回的 AC/WA/PE）会把最后一条 `cases[].message` 同步到顶层 `judge_message`，可能为 `null`；`SYSTEM_ERROR` 和判题器编译/准备失败写自己的顶层错误说明；判题器运行阶段错误同时写 `cases[].message` 和顶层 `judge_message`。编译错误时 `judge_message` 为 `null`，编译器输出在 `compile_message`。
+- 所有终态都会写入 `judged_at`。正常终态（AC/WA/TLE/MLE/OLE/RE，以及 checker 运行阶段返回的 AC/WA/PE）会把最后一条 `cases[].message` 同步到顶层 `judge_message`，可能为 `null`；任务级 `SYSTEM_ERROR`（引擎级 `JudgeOutcome.systemError(...)`、判题器编译/准备失败）写自己的顶层错误说明；判题器运行阶段错误同时写 `cases[].message` 和顶层 `judge_message`。单测试点 `status=XX` / 沙箱内部错误导致的 `SYSTEM_ERROR` 会写入该测试点 case，`cases[].message` 和顶层 `judge_message` 都可能为 `null`。编译错误时 `judge_message` 为 `null`，编译器输出在 `compile_message`。
 - `CHECKER_ERROR` 表示**题目自带的判题器**出错（编译失败、超时、崩溃、返回非法退出码），不是选手的问题；选手代码本身可能完全正确，运维必须把它当作需要重跑的系统故障。
 - 判题采用 fail-fast：某个测试点失败后不再执行后续测试点。
 
@@ -85,17 +86,19 @@ judge-agent/
 └── AgentProperties
 
 server/judge/
-├── JudgeTaskService / JudgeResultService
-├── JudgeLeaseReaper（内存版）
-├── JudgeKeyService / JudgeNodeService
-├── AdminJudgeKeyController / AdminJudgeNodeController
-└── ws/  JudgeWebSocketHandler / JudgeSessionRegistry / JudgeTaskDispatcher
-        JudgeActiveTaskRegistry / JudgeCompletedProgressCache / JudgeProgressCleanup
+├── controller/  AdminJudgeKeyController / AdminJudgeNodeController / InternalJudgeController
+├── service/     JudgeTaskService / JudgeResultService / JudgeKeyService / JudgeNodeService /
+│                JudgeTaskClaimer / JudgeTaskRequeuer / JudgeBootstrapService /
+│                PendingSubmissionQueue / PendingSubmissionRecovery / PendingSubmissionReconciliation /
+│                AcceptedCountUpdater / PendingSubmissionListener / SubmissionAcceptedListener
+└── ws/          JudgeWebSocketHandler / JudgeSessionRegistry / JudgeTaskDispatcher /
+                 JudgeActiveTaskRegistry / JudgeCompletedProgressCache / JudgeProgressCleanup /
+                 JudgeLeaseReaper / JudgeConnectionHeartbeat
 ```
 
 - `judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置；server 的调度配置在 `me.iynotuo.judge.config.ServerJudgeProperties`。
 - 选哪种判定由 `AnswerCheckerFactory` 一处决定：题目没有 `checker_code` → `TextAnswerChecker`；有 `checker_code` 但 Agent 本地 `checker.enabled=false` → `DisabledAnswerChecker`（判 `CHECKER_ERROR`）；否则 → `ProgramAnswerChecker`。选择过程不检查沙箱能力。
-- 因此引擎里**没有 "checker" 字样**，新增题型（例如 interactive）只需要再加一个 `AnswerChecker`。
+- 引擎通过 `AnswerCheckerFactory` 注入 `AnswerChecker` 执行判定；`AnswerChecker.verify` 只接收选手完整运行结束后的输出，因此 interactive 等需要运行期交互的题型还需要引擎和沙箱协议支持，不能只新增一个 `AnswerChecker`。
 - 沙箱自己管理的文件是 `stdout.txt` / `stderr.txt` / `empty.txt`；调用方的 `input.txt`、`output.txt`、`answer.txt` 不会被覆盖。
 
 ### 2.2 分布式任务协议
@@ -114,21 +117,22 @@ server/judge/
 judge_key_id / judge_node_id / claim_token / claimed_at / attempt_count
 ```
 
-- `claim_token` 是 fencing token；WS 进度和结果写入时同时校验 token 和 `JUDGING` 状态。
+- `claim_token` 是 fencing token；`case_progress` 只校验内存 active task 的 key/node/claimToken、租约过期和字段合法性，不读写数据库；`task_result` 落库时校验数据库 `JUDGING` 状态和 `claim_token`，并做幂等判断。
 - 主服务器没有本地判题回退：Agent 不在线或没有可用 Agent 时，提交保持 `PENDING`，不会在 server 上执行。
 - claim 候选来自内存 `PendingSubmissionQueue`；`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定归属，影响 0 行的陈旧 id 会被丢弃。
-- WS `hello.languages` 必须覆盖主服务器当前 `ioj.judge.languages` 的全部 key；缺少任意语言会 `error` 并关闭连接。Agent 启动探测正常时不会触发该错误。
-- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `7`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链；任一项失败都会拒绝启动，不会建立 WS。
+- WS `hello.languages` 必须覆盖主服务器当前 `ioj.judge.languages` 的全部 key；首次 `hello` 缺少任意语言时服务端以 `1008` 关闭连接并在 close reason 中说明原因，不发送 `error` 文本消息。Agent 启动探测正常时不会触发该错误。
+- Agent 启动时先拉取 `/internal/judge/config`，校验 `protocolVersion` 与 `ProtocolVersion.CURRENT`（当前 `7`）一致，再按 `requiredLanguages` 的 `probeCommands` 校验本机工具链，并在 `checkerEnabled=true` 时校验 checker 探针命令、执行 Isolate `--version` 与 `--check-config`；任一项失败都以退出码 `78` 拒绝启动，不会建立 WS。
 - 当前内部协议版本为 `7`。v7 增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，与 v6 不兼容；server 和所有 Agent 必须同时升级，不能滚动混跑。`JudgeTask` 包含 `problemId` 和 `testcaseRefs`，每个引用是 `JudgeTestcaseRef`：`id`、`ordinal`、`sha256`、`size`；不再有整题 `bundleSha256`、`testcaseBundleUrl` 或 `leaseSeconds`。
 - 每个 testcase 单独打包成一个 ZIP，文件名由服务端文件仓库随机生成，ZIP 内只有 `<random>.in` 和 `<random>.out` 两个条目；每个 ZIP 单独计算 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存并逐个下载缺失或哈希变化的测试用例；下载 URL 是 `/internal/judge/tasks/{taskId}/testcases/{testcaseId}?claimToken=...&sha256=...`。
 - 下载时服务端先校验内存 active 租约，再校验 DB `JUDGING + claimToken`，最后校验 manifest 中的 SHA-256；任一不一致返回 `409`。Agent 应发送 `task_release` 并等待新任务，避免把替换后的新内容交给旧任务。
 - 任务租约只在主服务器内存：初始 `ioj.judge.dispatch.initial-lease-ms`（默认 20s），setup deadline 为注册时刻 + `max(initial-lease-ms, setup-max-ms)`（默认 600s）。首个 `case_progress` 前，合法 `task_heartbeat` 将 deadline 延长到 `now + max(task-heartbeat-lease-ms, 3 × task-heartbeat-interval-ms)`，封顶到 setup deadline，且不缩短已有 deadline；首个 case 后（任务未过期时）心跳被忽略，`case_progress` 按 `now + progress-lease-multiplier × 有效时限 + progress-lease-extra-ms` 续租。心跳和进度只改内存，`lease_expires_at` 不再读写。
 - 节点离线阈值由 `ioj.judge.dispatch.node-offline-seconds`（默认 90s）决定；服务端每 `ping-interval-ms` 发送 `ping`，Agent 回 `pong`；超过阈值没有任何入站消息则关闭连接并重排任务。
-- 主服务器启动时，`PendingSubmissionRecovery` 会把**所有** `JUDGING` 重排/失败（内存租约和 WS 连接已丢失），并扫描 `PENDING` 重建内存队列；`ioj.judge.dispatch.startup-recovery-enabled=false` 时跳过启动恢复，仅用于无数据库的文档生成或元数据进程。
+- 主服务器启动时，`PendingSubmissionRecovery` 会把所有节点标记 `OFFLINE`，把**所有** `JUDGING` 重排/失败（内存租约和 WS 连接已丢失），并扫描 `PENDING` 重建内存队列；`ioj.judge.dispatch.startup-recovery-enabled=false` 时跳过启动恢复，仅用于无数据库的文档生成或元数据进程。
+- 主服务器只能单实例运行：WS session、内存租约、待判队列和两类限流状态都不共享。运行期 `PendingSubmissionReconciliation` 每 `reconcile-interval-ms`（默认 30 秒）扫描直接 SQL 插入的 `PENDING` 并补入队列，队列 ready 前 dispatcher 不下发任务。
 - 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。WS 断开/连接层心跳超时会立即重排，不等租约到期；setup 心跳到达 setup deadline 后会被拒绝并发送 `task_cancelled`，不会无限保活。
 - 同一 token 的重复结果在 `task_result_ack` 中幂等成功；旧 token 的迟到结果返回 `success=false, code=1005`，不会覆盖新结果。
-- `accepted_count` 只在条件更新真正把提交写成 `ACCEPTED` 时 +1。
+- `ACCEPTED` 结果提交事务后发布 `SubmissionAcceptedEvent`，由 `SubmissionAcceptedListener` 在独立事务中通过 `AcceptedCountUpdater` 把 `problems.accepted_count` +1；监听器失败只记录日志，不回滚或改变已提交的结果。
 
 ## 3. 一次判题做了什么（Isolate）
 
@@ -158,7 +162,8 @@ AgentRunner.execute(RunningTask)（RunningTask 以 claimToken 区分）
 │   │   └── isolate --cleanup
 │   └── 汇总取最大耗时/内存，返回 JudgeOutcome
 └── AgentTaskMapper.toResult → WS task_result
-    └── JudgeResultService：条件更新 submissions + 重写 submission_cases + accepted_count
+    └── JudgeResultService：条件更新 submissions + 重写 submission_cases
+        ├── 结果事务提交后发布 SubmissionAcceptedEvent（AFTER_COMMIT 监听器在独立事务中更新 accepted_count，失败仅记日志）
         └── 成功/幂等后 task_result_ack(success=true)，进度移入 completed cache
 ```
 
@@ -211,7 +216,7 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 - Python 的 `py_compile` 只是语法检查，必须同时设置 `copy-source-to-run: true`，否则 isolate 引擎会跳过源文件复制，运行时找不到 `main.py`。这样语法错误会判 `COMPILATION_ERROR`，合法代码仍然执行源文件。
 - Agents 启动时按 `probe-commands` 校验工具链；每个命令退出码必须为 0。缺少任意一个服务端支持的语言，Agent 拒绝启动。默认探测命令见 `application.yaml`。
 
-新增语言：`judge-protocol/src/main/java/me/iynotuo/judge/protocol/Language.java` 加枚举值，主服务器 `application.yaml` 补一段 `ioj.judge.languages` 配置（含 `probe-commands`），在每台判题机安装对应工具链。Agent 启动时会拉取并探测，代码不需要改。
+新增语言：`judge-protocol/src/main/java/me/iynotuo/judge/protocol/Language.java` 是共享枚举，先在 `judge-protocol` 增加枚举值并重新构建、部署 server 与所有 judge-agent jar，再在主服务器 `application.yaml` 补 `ioj.judge.languages` 配置（含 `probe-commands`），在每台判题机安装对应工具链并重启 Agent。
 
 ## 5. Isolate 沙箱
 
@@ -229,30 +234,14 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 
 ### 5.2 配置项
 
-> 以下只列 Agent 的执行参数，默认值以 `judge-agent/src/main/resources/application.yaml` 为准；checker 参数见 §9.4，完整 Agent 环境变量表见 [部署与运维 §3.2](04-deployment.md#32-判题-agent-环境变量)。
-
-| 配置 | 类型 | 必填 | 默认值 | 说明 |
-| --- | --- | --- | --- | --- |
-| `ioj.judge.max-output-bytes` | integer | 否 | `16777216` | 单测试点输出上限，同时决定 Isolate 的 `--fsize` |
-| `ioj.judge.max-compile-output-bytes` | integer | 否 | `65536` | 编译 stderr 和运行 stderr 的保留上限；编译 stdout 仍受 `max-output-bytes` 限制 |
-| `ioj.judge.isolate.binary` | string | 否 | `/usr/bin/isolate` | 可执行文件路径 |
-| `ioj.judge.isolate.box-id-start` / `box-id-count` | integer | 否 | `1` / `1` | Agent 实例可用的 box 编号区间；`box-id-count` 必须不小于 Agent 并发数 |
-| `ioj.judge.isolate.check-on-startup` | boolean | 否 | `true` | 启动时检查 binary 可执行，失败直接终止 |
-| `ioj.judge.isolate.compile-processes` | integer | 否 | `64` | 编译阶段进程/线程上限（javac 需要较多） |
-| `ioj.judge.isolate.compile-time-seconds` / `compile-wall-time-seconds` | integer | 否 | `10` / `30` | 编译 CPU / 墙钟上限 |
-| `ioj.judge.isolate.compile-cg-mem-kb` | integer | 否 | `524288` | 编译内存上限（512 MB） |
-| `ioj.judge.isolate.compile-fsize-kb` | integer | 否 | `16384` | 编译阶段文件大小上限（16 MB） |
-| `ioj.judge.isolate.wall-time-extra-seconds` | integer | 否 | `3` | 运行阶段墙钟 = CPU 限制 + 该值 |
-| `ioj.judge.isolate.extra-dirs` | string[] | 否 | `/etc/java-21-openjdk` | 只读绑定进沙箱的宿主机目录 |
-| `ioj.judge.isolate.resolve-executables` | boolean | 否 | `true` | 把命令第一个词解析成真实路径 |
-| `ioj.judge.isolate.setup-timeout-ms` | integer | 否 | `10000` | init/cleanup 的超时 |
+Agent 执行参数（`ioj.judge.max-output-bytes`、`ioj.judge.max-compile-output-bytes`、`ioj.judge.isolate.*` 等）的完整环境变量与默认值见 [部署与运维 §3.2](04-deployment.md#32-判题-agent-环境变量) 和受跟踪的 `judge-agent/src/main/resources/application.yaml`，本文不重复维护默认值表。
 
 每次运行传给 Isolate 的限制：
 
 | Isolate 参数 | 来源 |
 | --- | --- |
 | `--time` | `题限 × 语言系数`（秒，CPU） |
-| `--wall-time` | 上式向上取整 + `wall-time-extra-seconds` |
+| `--wall-time` | 上式向上取整 + `max(1, wall-time-extra-seconds)` |
 | `--cg-mem` | `(题目内存 + 语言额外内存) × 1024` KB |
 | `--fsize` | `max(1024, max-output-bytes / 1024 + 64)` KB |
 | `--processes` | 语言的 `isolate-processes` |
@@ -274,23 +263,15 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 | 外层看门狗超时（`!finished`） | `TIME_LIMIT_EXCEEDED` |
 | 输出一致 | `ACCEPTED` |
 
-`time`（CPU 秒）与 `cg-mem`（KB）会写入 `submissions` 与 `submission_cases`；meta 缺少 `cg-mem` 时 `memoryUsedKb` 为 `null`。
+`time`（CPU 秒）换算为毫秒后写入 `submissions.time_used_ms` 与 `submission_cases.time_used_ms`；`cg-mem`（KB）写入 `memory_used_kb`，meta 缺少 `cg-mem` 时 `memoryUsedKb` 为 `null`。
 
 ## 6. 并发与调参
 
-| 配置 | 类型 | 必填 | 默认值 | 作用 | 建议 |
-| --- | --- | --- | --- | --- | --- |
-| `ioj.agent.concurrency` | integer | 否 | `1` | 单个 Agent 同时评测的提交数 | CPU 核数 - 1 |
-| `ioj.judge.isolate.box-id-count` | integer | 否 | Agent `1` | 单个 Agent 可用 box 数 | 必须 ≥ 并发数；同一台机器多个 Agent 时用 `box-id-start` 分段 |
-| `ioj.judge.isolate.compile-processes` | integer | 否 | `64` | 编译阶段进程/线程上限 | 保持 64，javac 需要较多线程 |
-| 语言的 `isolate-processes` | integer | 否 | Java `64`；C/C++/Python `1` | 运行阶段线程上限 | 按语言设置 |
-| 语言的 `isolate-memory-extra-mb` | integer | 否 | Java `256`；其余 `16`/`64` | 运行时额外内存 | 按语言设置 |
-
-注意：
-
-- 同一台机器上 box id 不得冲突。两个 Agent 进程要么共用一段 id（会互相冲突），要么用不同的 `box-id-start` 区间。
-- 逐任务的 Isolate 限制不得替代整机容量管理：给系统、数据库和 Agent 留出余量。
+- 并发数、box 编号区间、编译进程数等配置项及默认值见 [部署与运维 §3.2](04-deployment.md#32-判题-agent-环境变量)；`box-id-start` / `box-id-count` 由同一台机器多个 Agent 分段使用，`box-id-count` 必须不小于 Agent 并发数。
+- 同一台机器上 box id 不得冲突；两个 Agent 进程共用一段 id 会互相冲突。
+- 逐任务的 Isolate 限制不得替代整机容量管理：给系统、数据库和 Agent 留出余量，并按 [Isolate 沙箱运维](06-isolate.md) 调整并发。
 - 编译器与运行库版本建议固定，避免不同节点产生差异；Agent 在 `hello` 时必须声明覆盖主服务器的全部语言，dispatcher 不按单任务语言筛选节点。
+- 调整参数后重新提交已知 AC/TLE/MLE/RE 用例，确认实际运行限额和调度行为符合预期。
 
 ## 7. 常见问题
 
@@ -306,6 +287,8 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 | 提交一直 `JUDGING` | Agent 崩溃/失联，或正在下载/编译/运行；setup 心跳被拒绝时会等待租约到期重排 | 正常断线会立即重排；半开连接最多等 `node-offline-seconds`。首个 case 前检查 `task-heartbeat-interval-ms`、`setup-max-ms` 和 Agent 日志；查看 Agent WS 日志和节点状态 |
 | 编译超时（`COMPILATION_ERROR: Compile Time Exceeded`） | `compile-time-seconds` / `compile-wall-time-seconds` 太小 | 提高配置，注意编译与运行限制分开设置 |
 | `/var/lib/isolate` 残留目录 | 进程被强杀，未执行 cleanup | 确认服务日志；用对应用户执行 `isolate --cg --box-id=N --cleanup` |
+
+验证与日志关键字：处理后在 Agent 日志确认不再出现 `isolate --init failed for box`、`isolate --cleanup failed`；用已知 AC/TLE/MLE 提交验证状态；日志关键字见 §8（`远程判题完成`、`拒绝任务心跳`、`Isolate judging failed` 等）。
 
 ## 8. 可观测性
 
@@ -329,32 +312,15 @@ testcase 不再存数据库，而是存放在 server 本地目录 `${IOJ_TESTCAS
 | 判题器源码 | `problems.checker_code`（`MEDIUMTEXT NULL`） | `NULL` 或空白 = 用内置 `OutputComparator` 逐行 token 比较；非空源码会随 WS `task` 消息下发给 Agent |
 | 主服务器 checker 开关/探针 | `server/src/main/resources/application.yaml` 的 `ioj.judge.checker.enabled` / `probe-commands` | 只决定 bootstrap 中的 `checkerEnabled` 和探针命令，**不控制远程 Agent 是否执行** |
 | Agent checker 开关/限制 | `judge-agent/src/main/resources/application.yaml` 的 `ioj.judge.checker.*` | 远程 Agent 实际执行开关和时限/内存/编译限制；必须逐台配置 |
-| 源码读写接口 | `GET/PUT /problems/{id}/checker` | 仅作者与管理员 |
+| 源码读写接口 | `GET/PUT /api/v1/problems/{id}/checker` | 仅作者与管理员 |
 
 `checker_code` 是**故意不放进** `ProblemMapper.findById` 的：公开的题目详情接口走那条查询，把判题器源码带出去等于泄漏判题规则。详情接口只返回 `hasChecker`。
 
 ### 9.2 判题器的输入与输出约定
 
-判题器运行时，工作目录（沙箱里的 `/box`）包含三个文件：
+文件协议（`input.txt`/`output.txt`/`answer.txt`）、退出码 `0`/`1`/`2`/其他的判定与消息映射、空输出回退规则统一见 [自定义判题器](08-special-judge.md) §2、§3。
 
-| 文件 | 内容 |
-| --- | --- |
-| `input.txt` | 该测试点的标准输入 |
-| `output.txt` | 选手程序的输出 |
-| `answer.txt` | 该测试点的标准答案 |
-
-判题器通过退出码给出结论：
-
-| 退出码 | 判定 | 写入 |
-| --- | --- | --- |
-| `0` | 通过（AC） | stdout 写入 `submission_cases.message`；无输出为 `null` |
-| `1` | 答案错误（WA） | stdout 写入；无输出为 `null` |
-| `2` | 格式错误（按 WA 处理） | stdout 写入；无输出为 `Presentation Error` |
-| 其他 | `CHECKER_ERROR` | stderr 或固定说明；准备阶段失败只写顶层 `judge_message` |
-
-stdout 会去掉首尾空白并截断到 1024 字符。正常终态最后一条 case 的 message 会同步到顶层 `judge_message`；自定义 checker 不得输出隐藏测试数据、完整标准答案或仅管理员可见的内部信息。
-
-判题器也可以完全忽略 `answer.txt`（例如"输出任意合法方案"的构造题），但文件总是在那里。
+实现补充：判题器 stdout 会去掉首尾空白并截断到 1024 字符；正常终态最后一条 case 的 message 会同步到顶层 `judge_message`；自定义 checker 不得输出隐藏测试数据、完整标准答案或仅管理员可见的内部信息。判题器也可以完全忽略 `answer.txt`（例如“输出任意合法方案”的构造题），但文件总是在那里。
 
 ### 9.3 一个最小示例
 
@@ -391,19 +357,7 @@ int main() {
 
 > 以下只列 **Agent** 的判题器参数。主服务器只下发 `checker.enabled` 和 `probe-commands`，不下发运行时限/内存；执行限制必须修改 `judge-agent/src/main/resources/application.yaml`。完整 Agent 环境变量表见 [部署与运维 §3.2](04-deployment.md#32-判题-agent-环境变量)。
 
-```yaml
-ioj:
-  judge:
-    checker:
-      enabled: true                    # Agent 本地实际执行开关；false 时带 checker 的题返回 CHECKER_ERROR
-      time-limit-ms: 2000              # 单次判题器运行的 CPU 时间
-      memory-limit-mb: 512             # 单次判题器运行的内存
-      compile-timeout-ms: 30000        # 判题器编译的 CPU 上限；墙钟 = CPU 秒向上取整 + 3
-      compile-memory-mb: 512           # 判题器编译的内存
-      source-file: checker.cpp         # 源码写入的文件名
-      compile-command: g++ -O2 -std=c++17 -pipe -o checker checker.cpp
-      message-limit-bytes: 1024        # 对齐 submission_cases.message 的宽度（按字符截断）
-```
+Agent checker 的配置项及默认值见 [部署与运维 §3.3](04-deployment.md#33-判题器配置归属) 和受跟踪的 `judge-agent/src/main/resources/application.yaml`；主服务器只下发 checker 源码、`checkerEnabled` 与探针命令，不下发 checker 运行时限/内存。
 
 - 配置名 `message-limit-bytes` 使用 bytes，但当前实现按 `String.length()`（UTF-16 code unit）截断，不是字节数。
 - 判题器的限制**独立于题目的 `time_limit_ms` / `memory_limit_mb`**：判题器通常要读整个输出，比选手程序更吃资源；反过来，判题器超时必须判成 `CHECKER_ERROR` 而不是选手 TLE。
@@ -419,9 +373,11 @@ ioj:
 
 ### 9.6 排错
 
+处理后在 Agent 日志确认不再出现对应错误，并用包含 checker 的题目重新提交正确/错误解法验证；日志关键字参考 `CHECKER_ERROR`、`judgeMessage` 和 [后端测试](10-testing.md)。
+
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 所有提交都是 `CHECKER_ERROR`，`judgeMessage` 里是 `g++: ...` | 判题器编译失败 | 用 `GET /problems/{id}/checker` 取回源码，本地 `g++ -std=c++17 -o checker checker.cpp` 复现 |
+| 所有提交都是 `CHECKER_ERROR`，`judgeMessage` 里是 `g++: ...` | 判题器编译失败 | 用 `GET /api/v1/problems/{id}/checker` 取回源码，本地 `g++ -std=c++17 -o checker checker.cpp` 复现 |
 | `judgeMessage` 是 "the checker compile command did not produce a file named checker" | 编译命令改了输出名 | 保持 `-o checker` |
 | `submission_cases.message` 出现 "the checker exceeded the time limit" | 判题器太慢 | 提高对应 Agent 本地 `ioj.judge.checker.time-limit-ms` 后重启 Agent（这是系统侧失败，不是选手 TLE） |
 | 明明答案正确却 WA，且 `message` 是判题器打印的内容 | 判题器逻辑/退出码写错 | 判题器退出码必须是 0/1/2，其余按系统错误处理 |

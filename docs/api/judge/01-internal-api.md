@@ -24,7 +24,7 @@ key 失效条件：
 - key 不存在、被禁用、已过期，或请求头缺失/格式错误：HTTP 返回 `401 + 1002`，WS 握手返回 HTTP `401`，不升级连接。
 - 使用用户 JWT 访问内部接口：`403 + 1003`（身份有效但不是 JUDGE）。
 - 已建立的 WS 连接：禁用、删除 key 会立即关闭；过期由连接层 WS 心跳（`ping`/`pong`）检查周期关闭（默认每 15 秒检查一次）。
-- 一个 key 只能绑定一个 `nodeId`；同一 `nodeId` 换 key 注册会返回 `409 + 1005`（WS 上为 `error` 后关闭）。处理方式是换一个 `nodeId`，或删除旧 key（会级联删除旧节点）后重建。
+- 一个 key 只能绑定一个 `nodeId`；同一 `nodeId` 换 key 注册会在 WS `hello` 阶段以 `1008` 关闭并在 close reason 说明原因（不发送 `error` 文本，也没有 HTTP 状态码）。处理方式是换一个 `nodeId`，或删除旧 key（会级联删除旧节点）后重建。
 
 > Agent 不需要入站端口，只需要出站访问主服务器的 HTTP 与 WS。不要把 key 放在查询参数中，避免进入 access log。
 
@@ -152,7 +152,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `data.protocolVersion` | integer | 内部协议版本，当前 `7` |
-| `data.configVersion` | string | 语言/checker 配置的 SHA-256，十六进制，用于诊断 |
+| `data.configVersion` | string | 协议版本、语言配置和 checker 配置的 SHA-256（十六进制），用于诊断 |
 | `data.requiredLanguages` | string[] | Agent 必须支持的全部语言；等于主服务器 `ioj.judge.languages` 的 key 集合 |
 | `data.languages` | object | 按语言名索引的命令快照，见 §9.2 |
 | `data.checkerEnabled` | boolean | 主服务器是否声明 checker 可用并下发 checker 探针命令；**不是远程 Agent 的实际执行开关** |
@@ -170,6 +170,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 - `requiredLanguages` 是所有 Agent 的“同构”要求：主服务器支持的语言，每台 Agent 都必须具备对应工具链，不得只领部分语言。
 - Agent 必须在启动时逐条执行 `probeCommands`，全部退出码为 0 才算通过；缺任意语言必须拒绝启动，不会建立 WS 或接收任务。
+- 启动校验还包括：`requiredLanguages` 非空；每种语言的 `sourceFile`/`runCommand` 非空、`probeCommands` 非空；`checkerEnabled=true` 时 `checkerProbeCommands` 非空且全部成功；`isolate.binary` 非空并执行 `isolate --version` 与 `--check-config`。任一失败都以退出码 `78` 拒绝启动。
 - `configVersion` 只用于日志/诊断，不参与权限判断。
 - 语言命令的权威来源是主服务器；Agent 本地只配置 Isolate 路径、box id、额外挂载目录等机器参数。
 - `checkerEnabled` 只表示主服务器的引导开关，不是远程 Agent 的执行开关；checker 的时限、内存或编译限制由 Agent 本地 `ioj.judge.checker.*` 决定。
@@ -180,11 +181,11 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 `GET /internal/judge/ws`（WebSocket Upgrade）｜ Bearer judge key
 
-- 握手由 `JudgeKeyAuthenticationFilter` 认证，`JudgeHandshakeInterceptor` 把 `keyId` 写入 WS session attributes。
+- 握手由 judge key 认证过滤器完成认证，服务端把 `keyId` 写入 WS session attributes。
 - 允许无 `Origin` 的客户端（Agent 不是浏览器）；服务端配置 `setAllowedOriginPatterns("*")`，安全边界由 judge key 与内网限制保证。
 - 连接建立后 5 秒内必须发送 `hello`；服务端在连接层 WS 心跳检查时关闭超时的未注册连接。
 - 同一 `nodeId` 重复连接：新连接替换旧连接，旧连接被关闭，旧连接上的任务会被重排。
-- 同一 key 只能绑定一个 `nodeId`；`hello` 中的 nodeId 与数据库绑定不一致时返回 `error` 并关闭。
+- 同一 key 只能绑定一个 `nodeId`；`hello` 中的 nodeId 与数据库绑定不一致时以 `1008` 关闭（不发送 `error` 文本，close reason 给出原因）。
 
 `hello` 字段：
 
@@ -244,7 +245,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 `hello` 成功后：
 
-- `JudgeNodeService.connect` 写入/更新 `judge_nodes`：`ONLINE`、语言、并发、hostname、version、`last_heartbeat_at`；
+- 服务端登记节点为 `ONLINE`，记录语言、并发、hostname、version 和最近心跳时间；
 - 注册 session，发送 `hello_ack`，唤醒 dispatcher；
 - 在 `hello_ack` 之前，Agent 不得把收到的 task 当作可执行任务。
 
@@ -258,11 +259,11 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 | 首次 hello 校验失败（协议版本、语言、nodeId/key） | 连接尚未注册，不发送 `error` 文本；以 `1008` 关闭并在 close reason 给出原因。协议版本不符的 reason 为 `协议版本不匹配，请升级判题 Agent` | 修正认证/语言配置或升级到同一协议版本后重连 |
 | key 禁用/删除 | 事件触发，立即关闭该 key 的连接（`1008`，reason `key expired`） | 认证失败，退出 `78`，不要无限重连 |
 | key 过期 | 连接层心跳检查时关闭连接（`1008`，reason `key expired`） | 重新创建/启用 key 后重启 |
-| 超过 `node-offline-seconds` 无任何入站消息 | 关闭连接（`1004`，reason `stale`）并重排任务 | 检查网络和 ping/pong 处理，重连 |
+| 超过 `node-offline-seconds` 无任何入站消息 | 关闭连接（`4500`，reason `stale`）并重排任务 | 检查网络和 ping/pong 处理，重连 |
 
 - 连接关闭后，Agent 不得再补发旧任务的 `case_progress` 或 `task_result`；重连后只接收新任务。
 - 服务端不依赖数据库租约判断任务归属；WS 关闭会立即触发重排。
-- 关闭码 `1008` 通常表示策略/认证问题，不要原样无限重试；`1004` 通常表示半开连接，可以重连。
+- 关闭码 `1008` 通常表示策略/认证问题，不要原样无限重试；`4500`（Spring `SESSION_NOT_RELIABLE`）通常表示半开连接，可以重连。
 - 节点列表的在线状态、运行中任务数和最近心跳时间以管理接口为准，见 [管理后台](../frontend/05-admin.md#6-判题节点列表)。
 
 ### 3.3 连接层心跳（ping/pong）
@@ -397,13 +398,13 @@ Agent 必须原样返回 `nonce`：
 
 ### 5.2 下发规则
 
-- 候选 id 来自主服务器内存 `PendingSubmissionQueue`；dispatcher 从队列取候选，按在线节点空闲槽位推送。
-- claim 使用 `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS；影响 0 行的陈旧 id 直接丢弃。
+- 候选 id 来自主服务器内存待判队列；dispatcher 从队列取候选，按在线节点空闲槽位推送。
+- 领取通过条件更新 CAS 完成：只把仍为 `PENDING` 的任务改为 `JUDGING`，影响 0 行的陈旧候选直接丢弃。
 - claim 成功后，`buildTask` 在事务外读取题目/testcase manifest/checker；构建失败会把提交标记为 `SYSTEM_ERROR`。
-- **只有 `task` 发送成功后才登记内存租约**；发送失败会释放数据库 claim 并把 id 放回队列。
+- dispatcher 在发送 `task` 前登记内存租约；发送失败时移除租约、释放数据库 claim 并把 id 放回队列。
 - 单节点在途任务数不超过 `hello.maxConcurrency`；服务端以自身 active 计数为准，不信任 Agent 上报。
 - Agent 收到 task 但没有空闲执行槽时，必须立即发送 `task_release`，服务端释放并重新排队。
-- 新提交的 pending 事件在事务提交前入队；dispatcher 的兜底定时 tick 和 30 秒 PENDING 对账共同保证不漏任务。
+- 新提交的 pending 事件在事务提交后入队（`AFTER_COMMIT`）；dispatcher 的兜底定时 tick、运行期 `PendingSubmissionReconciliation`（默认 30 秒）和启动恢复共同保证不漏任务。
 - 节点断线、租约过期、达到最大尝试次数分别按 §10 处理；setup 阶段心跳见 §3.4，只在首个 `case_progress` 前有效。
 
 ## 6. 逐点进度与终态结果
@@ -420,7 +421,7 @@ Agent 必须原样返回 `nonce`：
 | `status` | string | 是 | 该测试点终态，不含 `PENDING/JUDGING` |
 | `timeUsedMs` | integer / null | 否 | 该点耗时，不得为负 |
 | `memoryUsedKb` | integer / null | 否 | 该点内存，不得为负 |
-| `message` | string / null | 否 | 该点结果说明，最多 1024 字符 |
+| `message` | string / null | 否 | 该点结果说明；Agent 侧建议最多 1024 字符，服务端进度链路不截断，最终落库时再按 1024 字符截断 |
 
 ```json
 {
@@ -470,7 +471,7 @@ Agent 必须原样返回 `nonce`：
 | `memoryUsedKb` | integer / null | 否 | 该点内存，不得为负 |
 | `message` | string / null | 否 | 该点结果说明，最多 1024 字符 |
 
-内置比较器：AC 为 `congratulations!`；WA 为 `Wrong answer at token N: contestant output: <实际>, expected: <期望>`，空 token 显示 `<empty>`，缺失 token 显示 `<missing>`，可能包含首个不一致的期望 token（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出为 `Presentation Error`，exit 0/1 无输出为 `null`。
+内置比较器：AC 为 `congratulations!`；WA 为 `Wrong answer at token N: contestant output: <实际>, expected: <期望>`，空 token 显示 `<empty>`，缺失 token 显示 `<missing>`，始终包含 `expected:`（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案；RE 为 stderr 或信号说明，无 stderr 且无信号时为 `Non-zero exit code`。自定义 checker：exit 0/1/2 的 stdout 会去除首尾空白并截断到 `messageLimitBytes`（默认 1024 字符）；exit 2 无输出为 `Presentation Error`，exit 0/1 无输出为 `null`；其他退出码或执行异常使用 stderr 或固定说明。
 
 ```json
 {
@@ -512,12 +513,13 @@ Agent 必须原样返回 `nonce`：
 处理规则：
 
 - 校验 claimToken 非空、status 必须是终态、cases 合法（ordinal > 0 且不重复、耗时/内存非负）。
+- 缺少 `submissionId` 或 payload 无法转换：返回 `task_result_ack(success=false, code=1000, retryable=false)`；提交不存在返回 `code=4001`（经业务错误映射）；active task 属于其他 key 返回 `code=1005`；`claimToken` 为空、status 非终态或 cases 非法返回 `code=1000`。
 - 只有数据库仍为 `JUDGING` 且 `claim_token` 匹配时才写入；旧 token 或已重领的任务返回 `success=false, code=1005, retryable=false`。
 - 同一 token 且提交已有 `judgedAt` 时，重复回报视为幂等成功，不重复写、不重复增加通过数。
 - `ACCEPTED` 只在结果事务提交后通过事件更新 `problems.accepted_count`。
-- `compileMessage` / `judgeMessage` 最多保留 65536 字符，`cases[].message` 最多 1024 字符；超长由服务端截断。
-- 成功或幂等成功后，active 条目移入 completed cache（保留 1 分钟），轮询接口在这段时间内仍可读到终态和完整 cases。
-- 数据库瞬时错误返回 `success=false, code=1500, retryable=true`；Agent 可在租约有效期内用同一 token 重试。其他业务错误不可重试。
+- `compileMessage` / `judgeMessage` 最多保留 65536 字符，`cases[].message` 最多 1024 字符；这些限制只在最终结果落库时截断，进度和 completed cache 使用原始结果，不在该链路截断。
+- 成功或幂等成功后，active 条目移入 completed cache（默认保留 60 秒，周期清理最长约 70 秒），轮询接口在这段时间内仍可读到终态和完整 cases。
+- 数据库瞬时错误返回 `success=false, code=1500, retryable=true`；Agent 可在租约有效期内用同一 token 重试。其他业务错误（`1000`/`1005`/`4001` 等）`retryable=false`，不可重试。
 - 落库成功但 ack 丢失时，Agent 重发同一结果；服务端即使 active 已删除也执行幂等判断。重复结果不会重新写 completed cache。
 
 ### 6.4 任务释放
@@ -528,12 +530,12 @@ Agent 必须原样返回 `nonce`：
 | --- | --- | --- | --- |
 | `submissionId` | integer | 是 | 提交 id |
 | `claimToken` | string | 是 | 要释放的 claim |
-| `reason` | string / null | 否 | 释放原因，仅日志 |
+| `reason` | string / null | 否 | 保留的释放原因字段；当前服务端不记录该值 |
 
 - 服务端不返回 ack；释放成功时提交回到 `PENDING`，清空 `judge_key_id/judge_node_id/claim_token/claimed_at`，`attempt_count` 不重置。
-- 只释放 token 匹配且仍为 `JUDGING` 的任务；不匹配时静默无操作。
+- 只释放 token 匹配且仍为 `JUDGING` 的任务；不匹配时不修改 active/数据库状态，但 handler 仍会释放该提交在当前连接上的在途槽位并唤醒调度器。
 - 已开始执行的任务应通过 `task_cancelled` 或正常结果结束，不得先 release 再回报结果；旧 token 的结果会被 1005 拒绝。
-- Agent 正常停机时等待执行中的任务最多 30 秒；未完成的任务会尝试释放，再强制结束。
+- Agent 正常停机时关闭 WS（服务端按断线重排），取消本地任务并最多等待执行线程 30 秒后强制中断；停机时不发送 `task_release`。
 
 ## 7. 测试用例下载（HTTP）
 
@@ -558,9 +560,11 @@ Agent 必须原样返回 `nonce`：
 | --- | --- |
 | HTTP | `200` |
 | `Content-Type` | `application/zip` |
+| `Content-Length` | 该 ZIP 的字节数 |
 | `Content-Disposition` | `attachment; filename="testcase-<testcaseId>.zip"` |
 | `Cache-Control` | `no-store` |
-| 归档内容 | 两个条目：`<random>.in` 和 `<random>.out`，条目名是随机 key，不是 ordinal |
+| 归档内容 | 两个 UTF-8 条目：`<random>.in` 和 `<random>.out`，条目名是随机 key，不是 ordinal |
+| 大小限制 | 下载接口本身不额外限制 ZIP 大小；单条输入/输出的上传上限由 `ioj.problem.max-testcase-bytes`（`IOJ_PROBLEM_MAX_TESTCASE_BYTES`）配置，默认值见部署文档 §3.1 |
 
 **失败情况**
 
@@ -569,16 +573,18 @@ Agent 必须原样返回 `nonce`：
 | 400 | `1000` | `claimToken` 或 `sha256` 缺失、为空 |
 | 404 | `4001` | 提交不存在 |
 | 409 | `1005` | 内存 active 任务不存在/已过期/key 不匹配；提交不再是 `JUDGING`；`claimToken` 不匹配；`testcaseId` 不存在；bundle SHA-256 与查询参数不一致 |
+| 500 | `1500` | manifest/bundle 读取异常等服务端内部错误 |
 | 401 | `1002` | key 无效 |
 | 403 | `1003` | 非 JUDGE 身份 |
 
 **校验顺序**：
 
-1. 内存 active task 存在，且 `submissionId + claimToken + keyId` 匹配、租约未过期；
-2. 数据库提交仍为 `JUDGING` 且 `claim_token` 匹配；
-3. 当前 testcase bundle 的 SHA-256 与查询参数一致。
+1. 参数非空校验（`claimToken` / `sha256` 缺失或为空返回 `400/1000`）；
+2. 内存 active task 存在，且 `submissionId + claimToken + keyId` 匹配、租约未过期；
+3. 数据库提交仍为 `JUDGING` 且 `claim_token` 匹配；
+4. 当前 testcase bundle 的 SHA-256 与查询参数一致。
 
-任一不匹配返回 `409`。由于内存校验在前，任务已不在 active 时即使提交不存在也可能先得到 409，而不是 404；Agent 不应依赖 404 判断任务状态。
+第 2-4 步任一不匹配返回 `409`。由于内存校验在前，任务已不在 active 时即使提交不存在也可能先得到 409，而不是 404；Agent 不应依赖 404 判断任务状态。
 
 **行为说明**
 
@@ -624,7 +630,7 @@ sequenceDiagram
     A->>S: task_result(JudgeResult)
     S->>DB: 事务：submissions 终态 + submission_cases
     S-->>A: task_result_ack(success=true)
-    S->>S: 进度移入 completed cache（保留 1 分钟）
+    S->>S: 进度移入 completed cache（保留 60 秒，周期清理最长约 70 秒）
     FE->>S: GET /api/v1/submissions/progress?ids=500
     S-->>FE: ACCEPTED + 完整 cases（从内存读）
 ```
@@ -647,7 +653,7 @@ sequenceDiagram
 | `C` | C11 |
 | `PYTHON3` | Python 3 |
 
-语言命令来自主服务器配置，不在 Agent 本地维护。新增语言时，主服务器增加枚举和 `ioj.judge.languages` 配置，Agent 启动探测通过后自动支持。
+语言命令来自主服务器配置，不在 Agent 本地维护。新增语言时，先在 `judge-protocol` 的 `Language` 枚举增加值，重新构建并部署 server 与所有 judge-agent jar，再在主服务器增加 `ioj.judge.languages` 配置并在各判题机安装工具链后重启 Agent。
 
 ### 9.2 `JudgeLanguageConfig`
 
@@ -705,7 +711,7 @@ sequenceDiagram
 
 终态：`ACCEPTED`、`WRONG_ANSWER`、`TIME_LIMIT_EXCEEDED`、`MEMORY_LIMIT_EXCEEDED`、`OUTPUT_LIMIT_EXCEEDED`、`RUNTIME_ERROR`、`COMPILATION_ERROR`、`CHECKER_ERROR`、`SYSTEM_ERROR`。
 
-`PENDING` / `JUDGING` 不是合法结果状态；回报它们会返回 `400`（HTTP）或 ack `code=1000`（WS）。
+`PENDING` / `JUDGING` 不是合法结果状态；通过 WS 回报它们会返回 ack `code=1000`（结果只通过 WS 回报，当前没有 HTTP 结果接口）。
 
 `CHECKER_ERROR` 表示题目自带判题器失败，不是选手代码错误；`SYSTEM_ERROR` 表示题目/测试数据/语言/沙箱/租约等系统问题。
 
@@ -713,16 +719,16 @@ sequenceDiagram
 
 ### 10.1 租约
 
-- 主服务器在 `task` 发送成功后登记 active task；初始 deadline = `now + initialLeaseMs`，默认 20 秒。
+- 主服务器在发送 `task` 前登记 active task，发送失败时移除；初始 deadline = `now + initialLeaseMs`（默认值见部署文档 §3.2）。
 - 注册时同时计算 setup deadline = `now + max(initialLeaseMs, setupMaxMs)`（默认 `max(20s, 600s) = 600s`）；它只限制首个 `case_progress` 前的心跳续租，不限制之后的进度租约。
-- 首个 `case_progress` 前，合法 `task_heartbeat` 将 deadline 延长到 `now + max(taskHeartbeatLeaseMs, 3 × taskHeartbeatIntervalMs)`，并封顶到 setup deadline。默认间隔 `5000 ms`、单次租约 `30000 ms`；配置的租约低于 `3 × interval` 时按后者放大。`taskHeartbeatIntervalMs = 0` 时 Agent 不启动任务心跳。心跳不会缩短已有 deadline，也不更新逐点进度的 `updatedAt`。
-- 首个 `case_progress` 后（任务未过期时），服务端忽略 `task_heartbeat`；每个合法 `case_progress` 将 deadline 延长到 `now + progressLeaseMultiplier × effectiveTimeLimitMs + progressLeaseExtraMs`，且不会缩短已有 deadline。
-- `effectiveTimeLimitMs = ceil(problem.timeLimitMs × languageConfig.timeMultiplier)`；语言系数参与计算。
+- 首个 `case_progress` 前，合法 `task_heartbeat` 将 deadline 延长到 `now + max(taskHeartbeatLeaseMs, 3 × taskHeartbeatIntervalMs)`，并封顶到 setup deadline；配置的租约低于 `3 × interval` 时按后者放大。`taskHeartbeatIntervalMs = 0` 时 Agent 不启动任务心跳。心跳不会缩短已有 deadline，也不更新逐点进度的 `updatedAt`。
+- 首个 `case_progress` 后（任务未过期时），服务端忽略 `task_heartbeat`（已有进度且未过期的任务即使到达 setup deadline 也优先返回 `IGNORED`，不会返回 `heartbeat rejected`）；每个合法 `case_progress` 将 deadline 延长到 `now + progressLeaseMultiplier × effectiveTimeLimitMs + progressLeaseExtraMs`，且不会缩短已有 deadline。
+- `effectiveTimeLimitMs` 由服务端按 `ceil(problem.timeLimitMs × max(0.1, languageConfig.timeMultiplier))` 计算并至少为 `1 ms`；Agent 运行限制也有自己的下限钳制。
 - 默认 `progressLeaseMultiplier=2`、`progressLeaseExtraMs=10000`。
-- 进度、心跳和租约只改内存，不写数据库、不写 `lease_expires_at`。没有产生任何 `case_progress` 的任务（例如编译错误）可继续发送心跳直到结果返回/任务结束，但仍受 setup deadline 约束；结果 ack 丢失后的重试窗口不受 setup 心跳覆盖。
-- 租约过期后，`JudgeLeaseReaper` 每 `lease-scan-interval-ms`（默认 1 秒）扫描内存：
+- 进度、心跳和租约只改内存，不写数据库、不写 `lease_expires_at`。没有产生任何 `case_progress` 的任务（例如编译错误）在结果 ack 重试窗口内仍会继续发送 setup 心跳，续租受 setup deadline 上限约束；已产生首个 `case_progress` 的任务则已停止 setup 心跳，改由进度租约约束重试。
+- 租约过期后，内存租约回收任务每 `lease-scan-interval-ms`（默认 1 秒）扫描内存：
   - 从 active registry 原子移除；
-  - 如果节点仍在线，发送 `task_cancelled`；
+  - 如果节点仍在线，发送 `task_cancelled`（reason 为 `lease expired`）；
   - `attempt_count < max-attempts`：DB 条件更新回 `PENDING` 并发布 pending 事件；
   - 达到上限：改 `SYSTEM_ERROR`，`judge_message` 为“判题机多次领取任务后未回报结果，任务已终止”，并写入 completed cache。
 - DB 条件更新必须带 `claim_token` 和 `status='JUDGING'`，防止覆盖正在提交的终态结果。
@@ -737,21 +743,21 @@ sequenceDiagram
 - 服务器启动时：
   1. 将所有仍为 `ONLINE` 的 `judge_nodes` 标记 `OFFLINE`；
   2. 扫描所有 `JUDGING`：`attempt_count < max-attempts` 回 `PENDING`，否则 `SYSTEM_ERROR`；
-  3. 扫描 `PENDING` 重建 `PendingSubmissionQueue`；其中 `attempt_count >= max-attempts` 的改 `SYSTEM_ERROR`；
+  3. 扫描 `PENDING` 重建内存待判队列；其中 `attempt_count >= max-attempts` 的改 `SYSTEM_ERROR`；
   4. 队列 ready 前 dispatcher 不下发任务。
 - `ioj.judge.dispatch.startup-recovery-enabled=false` 可跳过启动恢复，仅用于无数据库的文档生成或元数据进程；生产环境保持默认。
 - 内存进度在重启后丢失是可接受的；重启导致同一提交重新判一次也是可接受的代价。
 
 ### 10.3 completed cache
 
-- 终态结果成功或服务端自己产生的终态（如 reaper 达到最大次数）会写入 `JudgeCompletedProgressCache`。
-- 默认保留 `completed-progress-retention-ms=60000`；`JudgeProgressCleanup` 每 `progress-cleanup-interval-ms=10000` 删除过期条目。
+- 只有两条路径写入 completed cache：WS `task_result` 成功且 active task 仍存在；requeue 达到最大尝试次数失败。任务构建失败和启动恢复时 `PENDING` 超过最大尝试次数失败只写数据库 `SYSTEM_ERROR`，不写 completed cache。
+- 默认保留 `ioj.judge.dispatch.completed-progress-retention-ms=60000`；`JudgeProgressCleanup` 每 `ioj.judge.dispatch.progress-cleanup-interval-ms=10000` 删除过期条目，因此条目最长约 70 秒后消失。
 - completed cache 只被 `GET /api/v1/submissions/progress` 读取，不参与调度，也不写数据库。
-- 1 分钟后该提交不再出现在 progress 接口中，前端应改用提交详情接口。
+- 保留期后该提交不再出现在 progress 接口中，前端应改用提交详情接口。
 
-### 10.4 数据库列
+### 10.4 内部实现说明
 
-`submissions.lease_expires_at` 和 `idx_submissions_lease` 暂时保留，但代码不读、不写；删除由维护者后续执行，并同步 `schema.sql`、`docs/server/02-database.md` 和相关测试。
+任务租约的内存结构、数据库保留列（`submissions.lease_expires_at` / `idx_submissions_lease`）和迁移事项属于后端实现，不在 API 契约中维护；见 [判题设计](../../server/03-judge.md) 与 [数据库设计](../../server/02-database.md)。
 
 ## 11. 重试与异常处理
 
@@ -763,7 +769,7 @@ sequenceDiagram
 | WS `hello` 协议版本不匹配 | 服务端以 `1008` 关闭并在 close reason 提示；Agent 按退避重连，不能领取任务。重启后 `/config` 仍不匹配会退出 `78` |
 | 工具链/Isolate 探测失败 | 安装缺失工具链后重启；退出 `78` |
 | WS 握手 401/403 | key 无效或角色不对；退出 `78` |
-| WS 普通连接失败 | 指数/退避重连（当前 1s 起、最大 30s、带 jitter），不要退出 |
+| WS 普通连接失败 | 线性退避重连：基础间隔为 `min(ws-reconnect-max-ms, ws-reconnect-min-ms × min(8, attempt))`，另加 0–299 ms jitter；默认 1 秒起、实际封顶 8 秒（`ws-reconnect-max-ms` 仅在 min 较大时生效），不要退出 |
 | 收到 `task_cancelled` | 立即停止执行，丢弃本地结果，不重试 |
 | 收到 `error` 后连接关闭 | 按关闭原因处理；协议/认证错误不要原样重试 |
 | testcase 下载 409 | 测试用例替换或任务失效；发送 `task_release`，等待新任务 |
@@ -778,8 +784,8 @@ sequenceDiagram
 
 - 只通过内网、VPN 或来源 IP 白名单暴露 `/internal/judge/**` 和 `/internal/judge/ws`；公网 Nginx 不得转发这些路径。
 - WS 与 HTTP 使用同一个 judge key；不要把 key 放在查询参数、URL 或日志中。
-- key 放在权限 `0640`（属主为运行用户）的环境文件或密钥管理系统中，不写进 unit 文件、不提交 Git、不打印到日志。
-- 一个 Agent 一个 key、一个唯一 `nodeId`；怀疑泄露时创建新 key、切换 Agent、禁用旧 key。
+- key 放在权限 `0640`（属主 `root`、属组为运行 Agent 的组，如 `judge`）的环境文件或密钥管理系统中，不写进 unit 文件、不提交 Git、不打印到日志。
+- 一个 Agent 一个 key、一个唯一 `nodeId`；怀疑泄露时按顺序：创建新 key → 为 Agent 配置新的 `nodeId`（或先删除旧 key 以级联删除旧节点）→ 切换并验证新连接 → 禁用/删除旧 key。仅禁用旧 key 不会释放已占用的 `nodeId`。
 - 删除 key 会级联删除节点记录，并把历史提交的 `judge_key_id` 置为 `NULL`；不会删除历史提交。
 - Agent 以非 root 用户运行；Isolate 的 setuid 位由官方包/系统配置管理。
 - 判题机不保存数据库密码、JWT 密钥、SMTP 凭据或证书；它只需要出站访问主服务器。

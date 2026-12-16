@@ -10,39 +10,39 @@
 | --- | --- | --- |
 | 题目详情 | `inputFormat`、`outputFormat`、`hint` | 可能未填写，返回 `null` |
 | 题目详情 | `samples[].explanation` | 可能未填写，返回 `null` |
-| 题目详情 / 统一题库 | `rating` | 未评分时返回 `-1`，不是 `null` |
-| 题目详情 / 统一题库 | `tags`、`samples` | 空数组 `[]`，不会是 `null` |
+| 题目详情 / 统一题库 / 我的题目 / 管理员审核列表 | `rating` | 未评分时返回 `-1`，不是 `null` |
+| 题目详情 / 统一题库 / 我的题目 / 管理员审核列表 | `tags`、`samples`（详情） | 空数组 `[]`，不会是 `null` |
 | 统一题库 | `code` | 本地题恒为 `null`；外部题无法推导题号时也可能为 `null` |
 | 统一题库 | `time` | 本地题恒为 `null`；外部题 clist 未提供时间时也可能为 `null` |
 | 统一题库 | `url` | 本地题恒为 `null`；外部题非空 |
 | 统一题库 | `authorId` / `authorNickname` | 外部题恒为 `null`；本地题非空 |
 | 提交详情 | `code` | 接口仍标记为 nullable；当前总是返回，保留 `null` 以兼容将来的用户代码隐私设置 |
+| 提交列表 | `timeUsedMs` / `memoryUsedKb` | 该次评测未提供统计时可能为 `null` |
 | 提交详情 | `compileMessage` | 只有编译错误时有值 |
-| 提交详情 | `judgeMessage` | 正常终态为最后一条 `cases[].message`（AC 也可能为 `congratulations!`；自定义 checker 的 AC 无输出时为 `null`）；`SYSTEM_ERROR`、判题器编译/准备失败时为系统错误说明；编译错误为 `null`。非 `null` 不代表失败 |
+| 提交详情 | `judgeMessage` | 正常终态为最后一条 `cases[].message`（AC 也可能为 `congratulations!`；自定义 checker 的 AC 无输出时为 `null`）；任务级 `SYSTEM_ERROR`、判题器编译/准备失败时为系统错误说明；单测试点 `SYSTEM_ERROR` 时可能取到该点 `message`（可能为 `null`）；编译错误为 `null`。非 `null` 不代表失败 |
 | 提交详情 | `timeUsedMs` | 尚未开始评测、编译错误、系统错误、判题器准备失败时可能为 `null` |
 | 提交详情 | `memoryUsedKb` | 该次评测未提供内存统计时为 `null` |
 | 提交详情 | `judgedAt` | 尚未评测完成时为 `null` |
-| 提交详情 | `cases` | 编译错误、系统错误、判题器准备失败时为 `[]` |
+| 提交详情 | `cases` | 编译错误、任务级系统错误、判题器准备失败时为 `[]`；逐测试点执行阶段 `SYSTEM_ERROR` 时 `cases` 仍包含该测试点 |
 | 提交详情 | `cases[].memoryUsedKb` | 该测试点没有内存统计时为 `null` |
 | 提交详情 | `cases[].message` | 内置比较器 AC 为 `congratulations!`，WA 为首个 token 错误说明（可能包含首个期望 token）；自定义 checker 取 0/1/2 的 stdout，exit 2 空输出为 `Presentation Error`，exit 0/1 空输出为 `null` |
 | 提交进度 | `totalCases` | PENDING 时为 `null`；active/completed 有值 |
 | 提交进度 | `timeUsedMs` / `memoryUsedKb` | 尚无已完成测试点或结果未提供时为 `null` |
 | 提交进度 | `updatedAt` | PENDING 时为 `null`；active 为最近进度时间，completed 为完成时间 |
-| 提交进度 | `cases` | PENDING 时为 `[]`，不会为 `null` |
+| 提交进度 / 提交进度逐点 `cases[]` | `cases` / `cases[].timeUsedMs`、`memoryUsedKb`、`message` | `cases` PENDING 时为 `[]`，不会为 `null`；逐点耗时/内存/说明未提供时为 `null` |
 | 提交进度 | `items` 中的条目 | 不在 active/completed/pending 内存中的 id 直接不出现，不会返回 `null` 项 |
 | 列表 | `items` | 无数据或页码超出范围时为 `[]`，此时 `total` 可能不为 0 |
-| 管理员判题节点 | `hostname`、`version`、`isolateVersion`、`lastHeartbeatAt` | Agent 未上报或刚注册时可能为 `null` |
+| 管理后台判题 Key | `expiresAt`、`lastUsedAt` | 不过期或尚未使用时为 `null` |
+| 管理后台判题节点 | `hostname`、`version`、`isolateVersion` | Agent 未上报时可能为 `null` |
+| 管理后台判题节点 | `lastHeartbeatAt` | 正常 `hello` 注册时写入；仅历史数据或直接写库异常数据可能为 `null` |
 
 > 数值字段为 `null` 时建议统一显示为 `-`，不得直接渲染 `null`。`rating` 是例外：接口已经归一化为 `-1`，前端可以直接展示“未评分”。
 
 ## 2. 状态与可见性补充
 
 - `solved` 为 `false` 可能是未登录，也可能确实没通过；先判断登录态。
-- `GET /submissions` 与 `/submissions/{id}` 都不按题目可见性过滤；未发布题目的提交摘要、代码和判题信息也可能被公开看到。`GET /problems/{id}` 仍会返回 `403` / `3002`，不得据此判断题目已公开。
-- `GET /submissions/progress` 和提交详情都公开 `cases` 和 `message`，包括匿名用户。progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`；详情接口返回完整记录。
-- `GET /problems/{id}` 对未发布题目返回 `403` / `3002`；这是“题目不可见/已下架”，不是“账号无权限”。
-- `CHECKER_ERROR` 是题目自带判题器的问题，不是选手代码错误；必须提示稍后重试或联系出题者。
-- `SYSTEM_ERROR` 是评测环境问题；可在提示中建议稍后到提交列表重试。
+- 提交列表/详情、progress 的公开字段与未发布题目的可见性规则见 [API 通用约定 §7](../README.md#7-可见性与权限)；`GET /problems/{id}` 对未发布题目返回 `403/3002`，这是题目不可见/已下架，不是账号无权限。
+- `CHECKER_ERROR` 是题目自带判题器的问题，不是选手代码错误；`SYSTEM_ERROR` 是评测环境问题，两者都应提示稍后重试或联系出题者。
 - 管理员用户列表不返回邮箱和封禁状态；不得用 `role` 推断封禁状态。
 
 ## 3. 常见现象与处理
@@ -60,12 +60,12 @@
 | 提交显示 `CHECKER_ERROR` | 判题器编译失败/超时/崩溃 | 提示“评测机处理中，请稍后重试”，并通知出题者 |
 | 怀疑编辑题目把判题器弄丢了 | `PUT /problems/{id}` 不会改判题器 | 用 `GET /problems/{id}/checker` 复核；判题器使用独立表单 |
 | 注册返回 `400` + `2007` | 验证码错误/过期/已使用/输错超限 | 提示 `message`，恢复“重新获取验证码”按钮 |
-| 注册返回 `429` + `2008` | 同邮箱 60 秒内重复点击或超出小时上限 | 按 `resendAfterSeconds` 倒计时 |
+| 注册返回 `429` + `2008` | 同邮箱冷却中或超出小时上限 | 冷却中按 `message` 提示（或使用上次成功响应缓存的 `resendAfterSeconds`）；小时上限超限时提示稍后再试，不能仅按 60 秒倒计时 |
 | 点“获取验证码”返回 `503` + `2009` | SMTP 发送失败 | 提示稍后重试并通知维护者，不得提示“邮箱错误” |
 | 找回密码返回 `404` + `2001` | 该邮箱没有账号 | 提示“该邮箱尚未注册”，给注册入口 |
 | 重置密码返回 `400` + `2007` | 验证码错误/过期/已使用/用了注册码 | 提示 `message`，重新获取找回密码验证码 |
 | 登录/发码返回 `400` + `2010` | 图形验证码错误、过期、已使用、超限或 purpose 不匹配 | 重新获取图形验证码 |
-| 获取图形验证码返回 `429` + `1006` | 同一 IP 距上次成功签发未满最小间隔（默认 2 秒，`LOGIN` / `EMAIL_SENDING` 共用） | 按 `message` 中的等待秒数倒计时/提示后再重试，不得持续请求或自动重试；当前不返回 `Retry-After`；共享 NAT 场景可提示稍后重试或由部署方调整限流配置 |
+| 获取图形验证码返回 `429` + `1006` | 同一 IP 距上次成功签发未满最小间隔（`LOGIN` / `EMAIL_SENDING` 共用） | 按 `message` 中的等待秒数提示后再重试；规则见 [API 通用约定 §8.2](../README.md#82-限流) |
 | 重置成功后刷新页面仍显示登录 | 浏览器还带着旧 token | 清除本地 token，用新密码重新登录 |
 | token 过期后页面像“未登录” | 公开接口不会因 token 失效报错 | 请求 `/auth/me` 判断登录态，失败则引导登录 |
 | 管理页看不到谁被封禁 | 用户列表不含封禁状态 | 与后端约定扩展字段后再实现 |
@@ -73,16 +73,7 @@
 
 ## 4. 枚举补充
 
-题目状态：
-
-| 状态 | 含义 | 公开可见 |
-| --- | --- | --- |
-| `DRAFT` | 草稿，当前版本不会产生 | 否 |
-| `PENDING_REVIEW` | 待审核 | 否 |
-| `PUBLISHED` | 已发布 | 是 |
-| `HIDDEN` | 已下架 | 否 |
-
-评测状态及含义见 [提交与评测 §5](04-submissions.md#5-评测状态)。
+题目状态与评测状态的权威枚举见 [API 通用约定 §6](../README.md#6-枚举速查)。前端展示注意：`DRAFT` 当前版本不会产生；`PENDING_REVIEW` 与 `HIDDEN` 不公开可见。
 
 ## 相关文档
 

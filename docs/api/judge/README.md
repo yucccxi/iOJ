@@ -70,15 +70,14 @@ Agent 不连接 MySQL，也不持有用户 JWT；它只需要出站访问主服�
 
 ## 5. 关键约定
 
-- **认证**：`Authorization: Bearer <judge-key>`。key 只在创建时返回一次，数据库只存 SHA-256 哈希；禁用/删除 key 会主动关闭已有 WS 连接。
-- **协议版本**：当前 `7`；v2-v5 逐步把测试数据改为单测试点 ZIP/`testcaseRefs`，v6 删除 HTTP claim/heartbeat/result/release，新增 WS 控制面并把租约/逐点进度迁到内存；v7 增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，server 与所有 Agent 必须同时升级。
-- **语言覆盖**：`hello.languages` 必须覆盖主服务器当前配置的全部语言；缺少时 `error` 并关闭连接。
-- **任务租约**：只在主服务器内存；初始 20 秒。首个 `case_progress` 之前，Agent 通过 `task_heartbeat` 续租，单次延长到 `now + max(taskHeartbeatLeaseMs, 3 × taskHeartbeatIntervalMs)`，并受从注册时刻起的 setup 总上限 `max(initialLeaseMs, setupMaxMs)`（默认 10 分钟）约束；首个 `case_progress` 之后（任务未过期时）心跳被忽略，改由进度续租到 `now + 2×有效时限 + 10s`，不缩短已有 deadline。心跳只改内存，不写数据库。Agent 不需要 `leaseSeconds`。
-- **setup 心跳**：成功静默，没有 ack；畸形心跳被忽略；任务已有进度且未过期时静默忽略；token/key/node 不匹配、租约过期或到达 setup 上限时服务端回 `task_cancelled`，`reason` 为 `heartbeat rejected`。
-- **逐点进度**：`case_progress` 只改内存，不写数据库；进度可能因断线丢失，最终结果以 `task_result` 为准。
-- **幂等/fencing**：同一 `claimToken` 重复 `task_result` 幂等成功；旧 token 返回 `task_result_ack(success=false, code=1005)`；testcase 下载仍用 HTTP 409 表示任务失效。
-- **失败即停**：引擎在第一个失败测试点停止，`cases` 可能少于测试点总数。
-- **内部错误**：HTTP 与前端 API 使用同一套错误码；WS ack 使用相同业务码，但不带 HTTP 状态。
+详细字段、公式、错误码与异常分支以 [内部判题 API](01-internal-api.md) 为准，这里只列阅读入口：
+
+- **认证与版本**：Bearer judge key、当前协议版本 `7`，v7 与 v6 不兼容；首次 `hello` 校验失败以 `1008` 关闭且不发送 `error` 文本，详见 [内部判题 API §1、§3.1](01-internal-api.md)。
+- **语言覆盖**：`hello.languages` 必须覆盖主服务器当前配置的全部语言；新增枚举语言需同步升级 `judge-protocol`、server 与所有 Agent，详见 [内部判题 API §2、§9](01-internal-api.md)。
+- **任务租约与心跳**：租约只在主服务器内存，初始租约默认 20 秒（`ioj.judge.dispatch.initial-lease-ms` 可配置）；setup 心跳只在首个 `case_progress` 前续租并受 setup 总上限约束，之后由进度租约接管，公式见 [内部判题 API §10.1](01-internal-api.md)。
+- **幂等与 fencing**：同一 `claimToken` 重复 `task_result` 幂等成功，旧 token 返回 `task_result_ack(success=false, code=1005)`；testcase 下载冲突仍用 HTTP 409，详见 [内部判题 API §6](01-internal-api.md)。
+- **进度与失败**：`case_progress` 只改内存，不写数据库；引擎失败即停，`cases` 可能少于测试点总数，详见 [内部判题 API §8](01-internal-api.md)。
+- **错误码与安全**：HTTP 与 WS 复用同一套业务错误码，WS ack 不携带 HTTP 状态；内部接口不得暴露公网，详见 [内部判题 API §1、§12](01-internal-api.md) 与 [API 通用约定](../README.md)。
 
 ## 6. 相关文档
 

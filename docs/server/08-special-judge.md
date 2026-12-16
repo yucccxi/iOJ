@@ -115,11 +115,11 @@ int main() {
 
 Checker 在评测沙箱里运行，和选手程序**分属两个不同的目录与进程**：选手程序先跑完并退出，之后才轮到 Checker，所以 Checker 读取的 `output.txt` 不会被选手再次改写，`answer.txt` 也不会出现在选手程序的目录里。
 
-| 项 | 默认值 | 说明 |
+| 项 | 配置项 / 行为 | 说明 |
 | --- | --- | --- |
-| CPU 时间 | 2000 ms | 由 `ioj.judge.checker.time-limit-ms` 配置，**与题目时限无关** |
-| 内存 | 512 MB | 由 `ioj.judge.checker.memory-limit-mb` 配置 |
-| 编译 | 每条提交编译一次 | 失败会判 `CHECKER_ERROR`，`g++` 的报错记录在提交详情的顶层 `judgeMessage` |
+| CPU 时间 | `ioj.judge.checker.time-limit-ms` | 由 Agent 配置，**与题目时限无关**；默认值见 [部署与运维 §3.3](04-deployment.md#33-判题器配置归属) |
+| 内存 | `ioj.judge.checker.memory-limit-mb` | 由 Agent 配置；默认值见部署文档 §3.3 |
+| 编译 | `ioj.judge.checker.compile-timeout-ms` / `compile-command` | 每条提交编译一次，失败判 `CHECKER_ERROR`，`g++` 报错记录在提交详情顶层 `judgeMessage`；默认值见部署文档 §3.3 |
 | 网络 | 无 | 沙箱内不得访问外网，也不得依赖任何本地文件 |
 | 语言 | C++17 | 用 `g++ -O2 -std=c++17` 编译；C 风格代码也可以 |
 
@@ -147,9 +147,10 @@ Checker 在评测沙箱里运行，和选手程序**分属两个不同的目录�
 - 边界数据以及题目特有的合法方案。
 - 浮点误差边界（如果题目涉及浮点数）。
 
-Checker 使用 C++17。可在本地用以下命令编译并运行：
+Checker 使用 C++17。以下命令在**包含 `checker.cpp` 以及本次测试用 `input.txt`、`output.txt`、`answer.txt` 的目录**执行（例如单独的临时测试目录）：
 
 ```bash
+# 在包含 checker.cpp、input.txt、output.txt、answer.txt 的目录执行
 g++ -O2 -std=c++17 -pipe -o checker checker.cpp
 ./checker
 printf 'exit code: %s\n' "$?"
@@ -175,7 +176,17 @@ Checker 是题目设置的一部分，需要由题目作者或管理员管理。
 
 ## 9. 遇到问题时
 
-如果提交结果显示 `CHECKER_ERROR`，通常表示 Checker 没有正常完成判定，而不是选手答案错误。请检查源码是否能用 C++17 编译、三份文件名是否正确、程序是否能处理当前测试数据，以及所有路径上的退出码是否符合约定。也可以用本地样例复现后，再联系平台维护者协助排查。
+如果提交结果显示 `CHECKER_ERROR`，通常表示 Checker 没有正常完成判定，而不是选手答案错误。按下列现象排查；处理后再用本地样例复现，或提交一份正确解和一份错误解验证。
+
+| 现象 | 可能原因 | 处理 | 验证 |
+| --- | --- | --- | --- |
+| 所有提交都是 `CHECKER_ERROR`，`judgeMessage` 出现 `g++` 编译错误 | Checker 无法用 C++17 编译 | 按 §7 在临时目录用 `g++ -O2 -std=c++17` 编译 `checker.cpp`，修正语法或头文件 | 本地编译退出码为 0，重新上传后提交不再出现编译错误 |
+| `judgeMessage` 为 `the checker compile command did not produce a file named checker` | 编译命令没有产出名为 `checker` 的文件 | 保持默认 `-o checker` 或修正 Agent 配置 | 本地执行同一命令后 `ls checker` 存在且 Agent 日志无该错误 |
+| `submission_cases.message` 出现 `the checker exceeded the time limit` | Checker 运行过慢或内存超限 | 优化 Checker 或在 Agent 本地调大 `ioj.judge.checker.time-limit-ms` / `memory-limit-mb` 后重启 Agent | 重跑样例耗时低于限制；提交返回 `ACCEPTED`/`WRONG_ANSWER` 而非 `CHECKER_ERROR` |
+| 答案正确却返回 `WRONG_ANSWER`，且 `message` 是 Checker 输出 | Checker 退出码/逻辑错误 | 检查退出码是否严格为 `0`/`1`/`2`，其他退出码表示 Checker 自身错误 | 本地正确样例退出码为 0，错误样例为 1 或 2；提交结果符合预期 |
+| 带 Checker 的题全部返回 `CHECKER_ERROR`，本地运行正常 | Agent 本地 `ioj.judge.checker.enabled=false` | 在 Agent 配置中启用 checker 并重启 Agent | 提交后不再出现 `CHECKER_ERROR`，Agent 日志无相应错误 |
+
+相关日志关键字：`CHECKER_ERROR`、`the checker compile command did not produce a file named checker`、`the checker exceeded the time limit`、`judgeMessage`。
 
 ## 相关文档
 

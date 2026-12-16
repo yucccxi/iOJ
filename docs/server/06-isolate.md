@@ -1,6 +1,6 @@
 # Isolate 沙箱运维
 
-本文只讲**机器侧**的事：Isolate 怎么装、权限怎么给、判题 Agent 传了哪些参数、怎么手工复现一次评测、出问题怎么查，读者为判题机运维与后端开发人员。
+本文只讲**机器侧**的事：Isolate 怎么装、权限怎么给、判题 Agent 传了哪些参数、怎么手工复现一次评测、出问题怎么查，读者为判题机运维与后端开发人员。操作前需具备目标主机的 `sudo`/root 权限、Linux amd64 + cgroup v2 环境，并已完成 [部署与运维](04-deployment.md) 中的主服务器准备。
 
 > 返回目录：[后端文档索引](README.md)
 
@@ -16,23 +16,17 @@
 判题 Agent **不链接任何 Isolate 库**，只通过命令行调用 `/usr/bin/isolate`。一次评测的生命周期：
 
 ```text
-从 box id 池取一个编号（区间由 `box-id-start` / `box-id-count` 决定）
+每次 sandbox.exec 独立借还一个 box id（池区间由 `box-id-start` / `box-id-count` 决定）：
+取 box → 建临时工作目录 → isolate --init → isolate --run -- <命令> → isolate --cleanup → 归还 box
+
+一次提交包含多次独立的 sandbox.exec：
 ├── 编译（仅编译型语言）
-│   ├── isolate --init
-│   ├── isolate --run -- <javac/g++/gcc ...>
-│   └── isolate --cleanup
 ├── 判题器编译（仅当题目带 checker_code 且 Agent 本地 checker.enabled=true）
-│   ├── isolate --init
-│   ├── isolate --run -- g++ -o checker checker.cpp
-│   └── isolate --cleanup
-├── 每个测试点（全新 box、全新目录）
-│   ├── isolate --init
-│   ├── isolate --run -- <java/./main/python3>
-│   ├── isolate --init（有判题器时再跑一次，目录不同）
-│   ├── isolate --run -- /box/checker
-│   └── isolate --cleanup
-└── 归还 box id、删除临时工作目录
+├── 每个测试点：选手运行
+└── 有判题器时：每个测试点的 checker 运行
 ```
+
+一次命令执行抛异常时也会在 `finally` 中执行 `--cleanup` 并归还 box；命令之间不复用同一个 box。
 
 | 组件 | 职责 |
 | --- | --- |
@@ -49,7 +43,7 @@
 
 | 项 | 要求 | 本机实测 |
 | --- | --- | --- |
-| 操作系统 | Debian 13 (trixie) amd64，使用官方 Isolate 包 | Debian 13 |
+| 操作系统 | Linux amd64（已验证 Debian 13 与 Ubuntu 24.04，使用 cgroup v2；使用官方 Isolate 包） | Debian 13 |
 | cgroup | v2：`stat -fc %T /sys/fs/cgroup` 输出 `cgroup2fs` | `cgroup2fs` |
 | 内核 | ≥ 5.19（`--cg-mem` 的内存统计依赖它） | `6.12.94+deb13-amd64` |
 | Isolate | 2.7 | 2.7 |
@@ -124,11 +118,12 @@ ls -l /usr/bin/isolate
 
 | 打包方式 | 是否需要 `isolate` 组 |
 | --- | --- |
-| `4755 root:isolate`（官方包，setuid） | 不需要 |
-| `4750` / `0750`（去掉 setuid，靠组授权） | 需要：`sudo usermod -aG isolate <user>`，**重新登录**后生效 |
+| Debian 官方包 `4755 root:isolate`（setuid） | 通常不需要 |
+| Ubuntu 官方包 `4754 root:isolate`（setuid + 组授权） | 需要：`sudo usermod -aG isolate <user>`，**重新登录**后生效 |
+| `4750` / `0750`（去掉 setuid，靠组授权） | 需要加入 `isolate` 组 |
 | `/etc/isolate` 中 `restricted_init = 1` | 只有 root 能建 box，普通用户无法运行 Agent |
 
-统一把用户加进组是安全的兼容做法，对 setuid 包无副作用。
+统一把用户加进组是安全的兼容做法；Ubuntu 包及 CI 安装步骤需要该组成员才能执行 `/usr/bin/isolate`。
 
 ### 4.2 沙箱目录与 UID 区间
 
@@ -165,7 +160,7 @@ Add the service user to the 'isolate' group and log in again: sudo usermod -aG i
 ```
 
 这是**有意的 fail-fast**：配置错了在启动时暴露，而不是等第一个提交失败。
-只有二进制由外部机制延迟就绪（例如容器里启动后才挂载）时，才建议设 `check-on-startup: false`。
+`check-on-startup: false` 只跳过 `IsolateSandbox`/`IsolateJudgeEngine` 构造时的可执行性检查；Agent 的 `DefaultAgentBootstrap` 启动校验仍会执行 `isolate --version` 和 `--check-config` 探针，失败仍以退出码 `78` 拒绝启动。因此容器等场景应先完成挂载再启动 Agent，不能靠关闭该开关实现延迟就绪。
 
 工作目录策略：
 
@@ -173,63 +168,15 @@ Add the service user to the 'isolate' group and log in again: sudo usermod -aG i
 - 测试点之间**复制**编译产物，前一个测试点无法污染后一个；
 - `finally` 中删除整个目录并归还 box id，异常路径也不会泄漏。
 
-## 5. Agent 配置
+## 5. Agent 配置位置
 
-> 以下只列与沙箱行为直接相关的参数，默认值以 `judge-agent/src/main/resources/application.yaml` 为准；完整 Agent 环境变量表见 [部署与运维 §3.2](04-deployment.md#32-判题-agent-环境变量) 和 [判题 Agent 部署与运维](07-judge-agent.md)。
+以下只说明与沙箱行为直接相关的配置来源；完整 Agent 环境变量、类型、默认值和说明见 [部署与运维 §3.2](04-deployment.md#32-判题-agent-环境变量)，受跟踪的默认配置是 `judge-agent/src/main/resources/application.yaml`，不要在其他文档重复维护默认值。
 
-```yaml
-ioj:
-  agent:
-    concurrency: ${IOJ_JUDGE_CONCURRENCY:1}   # 本机并发，建议 ≤ 核数 - 1
-  judge:
-    max-output-bytes: 16777216               # 16 MB，同时决定 --fsize
-    max-compile-output-bytes: 65536          # 编译输出保留上限
-    checker:                                 # 题目自带的 C++ 判题器（Special Judge）
-      enabled: true
-      time-limit-ms: 2000                    # 独立于题限，见 §6.5
-      memory-limit-mb: 512
-      compile-timeout-ms: 30000
-      compile-memory-mb: 512
-      source-file: checker.cpp
-      compile-command: g++ -O2 -std=c++17 -pipe -o checker checker.cpp
-      message-limit-bytes: 1024
-    isolate:
-      binary: /usr/bin/isolate
-      box-id-start: ${IOJ_ISOLATE_BOX_ID_START:1}  # 避开 root 手工测试留下的 box 0
-      box-id-count: ${IOJ_ISOLATE_BOX_ID_COUNT:1}  # 必须不小于本机 Agent 并发
-      check-on-startup: true
-      compile-processes: 64                  # javac 需要大量线程
-      compile-time-seconds: 10
-      compile-wall-time-seconds: 30
-      compile-cg-mem-kb: 524288              # 编译期内存上限 512 MB
-      compile-fsize-kb: 16384
-      wall-time-extra-seconds: 3
-      setup-timeout-ms: 10000                # init/cleanup 的宿主侧超时
-      extra-dirs:
-        - /etc/java-21-openjdk               # 只读挂载，见 §6.3
-      resolve-executables: true
-```
-
-> 语言命令（`source-file` / `compile-command` / `run-command` / `time-multiplier`）由主服务器随启动 `/config` 和 WS `task` 消息下发，不在 Agent 本地配置；Agent 启动时从 `/internal/judge/config` 拉取 `requiredLanguages` 与探测命令。
-
-| 配置 | 类型 | 必填 | 默认值 | 作用 | 调整建议 |
-| --- | --- | --- | --- | --- | --- |
-| `ioj.judge.max-output-bytes` | integer | 否 | `16777216` | 单测试点输出上限，同时决定 `--fsize` | 按题目数据量调整 |
-| `ioj.judge.max-compile-output-bytes` | integer | 否 | `65536` | 编译 stderr 和运行 stderr 的保留上限 | 编译报错被截断时上调 |
-| `ioj.agent.concurrency` | integer | 否 | `1` | 本机同时评测的提交数 | ≤ 核数 - 1，见 §9 |
-| `box-id-start` / `box-id-count` | integer | 否 | `1` / `1` | 本实例独占的 box 编号区间 | `count` 必须 ≥ `concurrency`；同机多 Agent 必须分段 |
-| `compile-processes` | integer | 否 | `64` | 编译期 `--processes` | 保持 64，否则 javac 报 `pthread_create failed` |
-| `compile-cg-mem-kb` | integer | 否 | `524288` | 编译期 `--cg-mem` | 512 MB 起，编译大项目可上调 |
-| `wall-time-extra-seconds` | integer | 否 | `3` | 运行期墙钟 = CPU 限制 + 该值 | 死循环程序靠它兜底 |
-| `extra-dirs` | string[] | 否 | `/etc/java-21-openjdk` | 只读绑定进沙箱的宿主目录 | 见 §6.3 |
-| `resolve-executables` | boolean | 否 | `true` | 把命令首词解析成真实路径 | 保持 `true` |
-| `setup-timeout-ms` | integer | 否 | `10000` | init/cleanup 的宿主超时 | 机器很慢时上调 |
-| `checker.enabled` | boolean | 否 | `true` | Agent 本地实际执行开关 | 主服务器的 `checkerEnabled` 不会覆盖此值 |
-| `checker.time-limit-ms` / `checker.memory-limit-mb` | integer | 否 | `2000` / `512` | 判题器单次运行的 CPU / 内存 | 判题器要读整个输出，通常比题限宽；见 §6.5 |
-| `checker.compile-command` | string | 否 | `g++ -O2 -std=c++17 -pipe -o checker checker.cpp` | 判题器编译命令 | 必须产出名为 `checker` 的可执行文件 |
-
-box id 是**阻塞式资源**：池里没有空闲编号时，判题线程会停在 `boxIds.take()` 等别人归还，
-不会报错也不会丢任务。所以 `box-id-count` 小于并发时，表现是判题变慢，而不是失败。
+- Isolate 二进制、box id 区间、额外挂载目录、编译限制、并发、checker 执行开关/限制由 Agent 本地配置（`ioj.agent.*`、`ioj.judge.isolate.*`、`ioj.judge.checker.*`）控制。
+- 语言命令（`source-file` / `compile-command` / `run-command` / `time-multiplier` 等）由主服务器随启动 `/config` 和 WS `task` 消息下发，不在 Agent 本地配置。
+- `box-id-start` / `box-id-count`：同一台机器多个 Agent 必须分段，`box-id-count` 必须不小于本机并发；池空时判题线程会阻塞等待归还，不会报错或丢任务。
+- `check-on-startup`：只控制构造时的可执行性检查；Agent 启动 bootstrap 的 `isolate --version` / `--check-config` 探测独立执行，失败仍以 `78` 退出。
+- `checker.enabled` 是 Agent 本地执行 checker 的开关；主服务器的 `checkerEnabled` 只影响 bootstrap 声明和探针命令，不覆盖该值。
 
 ## 6. 实际下发的命令
 
@@ -274,7 +221,7 @@ box id 是**阻塞式资源**：池里没有空闲编号时，判题线程会停
 | 参数 | 计算方式 |
 | --- | --- |
 | `--time` | `max(100, ceil(题限 × 语言系数))` 毫秒 → 秒（两位小数） |
-| `--wall-time` | `ceil(CPU 限制) + wall-time-extra-seconds` |
+| `--wall-time` | `ceil(CPU 限制) + max(1, wall-time-extra-seconds)` |
 | `--cg-mem` | `max(16, 题限内存 + 语言额外内存) × 1024` KB |
 | `--fsize` | `max(1024, max-output-bytes / 1024 + 64)` KB |
 | `--processes` | 语言的 `isolate-processes`（下限 1） |
@@ -449,37 +396,47 @@ Java 手工验证有两点要注意：编译必须 `--processes=64`；`javac` / 
 
 ## 8. 通过 Agent 验证
 
-机器侧验证通过后，再确认 Agent 真的能把提交送进沙箱（需要主服务器和 MySQL 已就绪，见 [04-deployment.md](04-deployment.md)）。
+机器侧验证通过后，再确认 Agent 真的能把提交送进沙箱（需要主服务器和 MySQL 已就绪，见 [部署与运维](04-deployment.md)）。本节的提交与轮询示例需要以下前置条件（按 [题目与测试数据 API](../api/frontend/03-problems.md) 和 [管理后台](../api/frontend/05-admin.md) 准备）：
+
+1. 已创建管理员账号并取得登录 token；
+2. 已通过 `POST /api/v1/admin/judge-keys` 创建 judge key，并配置到判题机的 `IOJ_JUDGE_KEY`；
+3. 已创建包含至少一个测试点的题目，记下实际 `problemId`（下面示例用占位符 `<problemId>`，请替换为真实数字）。
+
+以下命令在**仓库根目录**执行。示例在本地启动 server 时临时设置 `IOJ_CAPTCHA_ENABLED=false` 以便直接登录；生产环境必须启用图形验证码并使用 [账号与用户](../api/frontend/01-auth.md#32-登录) 的验证码流程：
 
 ```bash
-# 主服务器（仓库根目录）
+# 终端 A：主服务器
 ./mvnw -Dmaven.test.skip=true package
-IOJ_DB_USER=ioj IOJ_DB_PASSWORD='...' IOJ_JWT_SECRET="$(openssl rand -base64 48)" \
+IOJ_DB_USER=ioj IOJ_DB_PASSWORD='<db-password>' IOJ_JWT_SECRET="$(openssl rand -base64 48)" \
+IOJ_CAPTCHA_ENABLED=false \
   java -jar server/target/server-0.0.1-SNAPSHOT.jar
 
-# 判题机（先在管理员后台创建 key）
-IOJ_JUDGE_SERVER_URL=http://<主服务器内网IP>:8080 \
-IOJ_JUDGE_KEY='jsk_...' \
+# 终端 B：判题机（先在判题机完成判题 Agent 构建/复制，并确保缓存目录可写）
+./mvnw -Dmaven.test.skip=true -pl judge-agent -am package
+sudo install -d -m 0700 -o judge -g judge /var/lib/ioj-agent/cache
+IOJ_JUDGE_SERVER_URL=http://<server-internal-ip>:8080 \
+IOJ_JUDGE_KEY='<judge-key>' \
 IOJ_JUDGE_NODE_ID=judge-1 \
+IOJ_TESTCASE_CACHE_DIR=/var/lib/ioj-agent/cache \
   java -jar judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar
 ```
 
-> 以下示例使用默认管理员 `admin / admin123456`；首次登录后立即修改密码。
+> 以下验证示例使用默认管理员 `admin / admin123456`；首次登录后立即修改密码。示例通过 `IOJ_CAPTCHA_ENABLED=false` 关闭图形验证码，仅用于本地验证。
 
 ```bash
 BASE=http://127.0.0.1:8080/api/v1
-TOKEN=$(curl -s -X POST $BASE/auth/login -H 'Content-Type: application/json' \
-  -d '{"account":"admin","password":"admin123456"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
+TOKEN=$(curl -s -X POST "$BASE/auth/login" -H 'Content-Type: application/json' \
+  -d '{"account":"admin","password":"admin123456"}' | jq -r '.data.token')
 
-# 提交一次 A+B（Java），记下返回的提交 id
-ID=$(curl -s -X POST $BASE/submissions -H "Authorization: Bearer $TOKEN" \
+# 提交一次 A+B（Java）；把 <problemId> 替换成实际已包含测试点的题目 id
+ID=$(curl -s -X POST "$BASE/submissions" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"problemId":1,"language":"JAVA","code":"public class Main{public static void main(String[] a){System.out.println(2);}}"}' \
-  | sed -E 's/.*"id":([0-9]+).*/\1/')
+  -d '{"problemId":<problemId>,"language":"JAVA","code":"import java.util.*; public class Main { public static void main(String[] args) { Scanner sc = new Scanner(System.in); int a = sc.nextInt(); int b = sc.nextInt(); System.out.println(a + b); } }"}' \
+  | jq -r '.data.id')
 
 # 轮询实时进度；终态后再查详情
 curl -s "$BASE/submissions/progress?ids=$ID"
-curl -s $BASE/submissions/$ID -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/submissions/$ID" -H "Authorization: Bearer $TOKEN"
 ```
 
 判定成功的标志：
@@ -529,6 +486,12 @@ curl -s $BASE/submissions/$ID -H "Authorization: Bearer $TOKEN"
 | 判题结束后 `/var/lib/isolate` 有残留目录 | 进程被强杀，没执行 `--cleanup` | 确认日志告警；用同一用户 `isolate --cg --box-id=N --cleanup` |
 | 提交一直 `PENDING` | 没有在线 Agent（`IOJ_JUDGE_KEY` 未配置/错误）或任务积压 | 查 `GET /api/v1/admin/judge-nodes`、Agent 日志、`GET /api/v1/submissions?status=PENDING` |
 | 判题正常但 `memoryUsedKb` 为 `null` | Isolate meta 里没有 `cg-mem` | 确认 `isolate.service` 与 cgroup v2 正常，并手工跑一次看 meta |
+
+### 10.1 通用验证与日志关键字
+
+- 组件状态验证：`isolate --version`；`systemctl is-active isolate.service`；`cat /run/isolate/cgroup`；手工复现见 §7。
+- 常见日志关键字：`isolate binary is not executable`、`isolate --init failed for box`、`isolate --cleanup failed`、`Isolate judging failed for submission`、`This box belongs to a different user`、`Error loading java.security file`、`Read-only file system`。
+- 每个排障条目处理后，按对应关键字确认日志不再出现，并重新跑一条提交验证 `status`/`timeUsedMs`/`memoryUsedKb`。
 
 排查顺序建议：`isolate --version` → `systemctl is-active isolate.service` → `cat /run/isolate/cgroup`
 → 手工 §7 流程 → 再看后端日志。前两步就能覆盖大部分“装好了但判不了”的情况。

@@ -1,6 +1,6 @@
 # 后端总览
 
-本文是 iOJ 后端文档的入口，说明技术栈、模块划分、快速启动、测试和常见问题，读者为后端开发与运维人员。部署细节、完整环境变量表和判题机配置分别见 [部署与运维](04-deployment.md)、[Isolate 沙箱运维](06-isolate.md) 和 [判题 Agent 部署与运维](07-judge-agent.md)。
+本文是 iOJ 后端文档的入口，说明技术栈、模块划分、快速启动、测试和常见问题，读者为后端开发与运维人员；阅读前需了解项目定位，运行快速开始需 JDK 21 与 MySQL 8。部署细节与完整环境变量表见 [部署与运维](04-deployment.md)，Isolate 沙箱见 [Isolate 沙箱运维](06-isolate.md)，判题 Agent 部署与配置见 [判题 Agent 部署与运维](07-judge-agent.md)。
 
 > 返回目录：[文档总索引](../README.md)
 
@@ -9,9 +9,9 @@
 | 类别 | 选型 |
 | --- | --- |
 | 语言 / 运行时 | Java 21 |
-| 框架 | Spring Boot 4.0.9（Spring Framework 7、Spring Security 7、Jackson 3） |
+| 框架 | Spring Boot 4（Spring Framework 7、Spring Security 7、Jackson 3）；版本以根 `pom.xml` 为准 |
 | 持久层 | MyBatis 4（XML mapper）+ MySQL 8 |
-| 鉴权 | 无状态 JWT（jjwt 0.12.6）+ BCrypt 密码哈希 |
+| 鉴权 | 无状态 JWT（jjwt 0.12.x，版本以 `pom.xml` 为准）+ BCrypt 密码哈希 |
 | 邮件 | Spring Mail（Jakarta Mail），注册与找回密码验证码 |
 | 参数校验 | Jakarta Validation |
 | 测试 | Python 3.12+ + pytest（`server-tests/`）：启动真实 server/agent 进程，API/协议测试使用 MySQL 8；`e2e` 使用真实 Isolate，`stress` 覆盖并发与限流 |
@@ -28,7 +28,6 @@ iOJ/
 ├── server/                 # 主服务器：REST API、数据库、调度
 ├── server-tests/           # Python + pytest 黑盒测试（api / judge / stress）
 ├── client/                 # 正式前端（React，开发中）
-├── scripts/                # clist.by 外部题库同步脚本
 └── docs/                   # 项目文档
 ```
 
@@ -39,6 +38,7 @@ iOJ/
 | `common/` | 统一响应、分页、错误码、全局异常、业务枚举 |
 | `config/` | 安全配置、`ServerJudgeProperties`、配置项、启动自检 |
 | `security/` | JWT 签发与校验、判题 key 过滤器、登录身份 |
+| `captcha/` | 图形验证码签发、校验、图片生成、尝试次数与内存限流、清理 |
 | `user/` | 注册登录、邮箱验证码、个人资料、管理员用户管理 |
 | `problem/` | 题目、样例、testcase API 编排、标签、scope、外部题库元数据、统一搜索 |
 | `testcase/` | testcase 文件仓库、manifest、单测试用例 ZIP 和 SHA-256 |
@@ -102,7 +102,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql
 - `IOJ_DB_USER`、`IOJ_DB_PASSWORD`：数据库账号密码。
 - `IOJ_JWT_SECRET`：至少 32 字节的随机串，例如 `openssl rand -base64 48`。
 - `IOJ_TESTCASE_ROOT`：testcase 文件仓库根目录，生产建议使用持久化绝对路径。
-- 启用邮箱验证时：`IOJ_MAIL_HOST`、`IOJ_MAIL_FROM`，以及 SMTP 认证信息。
+- 邮箱验证与图形验证码默认开启，完整开关、默认值与 SMTP 配置见部署文档 §3.1；本地快速验证可显式设置 `IOJ_EMAIL_CODE_ENABLED=false`、`IOJ_CAPTCHA_ENABLED=false`。
 
 以下命令在**仓库根目录**执行：
 
@@ -110,13 +110,14 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql
 # 构建 server 及其依赖模块
 ./mvnw -B -pl server -am clean package
 
-# 启动主服务器（默认 8080 端口）
+# 启动主服务器（默认 8080 端口）；本地快速验证关闭图形验证码，生产环境不要关闭
 IOJ_DB_USER=ioj IOJ_DB_PASSWORD='<db-password>' \
 IOJ_JWT_SECRET="$(openssl rand -base64 48)" \
+IOJ_CAPTCHA_ENABLED=false \
 java -jar server/target/server-0.0.1-SNAPSHOT.jar
 ```
 
-默认端口为 `8080`。需要改端口时使用 `SERVER_PORT` 或 `--server.port`，并同步调整前端代理与 Nginx。
+默认端口为 `8080`。需要改端口时使用 `SERVER_PORT` 或 `--server.port`，并同步调整前端代理与 Nginx。上面的 `IOJ_CAPTCHA_ENABLED=false` 仅用于本地验证登录；登录接口默认需要 `purpose=LOGIN` 的图形验证码，完整流程见 [账号与用户](../api/frontend/01-auth.md#32-登录)。
 
 启动时会先做一次数据库连通性检查，成功打印 `数据库连接正常: ...`；失败会打印实际生效的 JDBC URL 与用户名（不打印密码）并终止启动。
 
@@ -150,13 +151,13 @@ uv sync --frozen
 uv run pytest -m 'not e2e and not stress'
 ```
 
-默认用 Docker 启动 MySQL 8；`e2e` 用例还需要真实 Isolate。外部 MySQL、`e2e` / `stress` 命令和常见问题见 [后端测试](10-testing.md)。
+默认用 Docker 启动 MySQL 8；`e2e` 用例以及带 `isolate` 标记的 `stress` 用例还需要真实 Isolate。外部 MySQL、`e2e` / `stress` 命令和常见问题见 [后端测试](10-testing.md)。
 
 ## 4. 数据库与配置
 
 - 建表脚本：`server/src/main/resources/db/schema.sql`（目标版本 MySQL 8）。
 - 初始数据：`server/src/main/resources/db/seed.sql`（幂等）。
-- testcase 文件仓库：根目录由 `IOJ_TESTCASE_ROOT` 配置，默认 `./data/testcases`；每道题一个 `{problemId}/` 目录，包含 `manifest.json` 和随机命名的单测试用例 ZIP。
+- testcase 文件仓库：根目录由 `IOJ_TESTCASE_ROOT` 配置（默认值见部署文档 §3.1）；每道题一个 `{problemId}/` 目录，包含 `manifest.json` 和随机命名的单测试用例 ZIP。
 - testcase 目录必须备份；testcase 内容不在数据库中。
 - 表结构、索引、容量估算与备份说明见 [数据库设计](02-database.md)。
 - 完整环境变量与默认值见 [部署与运维 §3](04-deployment.md#3-配置项)；受版本控制的配置文件是 `server/src/main/resources/application.yaml`。
@@ -167,10 +168,10 @@ uv run pytest -m 'not e2e and not stress'
 
 - 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
 - Agent 启动时拉取语言与探测命令，校验全部工具链后建立 WS、发送 `hello`；缺少任意语言会拒绝启动。
-- 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在 `task` 发送成功后登记内存租约，首个 `case_progress` 前由 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 按进度租约延长；过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
+- 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在发送 `task` 前登记内存租约（发送失败时移除租约、释放 claim 并回队），首个 `case_progress` 前由 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 按进度租约延长；过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
 - 当前只支持单个主服务器实例（WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态在内存；两类限流状态重启清零、多实例不共享）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
 - testcase 存在 server 本地文件仓库；WS `task` 消息下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
-- Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
+- Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例。除当前题目的缓存外，其余缓存按最近修改时间淘汰，总量受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制；当前题目的 ZIP 不在本次淘汰中删除。
 - 默认输出比对按逐行 token 比较：统一换行格式，按行、按单个空格拆 token，只忽略行尾空格与文末空行；行首/行中空格、Tab 和行数都敏感。题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定，0/1/2 的 stdout 作为该测试点的结果说明，exit 2 空输出为 `Presentation Error`。
 - 失败即停：某个测试点未通过后不再执行后续测试点，所以 `cases` 可能少于测试点总数。
 
@@ -199,7 +200,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 
 | 现象 | 处理 |
 | --- | --- |
-| 启动报 `CannotCreateTransactionException` | 看启动日志里的“实际使用的 JDBC URL / 用户名”：多是 `IOJ_DB_*` 没设置在**当前进程**上。bash 中一行一个 `export`；systemd 用 `EnvironmentFile`；IDEA 在 Run Configuration 的环境变量里配置 |
+| 启动日志报 `数据库连接失败` / `IllegalStateException`（关闭启动自检时可能表现为 `CannotCreateTransactionException`） | 看启动日志里的“实际使用的 JDBC URL / 用户名”：多是 `IOJ_DB_*` 没设置在**当前进程**上。bash 中一行一个 `export`；systemd 用 `EnvironmentFile`；IDEA 在 Run Configuration 的环境变量里配置 |
 | 启动报端口占用 | 换端口：`--server.port=8081`，并同步调整前端代理与 Nginx |
 | 提交一直“排队中” | 没有在线 Agent：检查 `GET /api/v1/admin/judge-nodes`、Agent 日志、`IOJ_JUDGE_KEY` 是否正确；确认 Agent 支持该语言 |
 | 提交一直“评测中” | 检查 Agent WS 连接和节点是否 ONLINE；正常断线会立即回 `PENDING`，半开连接最多等 `node-offline-seconds`；再查 Agent 日志和内存租约 |
@@ -210,7 +211,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 注册返回 `2008` | 同邮箱 60 秒冷却 / 每小时上限默认 5 次；按 `message` 提示用户等待 |
 | 本地开发不想配 SMTP | 设 `IOJ_EMAIL_CODE_ENABLED=false`，注册不再校验验证码 |
 | 登录/发码返回 `2010` | 图形验证码错误、过期、已使用或 purpose 不匹配；重新获取验证码 |
-| 获取图形验证码返回 `1006` | 同一 IP 距上次成功签发未满最小间隔（默认 2 秒，`LOGIN` / `EMAIL_SENDING` 共用）；按 `message` 中的等待秒数提示。可调大或关闭 `IOJ_CAPTCHA_RATE_LIMIT_ENABLED` / `IOJ_CAPTCHA_RATE_LIMIT_MIN_INTERVAL_SECONDS`（`<= 0` 关闭间隔检查）；共享 NAT 可适当调大间隔或关闭限流；限流状态在单实例内存，重启清零 |
+| 获取图形验证码返回 `1006` | 同一 IP 距上次成功签发未满最小间隔（`LOGIN` / `EMAIL_SENDING` 共用）；按 `message` 中的等待秒数提示。默认值与限流开关见部署文档 §3.1；限流状态在单实例内存，重启清零 |
 | 本地开发不想输入图形验证码 | 设 `IOJ_CAPTCHA_ENABLED=false` |
 | 启动报 `isolate binary is not executable` | 运行用户没有执行权限：`sudo usermod -aG isolate <user>` 后重新登录，确认 `isolate --version` 可用 |
 | `isolate --init` 报 `This box belongs to a different user` | box 编号被其他用户（常见 root）占用：换 `box-id-start`，或让原用户 `isolate --box-id=N --cleanup` |
@@ -223,6 +224,16 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 上传较大的测试数据失败 | `1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 是请求体过大，调大 Nginx 的 `client_max_body_size`；同时检查 `${IOJ_TESTCASE_ROOT}` 磁盘容量 |
 | 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [后端测试](10-testing.md) |
 
+## 9. 文档索引与阅读顺序
+
+| 文档 | 读者 | 内容 |
+| --- | --- | --- |
+| [后端总览](README.md) | 后端、运维、新成员 | 技术栈、模块结构、快速启动、测试入口、常见问题 |
+| [架构设计](01-architecture.md) → [数据库设计](02-database.md) → [判题设计](03-judge.md) | 后端 | 目标约束、模块边界、数据模型、分布式判题与状态机 |
+| [部署与运维](04-deployment.md) → [Isolate 沙箱运维](06-isolate.md) → [判题 Agent 部署与运维](07-judge-agent.md) | 运维 | 建库、环境变量、systemd/Nginx、备份回滚、Isolate 与 Agent 部署 |
+| [开发指南](05-development.md) → [自定义判题器](08-special-judge.md) | 开发、出题者 | 分层约定、扩展步骤、数据库脚本规则、Checker 协议与示例 |
+| [外部题库数据维护](09-catalog-sync.md) → [后端测试](10-testing.md) | 后端、运维 | 外部题库表与查看方式、pytest 测试与 CI 门禁 |
+
 ## 相关文档
 
 - [架构设计](01-architecture.md)
@@ -233,7 +244,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 - [Isolate 沙箱运维](06-isolate.md)
 - [判题 Agent 部署与运维](07-judge-agent.md)
 - [自定义判题器](08-special-judge.md)
-- [外部题库同步](09-catalog-sync.md)
+- [外部题库数据维护](09-catalog-sync.md)
 - [后端测试](10-testing.md)
 - [前端 API 文档](../api/frontend/README.md)
 - [内部判题 API](../api/judge/README.md)

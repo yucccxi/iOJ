@@ -1,6 +1,6 @@
 # 部署与运维
 
-本文说明 iOJ 主服务器与判题机的环境要求、数据库初始化、环境变量、systemd/Nginx、备份恢复、升级回滚和上线检查，读者为部署与运维人员。判题机的 Isolate 细节见 [Isolate 沙箱运维](06-isolate.md)，Agent 细节见 [判题 Agent 部署与运维](07-judge-agent.md)。
+本文说明 iOJ 主服务器与判题机的环境要求、数据库初始化、环境变量、systemd/Nginx、备份恢复、升级回滚和上线检查，读者为部署与运维人员。操作前需已具备 JDK 21、MySQL 8、目标 Linux 主机及 SSH/systemd 权限；判题机的 Isolate 细节见 [Isolate 沙箱运维](06-isolate.md)，Agent 细节见 [判题 Agent 部署与运维](07-judge-agent.md)。
 
 > 返回目录：[后端文档索引](README.md)
 
@@ -63,6 +63,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_DB_HOST` / `IOJ_DB_PORT` / `IOJ_DB_NAME` | string / integer / string | 否 | `127.0.0.1` / `3306` / `ioj` | 数据库地址 |
 | `IOJ_DB_USER` / `IOJ_DB_PASSWORD` | string | 是 | `ioj` / `ioj` | 数据库账号密码，**必须覆盖** |
 | `IOJ_JWT_SECRET` | string | 是 | 开发用弱密钥 | 令牌签名密钥，至少 32 字节，**必须覆盖**；过短会导致启动失败 |
+| `IOJ_OPENAPI_ENABLED` | boolean | 否 | `false` | 是否启用 Springdoc 的 `/v3/api-docs` 端点；生产保持关闭，调试或生成前端类型时临时开启 |
 | `IOJ_CORS_ORIGINS` | string | 否 | `http://localhost:5173` | 允许的前端来源，多个用逗号分隔 |
 | `IOJ_PROBLEM_AUTO_PUBLISH` | boolean | 否 | `true` | 普通用户上传题目是否直接发布；对外开放注册时建议设为 `false` |
 | `IOJ_PROBLEM_MAX_TESTCASES` | integer | 否 | `100` | 单题测试点数量上限 |
@@ -95,7 +96,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_MAIL_USERNAME` / `IOJ_MAIL_PASSWORD` | string | 视 SMTP 服务而定 | 空 | SMTP 认证信息 |
 | `IOJ_MAIL_SMTP_AUTH` / `IOJ_MAIL_SSL` / `IOJ_MAIL_STARTTLS` | boolean | 否 | `false` / `false` / `false` | 加密与认证开关：465 用 SSL，587 用 STARTTLS |
 | `IOJ_MAIL_FROM` | string | 启用邮箱验证时是 | `no-reply@localhost` | 发件人地址；必须与 SMTP 服务允许的身份匹配 |
-| `IOJ_EMAIL_CODE_ENABLED` | boolean | 否 | `true` | 注册是否必须邮箱验证；`false` 时发码接口返回 `1000`，注册不再校验验证码 |
+| `IOJ_EMAIL_CODE_ENABLED` | boolean | 否 | `true` | 注册是否必须邮箱验证；`false` 时发码/找回密码接口返回 `1000`，注册不再校验验证码，找回密码不可用 |
 | `IOJ_EMAIL_CODE_TTL_MINUTES` | integer | 否 | `10` | 验证码有效期（分钟） |
 | `IOJ_EMAIL_CODE_RESEND_INTERVAL_SECONDS` | integer | 否 | `60` | 同一邮箱的重发冷却（秒） |
 | `IOJ_EMAIL_CODE_MAX_PER_HOUR` | integer | 否 | `5` | 同一邮箱每小时最多发码次数 |
@@ -121,7 +122,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 
 `ioj.captcha.rate-limit.cleanup-interval-ms` 是 Spring 配置键（默认 `600000` ms），控制图形验证码限流过期内存条目的清理间隔；`application.yaml` 未提供对应的环境变量占位符，可通过启动参数覆盖。清理只遍历内存、不访问数据库。
 
-`ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server，Agent 在下一次 WS `task`（或重连时的 `/config`）接收新快照。
+`ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server。Agent 只在进程启动时拉取一次 `/config`：命令快照变化会随下一次 WS `task.languageConfig` 生效，语言集合变化必须逐台重启 Agent。
 
 ### 3.2 判题 Agent 环境变量
 
@@ -148,7 +149,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 
 Agent 的语言列表和语言命令不来自本地配置：启动时从主服务器拉取 `requiredLanguages`、`languages` 和 `probeCommands`，全部探测通过后才建立 WS 并发送 `hello`。
 
-生产环境建议把 `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘（例如 `/var/lib/ioj-agent/cache`），不要使用容器临时层或默认的相对目录；缓存布局、LRU 和权限见 [判题 Agent 部署与运维 §5](07-judge-agent.md#5-配置)。
+生产环境建议把 `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘（例如 `/var/lib/ioj-agent/cache`），不要使用容器临时层或默认的相对目录；缓存布局、LRU 和权限见 [判题 Agent 部署与运维 §5](07-judge-agent.md#5-配置来源)。
 
 Agent 的 YAML 顶层判题参数是 `ioj.judge.max-output-bytes`、`ioj.judge.max-compile-output-bytes`、`ioj.judge.isolate.*` 和 `ioj.judge.checker.*`。判题器编译超时只由 `ioj.judge.checker.compile-timeout-ms` 配置，Agent 没有外层编译超时参数。
 
@@ -187,8 +188,8 @@ IOJ_MAIL_STARTTLS=true
 - 发件域名建议配好 SPF/DKIM，否则验证码邮件容易进垃圾箱（这一步在 DNS 侧，不在本仓库）。
 - SMTP 凭据必须通过环境变量提供，不得写入版本控制文件；若凭据曾出现在提交历史中，必须立即轮换并清理历史，不得只删除文件内容。
 - 发信是**同步**的（在请求线程里发），SMTP 超时被限制为 connection 5 s / read 10 s / write 10 s；SMTP 挂掉时表现为发码接口 `503` + `2009`，不会拖住整个服务。
-- 自测：`curl -s -X POST localhost:8080/api/v1/auth/email-codes -H 'Content-Type: application/json' -d '{"email":"you@example.com"}'`，同时 `journalctl -u ioj -f` 看 `验证码已发送 email=...`。
-- `IOJ_EMAIL_CODE_ENABLED=false` 可用于临时关掉验证（例如 SMTP 还没配好、需要先开放注册）；关闭后旧验证码也不再校验。
+- 自测：先调用 `POST /api/v1/captcha` 获取 `purpose=EMAIL_SENDING` 的图形验证码，再带 `captchaId`/`captchaCode` 调用发码接口：`curl -s -X POST localhost:8080/api/v1/auth/email-codes -H 'Content-Type: application/json' -d '{"email":"you@example.com","captchaId":"<captcha-id>","captchaCode":"<captcha-code>"}'`；或仅在临时关闭 `IOJ_CAPTCHA_ENABLED=false` 的环境自测。同时 `journalctl -u ioj -f` 看 `验证码已发送 email=...`。
+- `IOJ_EMAIL_CODE_ENABLED=false` 可用于临时关掉验证（例如 SMTP 还没配好、需要先开放注册）；关闭后 `POST /auth/email-codes`、`/auth/password-reset-codes`、`/auth/password-resets` 返回 `400/1000`，找回密码不可用，旧验证码也不再校验。
 
 其余可调项（测试点上限、代码长度、判题超时等）见 `application.yaml` 中的 `ioj.problem`、`ioj.submission`、`ioj.judge`。
 
@@ -206,15 +207,15 @@ openssl rand -base64 48
 ls server/target/server-0.0.1-SNAPSHOT.jar
 ls judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar
 
-# 启动主服务器（主服务器不再需要 Isolate）
-IOJ_DB_USER=your_db_user \
-IOJ_DB_PASSWORD='...' \
+# 启动主服务器（主服务器不再需要 Isolate；本地验证可临时加 IOJ_CAPTCHA_ENABLED=false）
+IOJ_DB_USER=<db-user> \
+IOJ_DB_PASSWORD='<db-password>' \
 IOJ_DB_NAME=ioj \
-IOJ_JWT_SECRET='...' \
+IOJ_JWT_SECRET='<jwt-secret>' \
 java -jar server/target/server-0.0.1-SNAPSHOT.jar
 ```
 
-### systemd 托管主服务器
+### 4.1 systemd 托管主服务器
 
 以下示例假设已创建非 root 系统用户 `ioj`（主服务器）和 `judge`（判题机），并准备好应用目录：
 
@@ -226,12 +227,16 @@ sudo install -d -o ioj -g ioj /opt/ioj
 # 判题机
 sudo useradd --system --home /opt/ioj-agent --shell /usr/sbin/nologin judge
 sudo install -d -o judge -g judge /opt/ioj-agent
+
+# 将构建产物安装到 systemd 使用的路径
+sudo install -o ioj -g ioj -m 0644 server/target/server-0.0.1-SNAPSHOT.jar /opt/ioj/server.jar
+sudo install -o judge -g judge -m 0644 judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar /opt/ioj-agent/judge-agent.jar
 ```
 
-把环境变量放在权限为 `0640`、属主为服务用户的 `EnvironmentFile` 中，不得把密码或密钥写进 unit 文件：
+把环境变量放在权限为 `0640`、属主为 `root`、属组为运行服务组的 `EnvironmentFile` 中，不得把密码或密钥写进 unit 文件：
 
 ```bash
-# 把 ioj 换成实际运行用户/组；文件对服务用户可读、对其他用户不可读
+# 把 ioj 换成实际运行用户组；文件属主 root、属组 ioj、权限 0640
 sudo install -d -m 0755 /etc/ioj
 sudo install -m 0640 -o root -g ioj /dev/null /etc/ioj/server.env
 sudo install -d -m 0700 -o ioj -g ioj /var/lib/ioj/testcases
@@ -290,7 +295,7 @@ sudo journalctl -u ioj -f
 
 > 主服务器不需要安装 Isolate，也不需要配置判题并发；判题能力来自 Agent。
 
-### 判题 Agent 部署
+### 4.2 判题 Agent 部署
 
 判题机安装 Isolate 和工具链后，部署 `judge-agent.jar`：
 
@@ -318,7 +323,7 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 ```
 
-`/etc/ioj/judge-agent.env`（权限 `0640`，属主为运行 Agent 的用户/组）：
+`/etc/ioj/judge-agent.env`（权限 `0640`，属主 `root`、属组 `judge`）：
 
 ```bash
 sudo install -m 0640 -o root -g judge /dev/null /etc/ioj/judge-agent.env
@@ -481,6 +486,7 @@ mysqldump -uioj -p'<db-password>' --single-transaction --routines --triggers ioj
   | gzip > /backup/ioj-before-upgrade-$(date +%F-%H%M).sql.gz
 sudo tar -C /var/lib/ioj -czf /backup/testcases-before-upgrade-$(date +%F-%H%M).tar.gz testcases
 sudo cp /opt/ioj/server.jar /opt/ioj/server.jar.bak
+sudo cp /opt/ioj-agent/judge-agent.jar /opt/ioj-agent/judge-agent.jar.bak
 ```
 
 ```bash
@@ -501,15 +507,18 @@ sudo systemctl start ioj-judge-agent
 回滚：
 
 ```bash
-# 只回滚程序：恢复旧 jar 后重启
-sudo systemctl stop ioj
+# 只回滚程序：server 与所有 Agent 必须同时回到同一协议版本
+sudo systemctl stop ioj ioj-judge-agent
 sudo cp /opt/ioj/server.jar.bak /opt/ioj/server.jar
-sudo systemctl start ioj
+sudo cp /opt/ioj-agent/judge-agent.jar.bak /opt/ioj-agent/judge-agent.jar
+sudo systemctl start ioj ioj-judge-agent
 
-# 如需恢复升级前的数据库和 testcase 数据，使用对应备份
+# 如需恢复升级前的数据库和 testcase 数据：先停止服务，再恢复数据，最后启动
+sudo systemctl stop ioj ioj-judge-agent
 gunzip -c /backup/ioj-before-upgrade-<timestamp>.sql.gz | mysql -uioj -p'<db-password>' ioj
 sudo tar -C /var/lib/ioj -xzf /backup/testcases-before-upgrade-<timestamp>.tar.gz
 sudo chown -R ioj:ioj /var/lib/ioj/testcases
+sudo systemctl start ioj ioj-judge-agent
 ```
 
 > 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。v7 不兼容 v6：升级方案必须是维护窗口内同时升级 server 和所有 Agent，或先停掉所有旧 Agent，再升级 server 并逐台启动 v7 Agent。
@@ -525,11 +534,11 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
 | `.github/workflows/backend-tests.yml` | PR 修改 `server/**`、`judge-protocol/**`、`judge-core/**`、`judge-agent/**`、`server-tests/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**` 或工作流自身；也支持手动触发和 `workflow_call` | 构建 jar；在 `server-tests` 下分 api、e2e、stress 三组运行 pytest，细节见 [后端测试](10-testing.md) |
-| `.github/workflows/deploy-server.yml` | `main` 分支上 `server/**`、`judge-protocol/**`、`judge-core/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**`、`backend-tests.yml` 或工作流自身变化 | 先调用 `backend-tests.yml`；通过后 SSH 到部署机，拉取对应 commit，执行 `./mvnw -B -pl server -am clean package -Dmaven.test.skip=true`，替换 jar、重启 `ioj.service` 并做健康检查 |
-| `.github/workflows/deploy-judge.yml` | `main` 分支上 `judge-agent/**`、`judge-protocol/**`、`judge-core/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**`、`backend-tests.yml` 或工作流自身变化；也支持手动触发 | 先调用 `backend-tests.yml`；通过后 SSH 到部署机，拉取对应 commit，执行 `./mvnw -B -pl judge-agent -am clean package -Dmaven.test.skip=true`，替换 `/home/deploy/oj-judge/judge-agent-0.0.1-SNAPSHOT.jar`，重启 `ioj-judge.service`；健康检查要求服务保持 active 且 MainPID 在 30 秒内稳定，失败时恢复上一版 jar 并重启 |
-| `.github/workflows/deploy-client.yml` | `main` 分支上 `client/**` 或工作流自身变化 | 安装 pnpm/Node，构建前端，通过 rsync 同步 `dist/` 到静态站点目录 |
+| `.github/workflows/deploy-server.yml` | `main` 分支上 `server/**`、`judge-protocol/**`、`judge-core/**`、`openapi/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**`、`backend-tests.yml` 或工作流自身变化；也支持手动触发 | 先调用 `backend-tests.yml`；通过后 SSH 到部署机，拉取对应 commit（落后于最新 `main` 则跳过），执行 `./mvnw -B -pl server -am clean package -Dmaven.test.skip=true`，替换 jar、重启 `ioj.service` 并做健康检查；健康检查默认 `http://127.0.0.1:8082/api/v1/meta/tags`（可用 `IOJ_HEALTH_URL` 覆盖），失败且存在 `.bak` 时恢复上一版并重启 |
+| `.github/workflows/deploy-judge.yml` | `main` 分支上 `judge-agent/**`、`judge-protocol/**`、`judge-core/**`、根 POM、`mvnw` / `mvnw.cmd`、`.mvn/**`、`backend-tests.yml` 或工作流自身变化；也支持手动触发 | 先调用 `backend-tests.yml`；通过后 SSH 到部署机，拉取对应 commit（落后于最新 `main` 则跳过），执行 `./mvnw -B -pl judge-agent -am clean package -Dmaven.test.skip=true`，替换 `/home/deploy/oj-judge/judge-agent-0.0.1-SNAPSHOT.jar`，重启 `ioj-judge.service`；健康检查要求服务保持 active 且 MainPID 在 30 秒内稳定，失败且存在 `.bak` 时恢复上一版 jar 并重启 |
+| `.github/workflows/deploy-client.yml` | `main` 分支上 `client/**` 或工作流自身变化；也支持手动触发 | 安装 pnpm/Node，执行 `pnpm lint`、`pnpm format:check`、构建前端，通过 rsync 同步 `dist/` 到静态站点目录 |
 
-测试失败会阻止 `deploy-server` 与 `deploy-judge` 部署；`deploy-server` 和 `deploy-judge` 共用 `production-deploy` concurrency group 与部署机 `/home/deploy/ioj-build.lock`，避免并发构建/替换。测试分组、依赖和排障见 [后端测试](10-testing.md)。
+测试失败会阻止 `deploy-server` 与 `deploy-judge` 部署；`deploy-server` 和 `deploy-judge` 共用 `production-deploy` concurrency group 与部署机 `/home/deploy/ioj-build.lock`，避免并发构建/替换。CI 在部署机实际使用 `/home/deploy/oj-backend/server.jar` 与 `/home/deploy/oj-judge/judge-agent-0.0.1-SNAPSHOT.jar`，分别重启 `ioj.service` 与 `ioj-judge.service`；§4 的 `/opt/...` 是手工 systemd 示例，二者不要混用。测试分组、依赖和排障见 [后端测试](10-testing.md)。
 
 主机、SSH key、known_hosts 等通过 GitHub Secrets 提供；仓库和文档中不保存这些值。使用 CI 前先确认服务器上的部署目录、服务名和权限与工作流一致。
 
@@ -544,7 +553,7 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 - [ ] 判题机已安装 Isolate，`isolate.service` 为 active，运行用户能执行 `isolate --version`，`isolate --check-config` 通过
 - [ ] Agent 配置的 `IOJ_JUDGE_SERVER_URL` 使用内网地址；公网 Nginx 未暴露 `/internal/judge/**` 或 `/internal/judge/ws`；内网代理已配置 WebSocket upgrade 和足够的 `proxy_read_timeout`
 - [ ] 主服务器与所有 Agent 的 `ProtocolVersion.CURRENT` 一致（当前 `7`）；v7 不支持 v6 Agent 混跑，升级/回滚在维护窗口内同时处理
-- [ ] Agent 配置的 key 只出现在环境变量/权限 0640（属主为运行用户）的配置文件中，没有写进仓库
+- [ ] Agent 配置的 key 只出现在权限 `0640`（属主 `root`、属组为运行服务组）的环境文件中，没有写进仓库
 - [ ] `IOJ_TESTCASE_ROOT` 指向持久化磁盘，目录属主为运行 server 的用户且权限为 `0700`；数据库和 testcase 目录都已纳入备份
 - [ ] `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘，目录属主为运行 Agent 的用户且权限为 `0700`；`IOJ_TESTCASE_CACHE_MAX_BYTES` 符合磁盘容量
 - [ ] 同一台机器多个 Agent 的 `box-id-start/count` 已分段
@@ -560,9 +569,9 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 
 ## 11. 常见启动错误排查
 
-### `CannotCreateTransactionException: Could not open JDBC Connection for transaction`
+### 11.1 启动报 `数据库连接失败` / `IllegalStateException`（或 `CannotCreateTransactionException`）
 
-这是"拿不到数据库连接"的统一外壳，真正原因在日志里的 `Caused by`：
+当前应用启动时先由 `DataSourceHealthCheck` 做数据库连通性自检，失败会打印实际生效的 JDBC URL 与用户名并抛出 `IllegalStateException` 终止启动；`CannotCreateTransactionException` 通常出现在关闭自检或运行期首次事务拿不到连接时。底层原因看日志里的 `Caused by`：
 
 | Caused by | 含义 | 处理 |
 | --- | --- | --- |
@@ -577,14 +586,14 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 - 成功：`数据库连接正常: MySQL 8.4.11，当前库=ioj，账号=<db-user>@localhost`
 - 失败：打印**实际生效的 JDBC URL 与用户名**（不打印密码）并终止启动，不会再拖到第一个请求才报错
 
-三种正确的环境变量写法：
+三种正确的环境变量写法（以下命令在仓库根目录执行）：
 
 ```bash
 # 1) bash：一行一个 export（不得用分号把它们串成一行）
 export IOJ_DB_HOST=localhost
 export IOJ_DB_NAME=ioj
 export IOJ_DB_USER=<db-user>
-export IOJ_DB_PASSWORD='your_password'
+export IOJ_DB_PASSWORD='<db-password>'
 export IOJ_JWT_SECRET="$(openssl rand -base64 48)"
 cd server && ./mvnw spring-boot:run
 ```
@@ -592,15 +601,17 @@ cd server && ./mvnw spring-boot:run
 ```text
 2) IntelliJ IDEA：Run/Debug Configurations → Environment variables
    分号分隔，等号两边不得有空格：
-   IOJ_DB_HOST=localhost;IOJ_DB_NAME=ioj;IOJ_DB_USER=<db-user>;IOJ_DB_PASSWORD=<db-password>;IOJ_JWT_SECRET=...
+   IOJ_DB_HOST=localhost;IOJ_DB_NAME=ioj;IOJ_DB_USER=<db-user>;IOJ_DB_PASSWORD=<db-password>;IOJ_JWT_SECRET=<jwt-secret>
 ```
 
 ```ini
-# 3) systemd
+# 3) systemd：敏感变量放 EnvironmentFile（属主 root、属组服务组、0640），不要写进 unit
+# /etc/systemd/system/ioj.service 中：
+EnvironmentFile=/etc/ioj/server.env
+
+# 非敏感变量可按需使用 Environment=：
 Environment=IOJ_DB_HOST=localhost
 Environment=IOJ_DB_NAME=ioj
-Environment=IOJ_DB_USER=<db-user>
-Environment=IOJ_DB_PASSWORD=your_password
 ```
 
 > 反例：`export IOJ_DB_HOST=localhost; IOJ_DB_NAME=ioj; IOJ_DB_USER=...` 在 bash 里只有第一个是 `export`，

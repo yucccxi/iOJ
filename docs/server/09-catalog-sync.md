@@ -1,122 +1,55 @@
-# 外部题库同步
+# 外部题库数据维护
 
-本文说明如何用 `scripts/sync_clist_problems.py` 把 clist.by 的 Codeforces / AtCoder 题目标题、评分、链接和统计导入 `external_problems`，读者为运维与后端开发人员。外部题库只存元数据，不存题面、不存测试数据，也不参与本站判题。
+本文说明外部题库相关数据表的结构、读取接口和当前维护方式，读者为运维与后端开发人员。外部题只保存链接和展示元数据，不保存题面、测试数据，也不参与本站判题。
 
 > 返回目录：[后端文档索引](README.md)
 
-## 1. 数据来源与边界
+## 1. 当前边界
+
+- 当前受版本控制的仓库中**没有自动同步脚本或写入外部题的 HTTP 接口**；`external_problems`、`external_problem_tags` 的数据需要由运维通过受控的 SQL 或外部工具导入。
+- 如需恢复自动同步，应先把脚本及依赖纳入版本控制，再补充对应操作文档；不要依赖不存在的脚本或本地未跟踪文件。
+- 外部题仅存元数据：`url`、`scope`、`title`、`code`、`rating`、`difficulty`、`time` 和来源站统计；`submit_count` / `accepted_count` 不会随本站提交增加。
+- 表结构以 `server/src/main/resources/db/schema.sql` 为准，完整说明见 [数据库设计 §4.9、§4.10](02-database.md#4-表结构)。
+
+## 2. 字段与约束
 
 | 项 | 说明 |
 | --- | --- |
-| 数据源 | [clist.by](https://clist.by/api/v4/doc/) 的 `/api/v4/problem/` |
-| 支持平台 | `codeforces.com`、`atcoder.jp`；脚本不导入其他 OJ |
-| 写入表 | `external_problems`、`external_problem_tags`，必要时在 `tags` / `scopes` 中创建新行 |
-| 不写入 | 题面、测试数据、提交记录；外部题不得在本站提交 |
-| 标签来源 | Codeforces 官方 `problemset.problems` API；AtCoder 没有主题标签来源，普通同步不改动已有标签 |
-| 时间 | clist 返回 UTC，脚本转换为中国时区（UTC+8）后写入 `external_problems.time` |
-| 去重 | `url` 唯一；`code`（如 `CF_2278G`）唯一。当前脚本无法推导 `code` 时跳过该行，不插入 `NULL` |
+| `scope_id` | `NOT NULL`，外键指向 `scopes.id`；外部平台/比赛使用与本地题相同的 `scopes` 表 |
+| `url` | `NOT NULL` 且唯一（`uk_external_problems_url`），用于防重复导入 |
+| `code` | 可为 `NULL` 且唯一（`uk_external_problems_code`）；`NULL` 不参与唯一性冲突，新导入行应尽量提供原站短题号 |
+| `title` | `NOT NULL` |
+| `rating` | 可为 `NULL`；为空时 `GET /catalog` 返回 `-1` |
+| `difficulty` | `VARCHAR(16) NOT NULL DEFAULT 'UNKNOWN'`，取值 `EASY` / `MEDIUM` / `HARD` / `UNKNOWN` |
+| `time` | 可为 `NULL`，表示比赛/题目的中国时区时间（UTC+8）；本地题始终为 `null` |
+| `submit_count` / `accepted_count` | 来源站或人工导入的统计，不随本站提交更新 |
+| `external_problem_tags` | 联合主键 `(external_problem_id, tag_id)`，两个外键均 `ON DELETE CASCADE` |
 
-`code` 与 `difficulty` 的推导规则：
+外部题没有发布状态；`GET /api/v1/catalog` 会合并所有外部题和本地已发布题目。按 `rating` 排序时必须且只能指定一个 `scopeId`。
 
-- Codeforces：`CF_` + contest + index；AtCoder：`AT_` + task id，例如 `AT_ABC482_G`。
-- 难度按平台阈值从 `rating` 推导：
-  - Codeforces：`< 1400` 为 `EASY`，`1400–1999` 为 `MEDIUM`，`>= 2000` 为 `HARD`。
-  - AtCoder：`< 800` 为 `EASY`，`800–1599` 为 `MEDIUM`，`>= 1600` 为 `HARD`。
-  - `rating` 缺失时写入 `UNKNOWN`。
+## 3. 维护步骤
 
-## 2. 环境准备
+以下是手工维护外部题时的建议步骤（执行前先备份数据库，破坏性操作见 [部署与运维 §7](04-deployment.md#7-备份与恢复)）：
 
-要求 Python 3.10+，安装依赖：
+1. 确认目标 `scope` 已存在；可在管理后台通过 `POST /api/v1/admin/scopes` 创建外部平台 scope，或由运维通过 SQL 写入 `scopes`。保留 scope `LOCAL` 不得用于外部题。
+2. 向 `external_problems` 插入或更新元数据，确保 `url` 唯一且 `scope_id` 有效；`code` 可空但非空时需唯一。
+3. 如需标签，先在 `tags` 中存在对应标签，再写入 `external_problem_tags`；管理员删除仍被引用的标签时需要显式 `force=true`，详见 [管理后台](../api/frontend/05-admin.md#32-重命名标签)。
+4. 通过 `GET /api/v1/catalog` 和 `GET /api/v1/meta/scopes` 验证数据已可见；接口字段与筛选规则见 [统一题库 API](../api/frontend/02-catalog.md)。
 
-```bash
-cd scripts
-python3 -m venv <venv-dir>
-. <venv-dir>/bin/activate
-pip install -r requirements.txt
-cd ..
-```
+> **注意**：直接在数据库中删除 `external_problems` 行会因外键级联删除其 `external_problem_tags` 关联；删除前确认影响范围并做好备份。
 
-虚拟环境和凭据文件不得放入版本控制。脚本从运行进程的环境变量读取以下值：
+## 4. 排障
 
-| 变量 | 必填 | 说明 |
-| --- | --- | --- |
-| `CLIST_USERNAME` | 是 | clist.by 账号 |
-| `CLIST_API_KEY` | 是 | clist.by API key |
-| `IOJ_DB_HOST` / `IOJ_DB_PORT` / `IOJ_DB_NAME` | 否 | 默认 `127.0.0.1` / `3306` / `ioj` |
-| `IOJ_DB_USER` / `IOJ_DB_PASSWORD` | 是 | 与后端使用同一套数据库凭据 |
-
-不得把真实凭据写入仓库文件；建议通过当前 shell、进程管理器或密钥管理系统注入。
-
-## 3. 常用命令
-
-以下命令在**仓库根目录**执行，先激活虚拟环境：
-
-```bash
-# 检查 clist 返回的原始字段，不写库
-python3 scripts/sync_clist_problems.py inspect
-
-# 只解析前 5 条，打印将要写入的内容
-python3 scripts/sync_clist_problems.py sync --dry-run --limit 5
-
-# 增量同步：从上次水位继续，遇到已同步过的题目停止
-python3 scripts/sync_clist_problems.py sync
-
-# 全量同步：忽略增量水位，遍历两个平台
-python3 scripts/sync_clist_problems.py sync --full
-
-# 只同步某个平台
-python3 scripts/sync_clist_problems.py sync --platforms codeforces.com
-
-# 限制每个平台处理的条数/页数，便于调试
-python3 scripts/sync_clist_problems.py sync --limit 100 --max-pages 2
-```
-
-clist.by 限制每分钟 10 次请求，脚本默认每次请求间隔 6.2 秒。不得为了“快一点”把 `--interval` 调到远低于默认值，否则可能被限流或封禁。
-
-## 4. 全量重建与破坏性操作
-
-```bash
-python3 scripts/sync_clist_problems.py sync --clear
-```
-
-`--clear` 会：
-
-1. 先按 `url` 快照已有的标签关联。
-2. 删除 `external_problems` 的全部行（外键会级联删除 `external_problem_tags`）。
-3. 从头导入两个平台，并恢复可恢复的标签关联；Codeforces 标签从官方 API 重建，AtCoder 使用快照。
-
-> **破坏性操作**：`--clear` 会清空外部题库，影响范围是 `external_problems` 与 `external_problem_tags`，不影响本地题目、提交和用户。执行前先备份数据库（见 [部署与运维 §7](04-deployment.md#7-备份与恢复)），并确认 `external_problems` 中没有人工维护、无法从 clist 重新导入的行。`--clear` 不得与 `--dry-run` 同时使用。
-
-## 5. 增量水位与状态文件
-
-脚本会维护一个本地增量水位文件，记录每个平台已经扫描到的最大题目 id。该文件不受版本控制，不得提交；用 `--state-file <path>` 指定位置。
-
-- 默认 `sync` 从水位之后继续，遇到已存在的题目停止。
-- `--full` 忽略水位，从头遍历。
-- `--limit` / `--max-pages` 只处理受限数量。
-- 水位在跳过判断之前推进：无法推导 `code` 的行会被跳过，之后的增量同步不会重试；修正 URL 或映射规则后，必须用 `--full` 重新扫描。
-- 删除水位文件或使用 `--full` 会触发全量扫描；不会删除数据库行。
-
-## 6. 失败与重试
-
-| 现象 | 原因 | 处理 |
-| --- | --- | --- |
-| `401` / `403` | clist 账号或 API key 错误 | 检查 `CLIST_USERNAME` / `CLIST_API_KEY`，确认 key 未过期 |
-| `429` | 请求过快 | 保持默认 `--interval`，等待后重试；不得并发跑多个同步 |
-| `Unknown database` / `Access denied` | 数据库环境变量未生效 | 检查当前进程的 `IOJ_DB_*`；确认与后端使用同一个库 |
-| 导入后出现 `code` 为 `NULL` 的行 | 该行来自历史版本或人工导入；当前脚本遇到无法推导的行会跳过，不插入 NULL | 用 `inspect` 查看原始 `url`，修正 `PLATFORMS` 推导规则后用 `--full` 重新扫描 |
-| 难度全为 `UNKNOWN` | 源数据没有 `rating` | 正常现象；外部题无法从其他字段可靠推导难度 |
-| 标签为空 | 平台没有标签来源，或尚未同步 Codeforces 标签 | 重新执行一次 Codeforces 同步；AtCoder 保留已有标签 |
-| `--clear` 后题目变少 | 本次同步被 `--limit` / `--max-pages` 限制 | 去掉限制重新执行 `sync --full` |
-
-## 7. 与接口的关系
-
-- `GET /api/v1/catalog` 把外部题和本地已发布题目合并分页，字段与筛选规则见 [统一题库 API](../api/frontend/02-catalog.md)。
-- `GET /api/v1/meta/scopes` 会显示外部平台的 scope 和使用量；scope 由脚本按平台名创建或复用。
-- 外部题的 `submitCount` / `acceptedCount` 是 clist 或人工导入的统计，**不会**随本站提交增加。
+| 现象 | 原因 | 处理 | 验证 |
+| --- | --- | --- | --- |
+| 外部题不出现在统一题库 | 未写入 `external_problems`、`scope_id` 无效或查询条件过滤掉了该题 | 检查表中的行与 scope 外键，使用 `GET /api/v1/catalog` 不带筛选查询 | 响应 `items` 含该题，且 `url` 非空、`authorId` 为 `null` |
+| 插入报 `uk_external_problems_url` / `uk_external_problems_code` 冲突 | `url` 或非空 `code` 与已有行重复 | 查询重复行并修正数据，不要插入重复链接 | 唯一约束不再报错，`GET /api/v1/catalog` 只出现一条对应记录 |
+| 难度显示 `UNKNOWN` | `rating` 为空或导入时未设置 `difficulty` | 补充 `rating`/`difficulty`；难度应与平台阈值一致 | `GET /api/v1/catalog` 返回预期 `difficulty` |
+| 标签不显示 | `external_problem_tags` 缺少关联，或 `tag_id` 不存在 | 补充关联前确认 `tags` 中存在该标签 | `GET /api/v1/catalog` 的 `tags` 包含该标签 |
 
 ## 相关文档
 
 - [数据库设计](02-database.md)
-- [统一题库 API](../api/frontend/02-catalog.md)
+- [统一题库与参考数据](../api/frontend/02-catalog.md)
+- [管理后台](../api/frontend/05-admin.md)
 - [部署与运维](04-deployment.md)

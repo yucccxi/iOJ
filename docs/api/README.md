@@ -18,7 +18,7 @@
 | 请求格式 | 有请求体时使用 `Content-Type: application/json`，UTF-8 |
 | 字段命名 | JSON 使用 camelCase，大小写敏感；请求体里多传的字段会被忽略 |
 | 成功 HTTP 状态 | 所有业务成功都返回 `200`，包括创建与删除；不使用 `201` / `204` |
-| 时间 | 本地时间字符串，无时区后缀，例如 `2026-10-30T11:18:05`；可能带小数秒，按字符串或日期库解析。时区取决于 server JVM，部署环境应统一设置 `TZ=Asia/Shanghai`（未设置时可能是 UTC） |
+| 时间 | 本地时间字符串，无时区后缀，例如 `2026-10-30T11:18:05`；可能带小数秒，按字符串或日期库解析。站内生成时间取决于 server JVM 时区，部署环境应统一设置 `TZ=Asia/Shanghai`（未设置时可能是 UTC）；外部题的 `time` 固定为中国时区（UTC+8）的裸时间字符串 |
 | 枚举 | 大写英文，例如 `EASY`、`PUBLISHED`、`WRONG_ANSWER` |
 | 数值单位 | 时间 `ms`，内存 `KB` 或 `MB`，字节数按 UTF-8 计算 |
 
@@ -56,7 +56,7 @@ Authorization: Bearer <judge-key>
 
 ## 3. 统一响应
 
-所有 **HTTP** 接口返回同一个信封：
+所有 JSON **HTTP** 接口返回同一个信封（内部 testcase 下载成功时直接返回 `application/zip` 二进制流，失败时才返回统一错误信封）：
 
 ```json
 {
@@ -93,7 +93,7 @@ Authorization: Bearer <judge-key>
 
 ## 4. 分页
 
-列表接口统一使用 `page` + `size`：
+使用分页的列表接口统一使用 `page` + `size`；返回裸数组的列表接口不使用分页，排序规则见各接口文档：
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
@@ -115,7 +115,7 @@ Authorization: Bearer <judge-key>
 | `total` | integer | 满足筛选条件的总条数，不是总页数 |
 | `page` / `size` | integer | 实际生效的页码和条数 |
 
-列表接口的排序字段和方向在各接口文档中说明；没有特别说明时按 id 倒序（最新的在前）。
+列表接口的排序字段和方向在各接口文档中说明；分页列表未特别说明时按 id 倒序（最新的在前），非分页参考数据列表按各接口文档的排序规则。
 
 ## 5. 错误码
 
@@ -143,10 +143,10 @@ Authorization: Bearer <judge-key>
 | `2004` | 403 | 账号已被禁用 |
 | `2005` | 401 | 用户名或密码错误 |
 | `2006` | 400 | 原密码不正确 |
-| `2007` | 400 | 邮箱验证码错误、已过期、已使用或尝试次数超限 |
+| `2007` | 400 | 邮箱验证码缺失、为空、错误、已过期、已使用或尝试次数超限 |
 | `2008` | 429 | 验证码发送过于频繁 |
 | `2009` | 503 | 邮件发送失败 |
-| `2010` | 400 | 图形验证码错误、已过期、已使用、次数超限或用途不匹配 |
+| `2010` | 400 | 图形验证码缺失、为空、错误、已过期、已使用、次数超限或用途不匹配 |
 
 ### 5.3 题目与提交
 
@@ -185,7 +185,7 @@ Authorization: Bearer <judge-key>
 | --- | --- | --- | --- |
 | `DRAFT` | 草稿 | 否 | 当前版本不会产生，保留给将来 |
 | `PENDING_REVIEW` | 待审核 | 否 | 关闭自动发布时，普通用户上传后的初始状态 |
-| `PUBLISHED` | 已发布 | 是 | 自动发布或管理员审核通过 |
+| `PUBLISHED` | 已发布 | 是 | 管理员上传、自动发布或管理员审核通过 |
 | `HIDDEN` | 已下架 | 否 | 管理员驳回或下架 |
 
 ## 7. 可见性与权限
@@ -205,22 +205,18 @@ Authorization: Bearer <judge-key>
 | 查看未发布题目详情 | 不可以 | 不可以 | 可以 | 可以 |
 | 题目审核、用户管理、标签/scope/判题机管理 | 不可以 | 不可以 | 不可以 | 可以 |
 
-实现位置：
-
-- URL 级：`SecurityConfig` 的公开白名单和 `/api/v1/admin/**` 角色规则。
-- 方法级：管理员 Controller 上的 `@PreAuthorize("hasRole('ADMIN')")`。
-- 资源级：`ProblemService#assertCanManage`、`TestcaseService`。提交列表和提交详情是公开接口，不做资源级权限判断。
+权限判定：`/api/v1/admin/**` 需要 `ADMIN` 角色；题目、测试点、判题器等资源按作者与管理员判断；提交列表和提交详情是公开接口，不做资源级权限判断。实现架构见 [架构设计](../server/01-architecture.md#6-权限模型)。
 
 > `GET /api/v1/submissions` 不按题目可见性过滤：未发布题目的提交摘要也可能被公开列出。`GET /api/v1/submissions/{id}` 同样不按题目可见性过滤：未发布题目的提交代码、编译信息和判题信息也对匿名用户公开。未发布题目的“不可见”只约束题面详情；如果业务要求更严格的隔离，需要在服务端补过滤，前端不得依赖列表为空来判断题目未发布。
 
-> `GET /api/v1/submissions/progress` 和 `GET /api/v1/submissions/{id}` 都公开逐点结果和 `cases[].message`。提交详情还返回代码、`compileMessage` 和顶层 `judgeMessage`；progress 只读内存，不返回这些字段，completed 条目只保留 1 分钟。
+> `GET /api/v1/submissions/progress` 和 `GET /api/v1/submissions/{id}` 都公开逐点结果和 `cases[].message`。提交详情还返回代码、`compileMessage` 和顶层 `judgeMessage`；progress 只读内存，不返回这些字段，completed 条目默认保留 60 秒（周期清理最长约 70 秒）。
 
 ## 8. 跨域、限流与幂等
 
 ### 8.1 CORS
 
 - 默认只允许 `http://localhost:5173`；通过 `IOJ_CORS_ORIGINS` 配置，多个来源用逗号分隔。
-- 允许方法：`GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `OPTIONS`；请求头不限。
+- 允许方法：`GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `OPTIONS`；请求头不限；允许携带凭据（`allowCredentials=true`），暴露响应头 `Authorization`，预检缓存 `maxAge=3600` 秒。
 - 带 `Authorization` 的跨域请求会先发 `OPTIONS` 预检，预检不会返回 `1002`。
 - 前后端同域部署时通常不会触发 CORS；分域部署必须把前端来源加入配置。
 - 内部判题 WS 不受上述浏览器 CORS 白名单约束（服务端允许任意 Origin）；安全边界是 judge key 与内网限制。公网 Nginx 不得暴露 `/internal/judge/ws`。
@@ -231,19 +227,19 @@ Authorization: Bearer <judge-key>
 
 | 接口 | 限制 | 错误 |
 | --- | --- | --- |
-| `POST /api/v1/captcha` | 单 IP 最小申请间隔（默认 2 秒，`LOGIN` / `EMAIL_SENDING` 共用） | `429` + `1006` |
-| `POST /api/v1/submissions` | 同一登录用户最小提交间隔（默认 5 秒，管理员豁免） | `429` + `1006` |
+| `POST /api/v1/captcha` | 单 IP 最小申请间隔（`LOGIN` / `EMAIL_SENDING` 共用；默认值见部署文档 §3.1） | `429` + `1006` |
+| `POST /api/v1/submissions` | 同一登录用户最小提交间隔（管理员豁免；默认值见部署文档 §3.1） | `429` + `1006` |
 | `POST /api/v1/auth/email-codes` | 同邮箱重发冷却、每小时上限 | `429` + `2008` |
 | `POST /api/v1/auth/password-reset-codes` | 同上，与注册验证码共用配额 | `429` + `2008` |
 
-图形验证码签发接口对同一 IP 实施最小申请间隔（默认 2 秒，`LOGIN` / `EMAIL_SENDING` 共用），超限返回 `429` + `1006`，`message` 形如「图形验证码获取过于频繁，请 X 秒后再试」（等待秒数向上取整且至少 1 秒，当前不返回 `Retry-After`）；被拒绝请求不创建验证码、不延长冷却，前端应按 `message` 中的等待秒数提示，不要自动重试。配置和单实例说明见 [部署与运维 §3](../server/04-deployment.md#3-配置项)，行为细节见 [账号与用户](frontend/01-auth.md#11-创建图形验证码)。
+图形验证码签发接口对同一 IP 实施最小申请间隔，超限返回 `429` + `1006`，`message` 形如「图形验证码获取过于频繁，请 X 秒后再试」（等待秒数向上取整且至少 1 秒，当前不返回 `Retry-After`）；被拒绝请求不创建验证码、不延长冷却，前端应按 `message` 中的等待秒数提示，不要自动重试。开关与默认值见 [部署与运维 §3](../server/04-deployment.md#3-配置项)，单实例说明见 [部署与运维 §6](../server/04-deployment.md#6-判题机部署建议)，行为细节见 [账号与用户](frontend/01-auth.md#11-创建图形验证码)。
 
-提交接口对普通登录用户实施最小提交间隔（默认 5 秒，管理员豁免），前端仍必须做防重复点击，并对 `429` + `1006` 按 `message` 中的等待秒数提示；配置和单实例说明见 [部署与运维 §3](../server/04-deployment.md#3-配置项)，行为细节见 [提交与评测](frontend/04-submissions.md#1-提交代码)。
+提交接口对普通登录用户实施最小提交间隔（管理员豁免），前端仍必须做防重复点击，并对 `429` + `1006` 按 `message` 中的等待秒数提示；开关与默认值见 [部署与运维 §3](../server/04-deployment.md#3-配置项)，单实例说明见 [部署与运维 §6](../server/04-deployment.md#6-判题机部署建议)，行为细节见 [提交与评测](frontend/04-submissions.md#1-提交代码)。
 
 ### 8.3 幂等
 
 - 普通创建接口不幂等：成功放行的重复提交会创建多条记录（例如间隔结束后的重复提交代码）；普通用户在最小提交间隔内的重复请求返回 `429` + `1006`。图形验证码在最小间隔内的重复申请同样返回 `429` + `1006`，不会创建新记录；间隔结束后再次成功申请仍会创建新验证码记录。
-- 判题结果通过 WS `task_result` 回报，按 `claimToken` 幂等：同一 token 重复回报在 `task_result_ack` 中返回成功但不重复写；旧 token 返回 `success=false` + `code=1005`。HTTP `409` 只用于 testcase 下载等仍走 HTTP 的接口。
+- 判题结果通过 WS `task_result` 回报，按 `claimToken` 幂等：同一 token 重复回报在 `task_result_ack` 中返回成功但不重复写；旧 token 返回 `success=false` + `code=1005`。在判题结果回报场景中，HTTP `409` 只用于仍走 HTTP 的 testcase 下载等接口；公开 API 的资源冲突仍按错误码表返回 `409` + 对应错误码。
 - 删除接口重复调用可能返回 `404`，调用方必须把“已不存在”视为目标状态。
 
 ## 9. 版本策略

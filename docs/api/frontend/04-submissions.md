@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- |
 | `problemId` | integer | 是 | — | 题目 id |
 | `language` | string | 是 | — | 语言代码，必须取自 `GET /meta/languages` 的 `code` |
-| `code` | string | 是 | — | 源代码，不得为空白；长度上限由 `ioj.submission.max-code-length` 配置，默认 65536（按 Java `String.length()` 统计，即 UTF-16 code unit） |
+| `code` | string | 是 | — | 源代码，不得为空白；长度上限由 `ioj.submission.max-code-length` 配置（默认值见部署文档 §3.1），按 Java `String.length()` 统计（UTF-16 code unit） |
 
 ```json
 {
@@ -62,17 +62,17 @@
 | 400 | `4002` | 语言枚举合法但服务端未启用 |
 | 400 | `4003` | 代码长度超过配置上限 |
 | 400 | `1001` | `problemId` / `language` 缺失，或 `code` 为空白 |
-| 400 | `1000` | `language` 不是合法枚举，或请求体不是合法 JSON |
-| 429 | `1006` | 同一登录用户距上次成功提交未满最小间隔（默认 5 秒）；管理员不受限 |
+| 400 | `1000` | `language` 不是合法枚举，请求体不是合法 JSON，或 `problemId` / `code` 等字段类型错误 |
+| 429 | `1006` | 同一登录用户距上次成功提交未满最小间隔（管理员不受限；默认值见部署文档 §3.1） |
 
 **行为说明**
 
 - 评测是异步的：接口返回只代表“已提交成功”。实时逐点进度请轮询 `GET /submissions/progress`；终态后再调用详情接口获取完整详情。
 - 主服务器只负责任务调度：没有在线 Agent 时，提交会保持 `PENDING`，不会在 server 上本地执行。
-- 普通登录用户按 `userId` 限制最小提交间隔，默认 5 秒，由 `ioj.submission.rate-limit.enabled`（默认 `true`）和 `ioj.submission.rate-limit.min-interval-seconds`（默认 `5`）控制；`enabled=false` 或间隔 `<= 0` 时不限制。管理员不受限，也不写入限流状态。
-- 仅业务校验通过、真正创建提交的请求才计入限流：校验失败不占配额也不刷新冷却时间；被限流拒绝的请求不写数据库、不增加 `submitCount`，也不延长冷却时间。超限返回 `429` + `1006`，`message` 为“提交过于频繁，请 X 秒后再试”，当前不返回 `Retry-After` 响应头；前端应按等待秒数提示，避免自动重试。
+- 普通登录用户按 `userId` 限制最小提交间隔，由 `ioj.submission.rate-limit.enabled` 和 `ioj.submission.rate-limit.min-interval-seconds` 控制（默认值见部署文档 §3.1）；`enabled=false` 或间隔 `<= 0` 时不限制。管理员不受限，也不写入限流状态。
+- 业务校验失败的请求不占限流配额也不刷新冷却时间；业务校验通过、进入创建流程的请求会记录限流时间（即使后续数据库写入失败也可能占用冷却）。被限流拒绝的请求不写数据库、不增加 `submitCount`，也不延长冷却时间。超限返回 `429` + `1006`，`message` 为“提交过于频繁，请 X 秒后再试”，当前不返回 `Retry-After` 响应头；前端应按等待秒数提示，避免自动重试。
 - 提交接口不幂等：成功放行的重复提交仍会创建多条记录（例如间隔结束后的重复提交或管理员重复提交），前端必须做提交按钮防重复。
-- 限流状态只保存在单实例主服务器的内存中，重启后清零，多实例之间不共享。
+- 限流状态只保存在单实例主服务器的内存中，重启后清零，多实例之间不共享；配置与单实例说明见 [部署与运维 §3、§6](../../server/04-deployment.md#3-配置项)。
 - 详情接口对所有调用方返回代码和判题信息，见第 3 节；progress 接口同样公开逐点结果，见第 4 节。
 
 ## 2. 提交列表
@@ -197,11 +197,12 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
+| `data.id` | integer | 提交 id |
 | `data.problemId` / `problemTitle` | integer / string | 题目 id / 标题；题目删除时提交记录按外键级联删除 |
 | `data.userId` / `userNickname` | integer / string | 提交者 id / 当前昵称；当前没有用户注销接口 |
 | `data.language` | string | 提交语言 |
 | `data.code` | string / null | 源代码；当前总是返回。保留 `null` 以兼容将来的用户代码隐私设置 |
-| `data.status` | string | 总状态，见第 4 节 |
+| `data.status` | string | 总状态，见第 5 节 |
 | `data.timeUsedMs` | integer / null | 已执行测试点的最大耗时（毫秒）；未开始、编译错误、CHECKER/SYSTEM 错误时可能为 `null` |
 | `data.memoryUsedKb` | integer / null | 内存峰值（KB）；引擎无法统计时为 `null` |
 | `data.compileMessage` | string / null | 编译器输出，只有 `COMPILATION_ERROR` 时有值；编译超时为 `Compile Time Exceeded` |
@@ -219,12 +220,13 @@
 | `memoryUsedKb` | integer / null | 该测试点内存峰值（KB） |
 | `message` | string / null | 该测试点结果说明，最多 1024 字符；AC 也可能有值 |
 
-内置比较器：AC 为 `congratulations!`；WA 为 `Wrong answer at token N: contestant output: <实际>, expected: <期望>`，空 token 显示 `<empty>`，缺失 token 显示 `<missing>`，可能包含首个不一致的期望 token（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案，RE 为 stderr 或信号说明。自定义 checker：取 exit 0/1/2 的 stdout；exit 2 无输出时为 `Presentation Error`，exit 0/1 无输出时为 `null`。
+内置比较器：AC 为 `congratulations!`；WA 为 `Wrong answer at token N: contestant output: <实际>, expected: <期望>`，空 token 显示 `<empty>`，缺失 token 显示 `<missing>`，可能包含首个不一致的期望 token（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案；RE 为 stderr 或信号说明，无 stderr 且无信号时为 `Non-zero exit code`。自定义 checker：取 exit 0/1/2 的 stdout（stdout 会去除首尾空白并按 1024 字符截断）；exit 2 无输出时为 `Presentation Error`，exit 0/1 无输出时为 `null`；其他退出码或运行错误使用 stderr 或固定说明。
 
 **失败情况**
 
 | HTTP | 错误码 | 触发条件 |
 | --- | --- | --- |
+| 400 | `1000` | 路径参数 `id` 不是整数 |
 | 404 | `4001` | 提交记录不存在 |
 
 **行为说明**
@@ -305,10 +307,10 @@
 - 公开接口，无需登录；携带无效 token 也按匿名处理，不返回 `401`。
 - 只读内存，零数据库查询；不要用该接口判断提交是否存在。
 - 不在 active/completed/pending 内存中的 id 不返回，不会让整批失败。
-- 已完成提交在内存保留 1 分钟（默认 `completed-progress-retention-ms=60000`），之后该 id 从 `items` 消失；前端应停止 progress 轮询并改用详情接口。
-- 任务被重排后，active 进度删除，id 回到 pending queue；下一次轮询会看到 `PENDING`。
+- 已完成提交在内存保留 60 秒（配置键 `ioj.judge.dispatch.completed-progress-retention-ms`，默认值见部署文档 §3.1），由 `progress-cleanup-interval-ms`（默认 10 秒）周期清理，最长约 70 秒后从 `items` 消失；前端应停止 progress 轮询并改用详情接口。
+- 任务被重排后，active 进度删除，id 回到 pending queue；下一次轮询可能看到 `PENDING`，若已重新领取则可能直接变为 `JUDGING`，短暂不在 `items` 中也属正常。
 - 响应带 `Cache-Control: no-store`。
-- 详情接口和 progress 都公开 `cases`。区别是：progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`；completed 条目只保留 1 分钟。
+- 详情接口和 progress 都公开 `cases`。区别是：progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`；completed 条目保留期约 1 分钟（最长约 70 秒）。
 
 ## 5. 评测状态
 
@@ -326,11 +328,11 @@
 | `CHECKER_ERROR` | 题目自带判题器编译失败、超时、崩溃或返回非法退出码；系统侧问题 | 是 |
 | `SYSTEM_ERROR` | 题目/测试点/语言/沙箱/租约异常；断线重排达到最大尝试次数、启动恢复超次数也归入此状态 | 是 |
 
-> progress 的 `PENDING/JUDGING` 来自内存队列/active registry，终态来自 completed cache（最多保留 1 分钟）；提交详情、列表和按状态筛选始终以数据库为准。
+> progress 的 `PENDING/JUDGING` 来自内存队列/active registry，终态来自 completed cache（默认保留 60 秒，周期清理最长约 70 秒）；提交详情、列表和按状态筛选始终以数据库为准。
 
 服务端不再返回 `statusText`；状态中文文案由前端按 `status` 自行映射。
 
-建议配色：`ACCEPTED` 绿色；`WRONG_ANSWER` / `TIME_LIMIT_EXCEEDED` / `RUNTIME_ERROR` / `COMPILATION_ERROR` 红色；`PENDING` / `JUDGING` 灰色；`CHECKER_ERROR` / `SYSTEM_ERROR` 橙色并提示稍后重试。
+建议配色：`ACCEPTED` 绿色；`WRONG_ANSWER` / `TIME_LIMIT_EXCEEDED` / `MEMORY_LIMIT_EXCEEDED` / `OUTPUT_LIMIT_EXCEEDED` / `RUNTIME_ERROR` / `COMPILATION_ERROR` 红色；`PENDING` / `JUDGING` 灰色；`CHECKER_ERROR` / `SYSTEM_ERROR` 橙色并提示稍后重试。
 
 ## 6. 轮询评测结果
 
@@ -361,7 +363,7 @@ async function waitForJudge(id, token, onUpdate) {
 
 - 每 500-1000 ms 调 `GET /submissions/progress?ids=...`；可一次传多个 id（去重后最多 100 个），不要逐条轮询。
 - 只轮询仍处于 `PENDING` / `JUDGING` 的 id；item 进入终态后停止该 id 的 progress 轮询，再调详情接口拿代码、编译信息和最终 `cases`。
-- id 暂时不在 `items` 中不代表提交不存在或失败：新提交可能尚未入队，已完成超过 1 分钟的 id 也会消失。不要立即报错；超时后查详情接口确认。
+- id 暂时不在 `items` 中不代表提交不存在或失败：新提交可能尚未入队，已完成且超过保留期（默认约 1 分钟、最长约 70 秒）的 id 也会消失。不要立即报错；超时后查详情接口确认。
 - 不得并发轮询同一批 id；页面隐藏时暂停。
 - 收到 `CHECKER_ERROR` / `SYSTEM_ERROR` 不得提示“代码错误”，必须提示评测侧问题并建议稍后重试。
 

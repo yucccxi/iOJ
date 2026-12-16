@@ -62,7 +62,7 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 | Controller | 参数绑定、`@Valid`、`@PreAuthorize`、把 `LoginUser` 传给 Service、包装 `ApiResponse` | 不写业务分支、不碰 Mapper |
 | Service | 事务边界、权限与领域校验、组装 VO | 不处理 HTTP 细节 |
 | Mapper | SQL（XML），入参是实体或 `Criteria`/`@Param` | 不含业务判断 |
-| Judge WS handler | 解析 `{type,payload}`、校验消息、管理连接生命周期 | 不直接写 SQL、不阻塞 WS 容器线程；DB/调度交给 Service |
+| Judge WS handler | 解析 `{type,payload}`、校验消息、管理连接生命周期 | 不直接写 SQL；注册后的消息交给单线程 executor，`hello` 注册阶段仍在容器线程执行 DB 校验；DB/调度交给 Service |
 | judge-core/engine | 编排判题（编译 → 逐点运行 → 判定 → 聚合），返回 `JudgeOutcome` | 不直接写数据库（由 `JudgeResultService` 落库） |
 | judge-core/sandbox | 起进程、加限额、读回输出（`IsolateSandbox` 实现） | 不知道"答案""判定""提交" |
 | judge-core/answer | 判定一个测试点是否正确（文本比对 / 作者判题器） | 不知道沙箱命令行和引擎流程 |
@@ -70,8 +70,8 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 约定：
 
 - **构造器注入**（不用 `@Autowired` 字段注入），便于单元测试。
-- 对外模型用 `record`；MyBatis 结果行用 `@Data` POJO（`*Row`、`TestcaseSummaryVO`），因为 MyBatis 对 record 构造器映射需要额外配置。
-- 数据库实体不直接序列化给前端；`UserVO` 里永远没有 `passwordHash`，`TestcaseDetailVO` 只给作者。
+- 对外模型用 `record`；MyBatis 结果行用 `@Data` POJO（`*Row`）；`TestcaseSummaryVO` 是服务层组装的响应 DTO，不作为 mapper `resultType`。
+- 数据库实体不直接序列化给前端；`UserVO` 里永远没有 `passwordHash`，`TestcaseDetailVO` 只给作者和管理员。
 - 异常统一抛 `BusinessException(ErrorCode.XXX)`，不得返回 `null` 让上层猜。
 
 ## 2. 新增一个接口（示例：题目统计）
@@ -140,7 +140,7 @@ ioj:
 
 > `run-wrapper` 是协议保留字段，当前 Isolate 引擎不使用；新增语言可以不配置。
 
-3. 判题机安装 `go`，重启 Agent。`GET /meta/languages` 会自动出现新语言，前端无需改代码。
+3. 重新构建并部署 server 与所有 judge-agent jar（`Language` 是 `judge-protocol` 共享枚举），在判题机安装 `go` 后重启 Agent。`GET /api/v1/meta/languages` 会自动返回新语言配置，前端无需改 API 调用；语法高亮等展示能力按需扩展。
 
 `probe-commands` 是必填项：Agent 启动时逐条执行，每条退出码必须为 0；任意语言缺少探测命令或探测失败，Agent 都会以退出码 `78` 拒绝启动。`source-file` 和 `run-command` 也不得为空。
 
@@ -161,8 +161,8 @@ ioj:
 
 - `schema.sql` 以 **MySQL 8** 为目标版本，`server-tests` 会在真实 MySQL 8 上执行它；建表语句不带 `ENGINE/CHARSET/COMMENT`，库级字符集由 `CREATE DATABASE ... utf8mb4` 指定。
 - 改表时同步更新 `schema.sql` 与 `02-database.md`。
-- 判题 claim 使用内存队列 + `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS，不使用 `PENDING` 范围的 `SELECT ... FOR UPDATE`，也无须 `SKIP LOCKED`。claim SQL 不写 `lease_expires_at`；租约在 WS `task` 发送成功后登记到内存。并发回归由 `server-tests/judge/test_claim_concurrency.py`（并发 WS 连接）覆盖。
-- Mapper SQL 直接在 MySQL 8 上执行：`CAST(NULL AS BIGINT)` 会语法错误，需要占位空列时写 `NULL AS column_alias` 或 `CAST(NULL AS SIGNED)`；字符/整数类型可用 `CAST(NULL AS CHAR(n))` / `CAST(NULL AS INTEGER)`。测试会真实执行所有 mapper SQL。
+- 判题 claim 使用内存队列 + `markClaimed ... WHERE id=? AND status='PENDING'` 的 CAS，不使用 `PENDING` 范围的 `SELECT ... FOR UPDATE`，也无须 `SKIP LOCKED`。claim SQL 不写 `lease_expires_at`；dispatcher 在发送 WS `task` 前登记内存租约，发送失败时移除租约、释放 claim 并回队。并发回归由 `server-tests/judge/test_claim_concurrency.py`（并发 WS 连接）覆盖。
+- Mapper SQL 直接在 MySQL 8 上执行：`CAST(NULL AS BIGINT)` / `CAST(NULL AS INTEGER)` 会语法错误，需要占位空列时写 `NULL AS column_alias`、`CAST(NULL AS SIGNED)` 或 `CAST(NULL AS CHAR(n))`。测试会真实执行所有 mapper SQL。
 
 ## 6. 测试
 
@@ -207,7 +207,7 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 
 正式前端是 `client/`；仓库不把其他本地客户端作为发布产物或文档依据。
 
-外部题库同步脚本在 `scripts/sync_clist_problems.py`，使用方法见 [外部题库同步](09-catalog-sync.md)。
+外部题库数据维护方式和当前限制见 [外部题库数据维护](09-catalog-sync.md)；当前仓库没有自动同步脚本。
 
 ## 8. 框架注意事项
 
@@ -218,14 +218,14 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 | Spring Security 7 | 无 `WebSecurityConfigurerAdapter`；用 `SecurityFilterChain` Bean。没有配 `UserDetailsService`，因此在 `ServerApplication` 里排除了 `UserDetailsServiceAutoConfiguration`，避免启动时打印随机密码 |
 | 枚举写入数据库 | MyBatis 默认 `EnumTypeHandler` 存 `name()`，读取按名字映射，所以枚举改名等于要重建数据，**不得随意重命名** |
 | LocalDateTime | MyBatis 自动映射 `DATETIME`；Jackson 3 序列化为 ISO-8601，前端按字符串处理即可 |
-| 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，批量插入后需要按唯一键再查一次（参考 `ProblemService` 的样例批量写入） |
-| 事务 + 长任务 | `JudgeTaskClaimer.claimOne` 的 CAS 和 `JudgeResultService.apply` 都使用短事务；`buildTask` 在 claim 事务外读取 testcase manifest，dispatcher 在 send 成功后登记内存租约。`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
+| 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，需要生成键时按业务唯一键重新查询 |
+| 事务 + 长任务 | `JudgeTaskClaimer.claimOne` 的 CAS 和 `JudgeResultService.apply` 都使用短事务；`buildTask` 在 claim 事务外读取 testcase manifest，dispatcher 在发送前登记内存租约并在发送失败时回滚。`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
 | 事务 + 抛异常 | 想让"失败也要留痕"的写入（例如验证码输错次数）不被外层事务回滚，必须走**另一个 Bean** 的 `@Transactional(propagation = REQUIRES_NEW)`（见 `EmailCodeAttemptRecorder`）。同一个类里自调用不会经过代理，`REQUIRES_NEW` 等于没写 |
-| 邮件 | `spring-boot-starter-mail` 只在设置了 `spring.mail.host` 时才会创建 `JavaMailSender`；`ioj.email-code.enabled=true` 的上下文必须有这个 Bean，否则启动即失败（有意的 fail-fast）。发信逻辑藏在 `EmailCodeSender` 接口后面，测试使用本地假 SMTP 服务接收邮件，不连真实邮箱 |
+| 邮件 | `spring-boot-starter-mail` 只在设置了 `spring.mail.host` 时才会创建 `JavaMailSender`；`ioj.email-code.enabled=true` 的上下文必须有这个 Bean，否则启动即失败（有意的 fail-fast）。默认 `application.yaml` 提供占位 host `smtp.localhost.invalid`，因此未配置真实 SMTP 时应用可启动但发信失败（`503` / `2009`）；发信逻辑藏在 `EmailCodeSender` 接口后面，测试使用本地假 SMTP 服务接收邮件，不连真实邮箱 |
 
 ## 9. 代码风格与协作
 
-- 4 空格缩进；类/方法命名用英文，注释与用户可见文案用中文。
+- 4 空格缩进；类/方法命名用英文，用户可见文案用中文；注释优先中文，历史代码未统一前不强制重写。
 - 一个文件一个公开类；Controller 按资源聚合，不得按一个接口一个类的方式拆分。
 - 新增错误码加到 `ErrorCode`（业务号段：用户 2xxx、题目 3xxx、提交 4xxx）。WS ack 复用同一套业务码，不新增 HTTP 状态映射。
 - 提交前先执行 `./mvnw -B -Dmaven.test.skip=true package`，再在 `server-tests` 下跑 `uv run pytest -m 'not e2e and not stress'`；改 SQL 时至少跑这组 API/judge 用例（测试会真实执行所有 mapper 和 `schema.sql`）；接口或 DTO 变更时按 §6.1 重新生成 OpenAPI 契约。
@@ -236,9 +236,9 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 
 | 简化 | 影响 | 改进 |
 | --- | --- | --- |
-| 正式前端尚未完成 | `client/` 目前只有题库等页面的骨架 | 按 [前端 API 文档](../api/frontend/README.md) 对接，服务端契约保持稳定 |
+| 正式前端仍有占位页面 | 题库列表/筛选、题目详情与提交、提交列表、登录、注册、找回密码等核心页面已实现；个人中心、活动、收藏、讨论、贡献题目等页面仍为占位 | 按 [前端 API 文档](../api/frontend/README.md) 继续补齐，服务端契约保持稳定 |
 | 无 refresh token | 7 天后需重新登录 | 增加 refresh token + 轮换 |
-| 接口仅有进程内最小间隔限流 | 普通用户两次提交至少间隔默认 5 秒（管理员豁免）；图形验证码同一 IP 两次成功签发至少间隔默认 2 秒（`LOGIN` / `EMAIL_SENDING` 共用，被拒绝请求不延长冷却）；均无累计配额，状态仅在单实例内存，重启清零、跨实例不共享 | 需要更强限流或跨实例共享时增加每用户累计配额、改用 Redis/DB 共享计数，或改用共享存储 |
+| 接口仅有进程内最小间隔限流 | 普通用户提交与图形验证码签发均按用户/IP 最小间隔限制（管理员豁免与开关/默认值见部署文档 §3.1）；均无累计配额，状态仅在单实例内存，重启清零、跨实例不共享 | 需要更强限流或跨实例共享时增加每用户累计配额、改用 Redis/DB 共享计数，或改用共享存储 |
 | 无比赛/榜单 | 只能练题 | 新增 contest 相关表与聚合查询 |
 | 判题 Agent 使用 Isolate 沙箱 | 需要安装与授权（不在 `isolate` 组则无法执行） | 按 06-isolate.md 配置；server 不执行判题，Agent 没有无沙箱回退 |
 | 计数冗余字段 | 极端并发下可能略有偏差 | 定时对账任务修正 `submit_count` / `accepted_count` |

@@ -12,20 +12,20 @@
 
 ### 1.1 查询参数
 
-所有参数可选；同时传表示“且”关系，重复参数表示 OR。
+所有参数可选；同时传表示“且”关系。`difficulty`、`scopeId` 重复值表示 OR；`tagId` 重复值由 `tagMatch` 决定（`ANY` 为 OR，`ALL` 为 AND）；`keyword` 为单个字符串。
 
-| 参数 | 类型 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `keyword` | string | — | 按标题模糊搜索，本地题和外部题都匹配；空字符串等于不筛选 |
-| `difficulty` | string | — | `EASY` / `MEDIUM` / `HARD` / `UNKNOWN`；可重复传多个，多个值 OR；`UNKNOWN` 只出现在外部题 |
-| `tagId` | integer | — | 标签 id，可重复；本地题和外部题都按各自的标签关联筛选 |
-| `tagMatch` | string | `ANY` | 多标签匹配：`ANY` 满足任一，`ALL` 满足全部 |
-| `rating` | integer | — | 难度分精确匹配 |
-| `minRating` / `maxRating` | integer | — | 难度分闭区间，可只传一边 |
-| `scopeId` | integer | — | scope id，可重复；不传表示全部；未知 id 返回 `400` / `1000` |
-| `sort` | string | `DEFAULT` | `DEFAULT` / `RATING` / `ACCEPTED` / `SUBMISSIONS` / `ACCEPTANCE_RATE` |
-| `order` | string | `DESC` | `ASC` / `DESC` |
-| `page` / `size` | integer | `1` / `20` | 分页；`size` 最大 100，越界会被纠正 |
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `keyword` | string | 否 | — | 按标题模糊搜索，本地题和外部题都匹配；空字符串等于不筛选 |
+| `difficulty` | string | 否 | — | `EASY` / `MEDIUM` / `HARD` / `UNKNOWN`；可重复传多个，多个值 OR；`UNKNOWN` 只出现在外部题 |
+| `tagId` | integer | 否 | — | 标签 id，可重复；本地题和外部题都按各自的标签关联筛选 |
+| `tagMatch` | string | 否 | `ANY` | 多标签匹配：`ANY` 满足任一，`ALL` 满足全部 |
+| `rating` | integer | 否 | — | 难度分精确匹配 |
+| `minRating` / `maxRating` | integer | 否 | — | 难度分闭区间，可只传一边 |
+| `scopeId` | integer | 否 | — | scope id，可重复；不传表示全部；未知 id 返回 `400` / `1000` |
+| `sort` | string | 否 | `DEFAULT` | `DEFAULT` / `RATING` / `ACCEPTED` / `SUBMISSIONS` / `ACCEPTANCE_RATE` |
+| `order` | string | 否 | `DESC` | `ASC` / `DESC` |
+| `page` / `size` | integer | 否 | `1` / `20` | 分页；`size` 最大 100，越界会被纠正 |
 
 `sort=RATING` 必须且只能指定一个 `scopeId`：不同 scope 的 rating 刻度不可比。
 
@@ -120,13 +120,14 @@
 | `SUBMISSIONS` | 按 `submitCount` |
 | `ACCEPTANCE_RATE` | 按 `acceptedCount / submitCount`；`submitCount=0` 的题始终排最后，不受方向影响 |
 
-值相同时按本地/外部类型和 `id` 倒序做稳定 tie-break，保证翻页结果稳定。
+值相同时先按 `kind` 升序（`EXTERNAL` 在 `LOCAL` 前），再按 `ref_id` 降序做稳定 tie-break，保证翻页结果稳定。
 
 ### 1.4 失败情况
 
 | HTTP | 错误码 | 触发条件 |
 | --- | --- | --- |
-| 400 | `1000` | `scopeId` / `rating` / `minRating` / `maxRating` 不是整数；scope 不存在；`tagMatch`、`sort` 或 `order` 不是合法枚举；`sort=RATING` 时没有指定单一 `scopeId`；请求方法不对 |
+| 400 | `1000` | `scopeId` / `rating` / `minRating` / `maxRating` / `tagId` / `page` / `size` 不是整数；`difficulty`、`tagMatch`、`sort` 或 `order` 不是合法枚举；scope 不存在；`sort=RATING` 时没有指定单一 `scopeId` |
+| 405 | `1000` | 请求方法不对（匿名请求可能先被安全过滤为 `401` / `1002`） |
 
 ### 1.5 行为说明
 
@@ -134,6 +135,7 @@
 - `rating` 精确筛选和 `minRating` / `maxRating` 不会命中 `NULL`（未评分）题；接口返回的 `-1` 只用于展示。
 - 标签与 scope 对两类题都生效；`tagMatch=ALL` 要求题目标签包含全部请求的 id。
 - 分页参数越界会被纠正，不返回错误；`total` 是满足条件的总条数。
+- 空结果时 `items` 为 `[]`、`total` 为 `0`；标签/语言/scope 参考数据为空时 `data` 为 `[]`。
 
 ## 2. 参考数据
 
@@ -165,7 +167,7 @@
 
 **行为说明**
 
-- 列表来自服务端 `ioj.judge.languages` 配置；启用新语言后自动出现，前端不需要改代码。
+- 列表来自服务端 `ioj.judge.languages` 配置，按枚举声明顺序返回；配置启用新语言后自动出现，新增枚举语言需同步升级 server/Agent（见 [判题设计 §4](../../server/03-judge.md#4-语言配置)）。
 - 空列表表示服务端没有配置任何语言；此时提交会返回 `4002`。
 
 ### 2.2 标签列表
@@ -180,8 +182,8 @@
   "message": "ok",
   "data": [
     { "id": 1, "name": "入门", "problemCount": 42 },
-    { "id": 3, "name": "数学", "problemCount": 12 },
-    { "id": 7, "name": "图论", "problemCount": 0 }
+    { "id": 7, "name": "图论", "problemCount": 0 },
+    { "id": 3, "name": "数学", "problemCount": 12 }
   ]
 }
 ```
@@ -194,9 +196,9 @@
 
 **行为说明**
 
-- 列表按名称排序，包含使用量为 0 的标签。
+- 列表按 `name` 升序排序，包含使用量为 0 的标签。
 - 标签是管理员维护的共享字典，出题时只能选已有 id，不得通过题目接口创建。
-- 删除标签时的占用检查会统计所有状态的本地题；因此 `problemCount=0` 不代表一定能删除。
+- 删除标签时的占用检查会统计所有状态的本地题和外部题；默认冲突，管理员可用 `force=true` 先解除本地题与外部题关联再删除（见 [管理后台](05-admin.md#33-删除标签)）；因此 `problemCount=0` 不代表一定能删除或存在强制删除例外。
 
 ### 2.3 Scope 列表
 
@@ -209,9 +211,9 @@
   "code": 0,
   "message": "ok",
   "data": [
-    { "id": 16, "name": "LOCAL", "createdAt": "2026-11-04T20:00:00", "problemCount": 42 },
     { "id": 2, "name": "AtCoder", "createdAt": "2026-10-01T09:00:00", "problemCount": 8 },
-    { "id": 7, "name": "Codeforces", "createdAt": "2026-11-01T09:00:00", "problemCount": 15 }
+    { "id": 7, "name": "Codeforces", "createdAt": "2026-11-01T09:00:00", "problemCount": 15 },
+    { "id": 16, "name": "LOCAL", "createdAt": "2026-11-04T20:00:00", "problemCount": 42 }
   ]
 }
 ```
@@ -225,7 +227,7 @@
 
 **行为说明**
 
-- `LOCAL` 由数据库初始化脚本创建，不得重命名或删除。
+- scope 列表按 `name` 升序排序；`LOCAL` 由数据库初始化脚本创建，不得重命名或删除。
 - 本地题上传/编辑时不得选择 scope，服务端固定为 `LOCAL`。
 - 删除 scope 时的占用检查会统计所有状态的本地题和外部题；`problemCount=0` 不代表一定能删除。
 
@@ -234,4 +236,4 @@
 - [前端 API 索引](README.md)
 - [题目与测试数据](03-problems.md)
 - [管理后台](05-admin.md)（标签、scope 写操作）
-- [外部题库同步](../../server/09-catalog-sync.md)
+- [外部题库数据维护](../../server/09-catalog-sync.md)
