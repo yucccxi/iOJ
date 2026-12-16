@@ -105,8 +105,11 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_CAPTCHA_TTL_SECONDS` | integer | 否 | `120` | 图形验证码有效期 |
 | `IOJ_CAPTCHA_MAX_ATTEMPTS` | integer | 否 | `3` | 单张图形验证码最大输错次数 |
 | `IOJ_CAPTCHA_CODE_LENGTH` | integer | 否 | `5` | 图片字符数 |
-| `IOJ_CAPTCHA_ISSUE_PER_MINUTE_PER_IP` / `IOJ_CAPTCHA_ISSUE_PER_HOUR_PER_IP` | integer | 否 | `60` / `600` | 单 IP 申请图形验证码的分钟/小时上限 |
+| `IOJ_CAPTCHA_RATE_LIMIT_ENABLED` | boolean | 否 | `true` | 是否启用图形验证码申请 per-IP 最小间隔限流；`false` 时直接放行且不写内存状态 |
+| `IOJ_CAPTCHA_RATE_LIMIT_MIN_INTERVAL_SECONDS` | integer | 否 | `2` | 同一 IP 两次成功签发图形验证码的最小间隔（秒）；`<= 0` 关闭间隔检查；`LOGIN` / `EMAIL_SENDING` 共用；共享 NAT 可调大或关闭 |
 | `IOJ_CAPTCHA_CLEANUP_RETENTION_HOURS` | integer | 否 | `24` | 过期图形验证码保留时间 |
+
+> 图形验证码功能关闭（`IOJ_CAPTCHA_ENABLED=false`）时，签发接口优先返回 `400` / `1000`，不触碰限流器。
 
 `ioj.datasource-check.enabled` 是 YAML 键（默认 `true`），不是环境变量；启动自检失败会打印实际生效的 URL/用户名并终止启动。
 
@@ -115,6 +118,8 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 `ioj.judge.dispatch.startup-recovery-enabled` 是 Spring 配置键（默认 `true`），`application.yaml` 未提供对应的环境变量占位符；无数据库、仅生成文档或仅提供元数据的进程可设为 `false`（`-Popenapi` 构建已自动设置），生产环境保持默认。
 
 `ioj.submission.rate-limit.cleanup-interval-ms` 是 Spring 配置键（默认 `600000` ms），控制提交限流过期内存条目的清理间隔；`application.yaml` 未提供对应的环境变量占位符，可通过启动参数覆盖。清理只遍历内存、不访问数据库。
+
+`ioj.captcha.rate-limit.cleanup-interval-ms` 是 Spring 配置键（默认 `600000` ms），控制图形验证码限流过期内存条目的清理间隔；`application.yaml` 未提供对应的环境变量占位符，可通过启动参数覆盖。清理只遍历内存、不访问数据库。
 
 `ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server，Agent 在下一次 WS `task`（或重连时的 `/config`）接收新快照。
 
@@ -422,7 +427,7 @@ flowchart LR
 注意：
 
 - 主服务器只负责任务调度和结果落库，不加载 Isolate，也不执行用户代码。
-- **主服务器必须单实例运行**：WS session、内存租约、pending queue 和普通用户提交限流状态不共享；提交限流状态重启清零，多实例部署会各自独立计数。多实例需要粘性会话、共享队列和分布式锁，当前未实现。
+- **主服务器必须单实例运行**：WS session、内存租约、pending queue、普通用户提交限流状态和图形验证码申请限流状态不共享；两类限流状态重启清零，多实例部署会各自独立计数。多实例需要粘性会话、共享队列和分布式锁，当前未实现。
 - Agent 不需要对外开放端口，只需要能出站访问主服务器的 HTTP 与 WS。
 - 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
 - 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；首个 `case_progress` 前 Agent 可发 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 的进度租约接管。WS 断线/连接层心跳超时会立即重排该连接的任务，不等租约到期。
@@ -549,6 +554,7 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 - [ ] 若数据库、JWT 或 SMTP 凭据曾进入 Git 历史，已在对应服务端轮换，而不是只删除文件
 - [ ] `IOJ_EMAIL_CODE_*` 限流值符合预期（冷却、每小时上限、输错上限），或确认已显式关闭邮箱验证
 - [ ] `IOJ_SUBMISSION_RATE_LIMIT_ENABLED` / `IOJ_SUBMISSION_RATE_LIMIT_MIN_INTERVAL_SECONDS` 符合预期（默认开启、间隔 5 秒），或确认已显式关闭；提交限流状态在内存、重启清零，主服务器保持单实例
+- [ ] `IOJ_CAPTCHA_RATE_LIMIT_ENABLED` / `IOJ_CAPTCHA_RATE_LIMIT_MIN_INTERVAL_SECONDS` 符合预期（默认开启、间隔 2 秒；共享 NAT 可调大或关闭），且可信 Nginx 已正确设置 `X-Forwarded-For`；图形验证码限流状态在内存、重启清零，主服务器保持单实例
 - [ ] Agent 用户为非 root，`/tmp` 与 `/var/lib/isolate` 有足够空间或独立配额
 - [ ] 主服务器与判题机时间同步（`timedatectl`），避免 JWT、日志和诊断时间漂移
 

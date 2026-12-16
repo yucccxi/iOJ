@@ -57,7 +57,7 @@ flowchart LR
 | 调度 | 主服务器 WS handler / dispatcher / `@Scheduled` | 任务下发、内存租约、逐点进度、断线重排、PENDING 对账 |
 | Judge | 独立 Judge Agent 进程 | 编译、运行、比对，集中消耗 CPU/内存 |
 
-WS 会话、租约、逐点进度和普通用户提交限流状态在主服务器内存中；数据库仍是提交状态和终态结果的持久事实来源。提交接口只写 `PENDING` 就返回；主服务器没有本地判题回退，Agent 不在线时提交保持 `PENDING`。
+WS 会话、租约、逐点进度、普通用户提交限流状态和图形验证码申请限流状态在主服务器内存中；数据库仍是提交状态和终态结果的持久事实来源。提交接口只写 `PENDING` 就返回；主服务器没有本地判题回退，Agent 不在线时提交保持 `PENDING`。
 
 ## 3. 代码分层
 
@@ -172,7 +172,7 @@ sequenceDiagram
 - **队列 + CAS 领取**：dispatcher 的候选来自内存 `PendingSubmissionQueue`，`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定最终归属；陈旧 id 影响 0 行后丢弃。
 - **发送成功后登记租约**：WS `task` 发送成功才在 `JudgeActiveTaskRegistry` 登记 active task；发送失败释放 DB claim 并放回队列。
 - **启动恢复**：启动时重排**所有** `JUDGING`（内存租约已丢失），再扫描 `PENDING` 重建队列；队列 ready 前不下发任务。运行期每 30 秒对账一次 `PENDING`。
-- **单实例前提**：主服务器只能运行一个 dispatcher/reaper/启动恢复实例；WS session、租约、队列和提交限流状态都在内存，提交限流状态重启清零，多实例需要粘性会话和共享状态，当前未实现。
+- **单实例前提**：主服务器只能运行一个 dispatcher/reaper/启动恢复实例；WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态都在内存；两类限流状态重启清零，多实例之间不共享，需要粘性会话和共享状态，当前未实现。
 - **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `7`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会建立 WS。v7 与 v6 不兼容，server 和所有 Agent 必须同时升级；旧 Agent 启动时在 `/config` 退出 `78`，已运行 Agent 在 WS `hello` 被 `1008` 关闭后按退避重连，不能领取任务。
 - **短事务**：每个 claim 的 `markClaimed` 和结果落库都是短事务；`buildTask` 在 claim 事务外读取 testcase manifest，判题过程不持有数据库连接。
 - **测试数据缓存**：Agent 按 `problemId + testcaseId` 缓存单个测试用例 ZIP，用 `testcaseRefs[].sha256` 判断是否失效；主服务器不主动推送缓存失效通知。
@@ -227,6 +227,7 @@ sequenceDiagram
 | 数据库持久化 + 内存待判队列 | 少一个组件，数据库仍是事实来源，队列负责顺序与去重 | 仅支持单主服务器；重启需要启动恢复；30 秒对账兜底 |
 | 租约/进度内存化 | 每个测试点不写 DB，progress 轮询 0 次 DB | 重启丢失进度；断线/重启需要重排；completed 只保留 1 分钟 |
 | 提交最小间隔进程内限流 | 不增加数据库台账或事务，单 key `compute` 原子检查与计数 | 状态只在单实例内存，重启清零，多实例不共享；需要多实例时改用共享存储 |
+| 图形验证码申请最小间隔进程内限流 | 每次签发不再做数据库统计查询，去掉 `StripedLock`，单 key `compute` 原子检查与记录 | 状态只在单实例内存，重启清零、多实例不共享；`LOGIN` / `EMAIL_SENDING` 共用间隔；共享 NAT 可调大间隔或关闭 |
 | 测试数据存本地文件仓库 | 不占数据库、单测试用例 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
 | 提交异步、前端轮询 progress | 前端无需 WebSocket；批量接口只读内存 | 每 500-1000 ms 轮询 progress，终态后查详情；completed 只保留 1 分钟 |

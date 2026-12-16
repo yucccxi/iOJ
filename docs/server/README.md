@@ -168,7 +168,7 @@ uv run pytest -m 'not e2e and not stress'
 - 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
 - Agent 启动时拉取语言与探测命令，校验全部工具链后建立 WS、发送 `hello`；缺少任意语言会拒绝启动。
 - 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在 `task` 发送成功后登记内存租约，首个 `case_progress` 前由 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 按进度租约延长；过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
-- 当前只支持单个主服务器实例（WS session、租约和队列在内存）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
+- 当前只支持单个主服务器实例（WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态在内存；两类限流状态重启清零、多实例不共享）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
 - testcase 存在 server 本地文件仓库；WS `task` 消息下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例，缓存总量按 LRU 受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制。
 - 默认输出比对按逐行 token 比较：统一换行格式，按行、按单个空格拆 token，只忽略行尾空格与文末空行；行首/行中空格、Tab 和行数都敏感。题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定，0/1/2 的 stdout 作为该测试点的结果说明，exit 2 空输出为 `Presentation Error`。
@@ -210,7 +210,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 注册返回 `2008` | 同邮箱 60 秒冷却 / 每小时上限默认 5 次；按 `message` 提示用户等待 |
 | 本地开发不想配 SMTP | 设 `IOJ_EMAIL_CODE_ENABLED=false`，注册不再校验验证码 |
 | 登录/发码返回 `2010` | 图形验证码错误、过期、已使用或 purpose 不匹配；重新获取验证码 |
-| 获取图形验证码返回 `1006` | 单 IP 申请过于频繁；可调大 `IOJ_CAPTCHA_ISSUE_PER_MINUTE_PER_IP` / `IOJ_CAPTCHA_ISSUE_PER_HOUR_PER_IP` |
+| 获取图形验证码返回 `1006` | 同一 IP 距上次成功签发未满最小间隔（默认 2 秒，`LOGIN` / `EMAIL_SENDING` 共用）；按 `message` 中的等待秒数提示。可调大或关闭 `IOJ_CAPTCHA_RATE_LIMIT_ENABLED` / `IOJ_CAPTCHA_RATE_LIMIT_MIN_INTERVAL_SECONDS`（`<= 0` 关闭间隔检查）；共享 NAT 可适当调大间隔或关闭限流；限流状态在单实例内存，重启清零 |
 | 本地开发不想输入图形验证码 | 设 `IOJ_CAPTCHA_ENABLED=false` |
 | 启动报 `isolate binary is not executable` | 运行用户没有执行权限：`sudo usermod -aG isolate <user>` 后重新登录，确认 `isolate --version` 可用 |
 | `isolate --init` 报 `This box belongs to a different user` | box 编号被其他用户（常见 root）占用：换 `box-id-start`，或让原用户 `isolate --box-id=N --cleanup` |

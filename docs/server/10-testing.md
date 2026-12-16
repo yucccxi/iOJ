@@ -20,7 +20,7 @@
 
 设计原则：
 
-- **真实依赖优先**：HTTP、MySQL 和 Isolate 都走真实实现；外部邮件服务由进程内假 SMTP 代替，需要控制时间时直接修改数据库时间字段。
+- **真实依赖优先**：HTTP、MySQL 和 Isolate 都走真实实现；外部邮件服务由进程内假 SMTP 代替；数据库时间字段参与的过期/冷却逻辑可直接修改数据库时间字段，内存限流（如验证码/提交限流）不能用数据库时间控制。
 - **按用例隔离**：每个 server 使用独立数据库和随机端口；测试数据使用唯一后缀；只有断言全量计数的测试才主动清库。
 - **e2e 只在必要时使用**：大多数 API 和协议用例不需要 Isolate，只有带 `e2e` / `isolate` 标记的用例启动真实 Agent 和沙箱。
 - **失败可诊断**：server/agent 日志、临时配置和 testcase 根目录保留在 `.artifacts/<run-id>/`，排障时先看对应 `server.log` / `agent.log`。
@@ -70,7 +70,8 @@ server-tests/
 | 脚本 | 覆盖 |
 | --- | --- |
 | `api/test_api_flow.py` | 注册登录 → 建题/测试点 → 提交 → `PENDING` 的完整链路 |
-| `api/test_auth.py`、`test_jwt.py`、`test_captcha.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、图形/邮箱验证码、找回密码 |
+| `api/test_auth.py`、`test_jwt.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、邮箱验证码、找回密码 |
+| `api/test_captcha.py` | 图形验证码契约、登录/发码门禁、尝试次数/过期/消费；限流最小间隔拒绝及恢复、跨 purpose 共享、IP 隔离、拒绝请求不落库、关闭限流配置 |
 | `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_user_profile_lookup.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、公开用户资料查询、管理员、限额、权限矩阵、启动 |
 | `api/test_submission_rate_limit.py` | 提交最小间隔拒绝及恢复、被拒绝不延长冷却、用户隔离、管理员豁免、校验失败不计数、关闭配置 |
 | `api/test_submission_detail_public.py` | 未发布和已下架题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
@@ -90,7 +91,8 @@ server-tests/
 | `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；所有调用方看到相同消息；多条 AC case 都有 message |
 | `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
 | `judge/test_token_comparison_concurrency.py` | 并发提交下 token message 隔离；位于 `judge/`，标记 `stress` / `isolate` / `slow` |
-| `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_rate_limits.py`、`test_profile_lookup_concurrency.py` | 热点接口并发、提交突发、验证码限流并发、公开用户资料查询并发 |
+| `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_profile_lookup_concurrency.py` | 热点接口并发、提交突发、公开用户资料查询并发 |
+| `stress/test_rate_limits.py` | 图形验证码限流并发：同 IP 10 并发仅 1 个成功且数据库仅 1 条记录，不同 IP 10 并发全部成功 |
 | `stress/test_submission_rate_limit_stress.py` | 提交限流并发：同用户 50 并发仅 1 个成功且落库为 1，20 个不同用户并发独立成功，管理员 30 并发豁免，输出 p50/p95 |
 | `stress/test_public_submission_detail_stress.py` | 60 KB 代码、40 并发 × 5 轮匿名读取提交详情；校验内容、无 5xx，输出 p50/p95 |
 
@@ -213,6 +215,8 @@ uv run pytest -m 'not e2e and not stress'
 
 `support/server.py` 生成的测试 YAML 默认设置 `ioj.submission.rate-limit.enabled=false`，关闭提交限流，避免影响既有普通 API、e2e 和 `stress/test_submission_burst.py`（50 并发提交全部成功）；需要使用限流的场景通过 `ServerOptions.extra_yaml` 覆盖 `ioj.submission.rate-limit`。生产 `application.yaml` 默认仍为开启、间隔 5 秒。
 
+`support/server.py` 生成的测试 YAML 默认设置 `ioj.captcha.rate-limit.enabled=false`，关闭图形验证码限流，避免 `auth_server` 等 session 级共享 server 跨测试累积内存限流状态；需要使用图形验证码限流的场景通过 `ServerOptions.extra_yaml` 覆盖 `ioj.captcha.rate-limit`（如 `captcha_limit_server`）。生产 `application.yaml` 默认仍为开启、间隔 2 秒。
+
 `support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、WS 连接/重连/ack 超时和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录、`server_url` 和额外 YAML / 环境变量；`server_url` 不传时使用 `server.base_url`，慢下载 e2e 会把它指向 `ThrottleProxy.base_url`。
 
 心跳测试不依赖新的 session fixture；`test_task_heartbeat*.py` 在用例内通过 `server_factory` 创建专用 server，以便单独设置租约、心跳和 setup 上限参数。
@@ -225,7 +229,7 @@ uv run pytest -m 'not e2e and not stress'
 - 测试数据用 `support.factories.unique()` 加唯一后缀，避免不同用例互相干扰。
 - 只有断言全量计数、需要从空表开始时才使用 `clean_db`；它会 `TRUNCATE` 所有表并重新执行 `seed.sql`。
 - 需要特殊配置时用 `server_factory.start(ServerOptions(...))` 启动独立实例，不要修改全局 fixture 的数据库。
-- 需要控制时间时优先修改数据库时间字段（例如验证码的 `created_at` / `expires_at`），避免固定 `sleep`；等待异步状态用 `support.proc.wait_until` 或 `support.factories.wait_submission`。
+- 需要控制时间：数据库时间字段参与的过期/冷却逻辑（如邮箱验证码冷却、图形验证码 TTL）可直接修改数据库时间字段；图形验证码与提交限流状态在 JVM 内存中基于 `System.nanoTime()`，不能通过修改或清空数据库时间字段重置，限流测试需通过不同 `X-Forwarded-For` 区分 IP、配置较短的 `min-interval-seconds` 或真实等待最小间隔；等待异步状态用 `support.proc.wait_until` 或 `support.factories.wait_submission`。
 
 ### 5.3 邮件与验证码
 
@@ -233,7 +237,7 @@ uv run pytest -m 'not e2e and not stress'
 
 邮件相关测试也可以直接查询 `email_verification_codes` 表；`support/email_flow.py` 封装了发送验证码、读取验证码、清理重发冷却和插入已知验证码等常用操作。
 
-图形验证码测试使用 `support/captcha.py` 插入已知答案的挑战（默认 `ABCDE`），避免依赖图片识别；`issue_captcha()` 用于真实签发接口，`insert_captcha()` 用于构造登录、发信等正向路径。
+图形验证码测试使用 `support/captcha.py` 插入已知答案的挑战（默认 `ABCDE`），避免依赖图片识别；`issue_captcha()` 用于真实签发接口并支持 `headers` 参数（可通过 `X-Forwarded-For` 区分客户端 IP，便于隔离内存限流状态），`insert_captcha()` 用于构造登录、发信等正向路径。清空 `captcha_challenges` 表不会重置内存限流状态。
 
 ### 5.4 fixture 速查
 
@@ -244,12 +248,12 @@ uv run pytest -m 'not e2e and not stress'
 | `smtp_server` | session | 进程内假 SMTP |
 | `server_factory` | session | server 工厂，按需启动多个实例 |
 | `default_server` | session | 关闭图形/邮箱验证码和提交限流的通用 server |
-| `auth_server` | session | 打开图形/邮箱验证码和 OpenAPI，SMTP 指向假服务 |
+| `auth_server` | session | 打开图形/邮箱验证码（图形验证码限流默认关闭）和 OpenAPI，SMTP 指向假服务 |
 | `lease_server` | function | 初始租约 2 秒、扫描间隔 250 毫秒、最大 3 次尝试 |
 | `progress_server` | session | 5 秒初始租约、200 毫秒扫描、completed 保留 1 秒、清理间隔 100 毫秒 |
 | `limits_server` | session | 测试点 64 字节、代码 32 字符、测试点最多 2 个 |
 | `review_server` | session | 关闭自动发布，用于审核和可见性 |
-| `captcha_limit_server` | session | 图形验证码限额 2 次/分钟、100 次/小时 |
+| `captcha_limit_server` | session | 图形验证码功能与限流均开启，最小间隔 2 秒，独立数据库（图形验证码限流 API/压力用例） |
 | `submission_rate_limit_server` | session | 开启提交限流，最小间隔 2 秒，独立数据库（普通 API 限流用例） |
 | `submission_rate_limit_stress_server` | session | 开启提交限流，最小间隔 30 秒，独立数据库（提交限流压力用例） |
 | `stress_server` | function | 300 秒初始租约、30 秒扫描，供并发和压力用例使用 |
@@ -260,9 +264,9 @@ uv run pytest -m 'not e2e and not stress'
 | `db` | function | `default_server` 的数据库连接 |
 | `clean_db` | function | 清空所有表并重新导入 `seed.sql` |
 
-`auth_server` 的邮箱验证码配置为：重发间隔 1 秒、每小时最多 3 次、最多 3 次尝试、有效期 10 分钟；图形验证码限额为 100 次/分钟、1000 次/小时。需要其他配置时在 `ServerOptions.extra_yaml` 中覆盖 `ioj.*`。
+`auth_server` 的邮箱验证码配置为：重发间隔 1 秒、每小时最多 3 次、最多 3 次尝试、有效期 10 分钟；图形验证码已启用但限流继承测试 YAML 默认关闭。需要其他配置时在 `ServerOptions.extra_yaml` 中覆盖 `ioj.*`。
 
-`default_server` 关闭验证码和提交限流只影响测试 server；生产默认仍需要图形验证码且提交限流默认开启，`auth_server` 会显式打开验证码。
+`default_server` 关闭验证码和提交限流；测试 YAML 默认关闭提交与图形验证码限流，只影响测试 server。生产默认仍需要图形验证码，且提交限流（5 秒）与图形验证码限流（2 秒）默认开启；`auth_server` 会显式打开图形验证码功能，但不会打开图形验证码限流。
 
 ## 6. 测试标记
 
@@ -355,7 +359,7 @@ uv run pytest -m 'not e2e and not stress'
 
 `deploy-server.yml` 在 `main` 分支相关路径变化或手动触发时运行，先通过 `workflow_call` 调用 `backend-tests.yml`；`deploy` job 使用 `needs: test`，只有 `api`、`e2e`、`stress` 全部通过才会在部署机构建、替换 jar、重启 `ioj.service` 并做健康检查，失败时恢复上一版 jar。PR 和手动运行 `backend-tests.yml` 只跑测试，不部署。部署步骤和 Secrets 见 [部署与运维 §9.1](04-deployment.md#91-ci-部署)。
 
-> `stress/test_rate_limits.py` 是验证码签发限额的并发回归：10 个并发请求下，限额为 2 时只能成功签发 2 张，其余返回 `429` + `1006`。`CaptchaService.issue` 当前通过进程内按客户端 IP 分片的 `StripedLock` 串行化“检查计数 + 插入”，该保证以单服务器实例为前提；若后续改为事务或多实例部署，需要重新评估并发限额实现。不要通过放宽限额断言或移除 CI 用例来绕过失败。
+> `stress/test_rate_limits.py` 是验证码签发限流的并发回归：同 IP 10 个并发请求在最小间隔 2 秒下严格仅 1 个成功，其余返回 `429` + `1006`，数据库该 IP 仅 1 条记录；不同 IP 10 个并发请求全部成功。限流由 `CaptchaRateLimiter` 基于 `IntervalRateLimiter` 的进程内 `ConcurrentHashMap.compute` 单 key 原子检查保证，状态仅在单实例 JVM 内存中，重启清零、多实例不共享；不再使用 `StripedLock` 或数据库计数查询。不要通过放宽间隔/断言或移除 CI 用例来绕过失败。
 
 ## 9. 排障
 
