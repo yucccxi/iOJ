@@ -17,6 +17,12 @@ spring:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 5000
+  servlet:
+    multipart:
+# ZIP test case imports may be up to 1 GiB; the request limit adds room for multipart boundaries/headers.
+      max-file-size: 1GB
+      max-request-size: 1100MB
+      file-size-threshold: 0
   mail:
 # Registration verification mails. The default host does not resolve on purpose: a local run keeps
 # working, and a missing IOJ_MAIL_HOST shows up as a clear send failure instead of a silent connect.
@@ -74,7 +80,13 @@ ioj:
     auto-publish: ${IOJ_PROBLEM_AUTO_PUBLISH:true}
     max-testcases: ${IOJ_PROBLEM_MAX_TESTCASES:100}
 # Single test case input or output, in UTF-8 bytes. Override per deployment instead of editing this file.
-    max-testcase-bytes: ${IOJ_PROBLEM_MAX_TESTCASE_BYTES:4194304}
+    max-testcase-bytes: ${IOJ_PROBLEM_MAX_TESTCASE_BYTES:33554432}
+# ZIP archive upload limit, in bytes (compressed file size).
+    max-testcase-archive-bytes: ${IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES:1073741824}
+# Uncompressed testcases.json size limit inside the uploaded ZIP, in bytes.
+    max-testcase-json-bytes: ${IOJ_PROBLEM_MAX_TESTCASE_JSON_BYTES:1073741824}
+# Maximum ZIP import requests being parsed at the same time.
+    max-testcase-import-concurrency: ${IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY:2}
   submission:
 # Maximum source length per submission, in characters.
     max-code-length: ${IOJ_SUBMISSION_MAX_CODE_LENGTH:65536}

@@ -5,8 +5,10 @@ import me.iynotuo.judge.common.api.ApiResponse;
 import me.iynotuo.judge.problem.dto.TestcaseDetailVO;
 import me.iynotuo.judge.problem.dto.TestcaseRequest;
 import me.iynotuo.judge.problem.dto.TestcaseSummaryVO;
+import me.iynotuo.judge.problem.service.TestcaseArchiveService;
 import me.iynotuo.judge.problem.service.TestcaseService;
 import me.iynotuo.judge.security.LoginUser;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,7 +17,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -32,9 +36,12 @@ import java.util.List;
 public class ProblemTestcaseController {
 
     private final TestcaseService testcaseService;
+    private final TestcaseArchiveService testcaseArchiveService;
 
-    public ProblemTestcaseController(TestcaseService testcaseService) {
+    public ProblemTestcaseController(TestcaseService testcaseService,
+                                     TestcaseArchiveService testcaseArchiveService) {
         this.testcaseService = testcaseService;
+        this.testcaseArchiveService = testcaseArchiveService;
     }
 
     /**
@@ -99,6 +106,37 @@ public class ProblemTestcaseController {
                                                         @PathVariable Long problemId,
                                                         @Valid @RequestBody List<@Valid TestcaseRequest> requests) {
         return ApiResponse.ok(testcaseService.replace(current, problemId, requests));
+    }
+
+    /**
+     * Appends all test cases from an uploaded ZIP archive (a single {@code testcases.json} entry).
+     *
+     * @param current   the authenticated user, who must be the author or an administrator
+     * @param problemId problem id
+     * @param file      uploaded ZIP archive
+     * @return the complete updated testcase summary list
+     */
+    @PostMapping(value = "/archive", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<List<TestcaseSummaryVO>> appendArchive(@AuthenticationPrincipal LoginUser current,
+                                                               @PathVariable Long problemId,
+                                                               @RequestPart("file") MultipartFile file) {
+        return ApiResponse.ok(testcaseArchiveService.append(current, problemId, file));
+    }
+
+    /**
+     * Replaces all test cases of a problem from an uploaded ZIP archive (a single
+     * {@code testcases.json} entry).
+     *
+     * @param current   the authenticated user, who must be the author or an administrator
+     * @param problemId problem id
+     * @param file      uploaded ZIP archive
+     * @return the complete updated testcase summary list
+     */
+    @PutMapping(value = "/archive", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<List<TestcaseSummaryVO>> replaceArchive(@AuthenticationPrincipal LoginUser current,
+                                                                @PathVariable Long problemId,
+                                                                @RequestPart("file") MultipartFile file) {
+        return ApiResponse.ok(testcaseArchiveService.replace(current, problemId, file));
     }
 
     /**

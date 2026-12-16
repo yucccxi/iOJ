@@ -37,11 +37,14 @@ public class FileSystemTestcaseRepository implements TestcaseRepository {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private final Path root;
+    private final Path stagingRoot;
     private final TestcaseZipWriter zipWriter = new TestcaseZipWriter();
     private final ConcurrentHashMap<Long, ReentrantReadWriteLock> locks = new ConcurrentHashMap<>();
 
     public FileSystemTestcaseRepository(TestcaseRepositoryProperties properties) {
         this.root = Path.of(properties.getRoot()).toAbsolutePath().normalize();
+        this.stagingRoot = this.root.resolve(".staging");
+        TestcaseStaging.deleteRecursivelyQuietly(this.stagingRoot);
     }
 
     @Override
@@ -143,6 +146,128 @@ public class FileSystemTestcaseRepository implements TestcaseRepository {
         } finally {
             lock.unlock();
         }
+    }
+
+    @Override
+    public TestcaseStaging createStaging(long problemId) {
+        try {
+            Files.createDirectories(stagingRoot);
+            Path directory = stagingRoot.resolve(UUID.randomUUID().toString().replace("-", ""));
+            Files.createDirectory(directory);
+            return new TestcaseStaging(problemId, directory);
+        } catch (IOException ex) {
+            throw new TestcaseRepositoryException("创建测试用例 staging 目录失败", ex);
+        }
+    }
+
+    @Override
+    public List<TestcaseInfo> replaceStaged(long problemId, TestcaseStaging staging) {
+        if (staging.problemId() != problemId) {
+            throw new TestcaseRepositoryException("测试用例 staging 不属于该题目");
+        }
+        ReentrantReadWriteLock.WriteLock lock = lockFor(problemId).writeLock();
+        lock.lock();
+        try {
+            TestcaseManifest old = readManifest(problemId);
+            List<StagedTestcase> staged = staging.testcases();
+            List<TestcaseManifest.Entry> created = new ArrayList<>(staged.size());
+            List<Path> moved = new ArrayList<>(staged.size());
+            try {
+                Files.createDirectories(problemDir(problemId));
+                for (int i = 0; i < staged.size(); i++) {
+                    TestcaseManifest.Entry entry = toManifestEntry(staged.get(i), i + 1, created);
+                    Path target = bundlePath(problemId, entry.getBundle());
+                    moveNewBundle(staged.get(i).path(), target);
+                    moved.add(target);
+                    created.add(entry);
+                }
+                writeManifest(problemId, manifestOf(problemId, created));
+            } catch (IOException ex) {
+                moved.forEach(FileSystemTestcaseRepository::deleteQuietly);
+                throw new TestcaseRepositoryException("提交测试用例失败: problemId=" + problemId, ex);
+            } catch (RuntimeException ex) {
+                moved.forEach(FileSystemTestcaseRepository::deleteQuietly);
+                throw ex;
+            }
+
+            Set<String> currentBundles = created.stream()
+                    .map(TestcaseManifest.Entry::getBundle)
+                    .collect(Collectors.toSet());
+            old.getTestcases().stream()
+                    .filter(entry -> !currentBundles.contains(entry.getBundle()))
+                    .forEach(entry -> deleteQuietly(bundlePath(problemId, entry.getBundle())));
+            return created.stream().map(this::toInfo).toList();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public List<TestcaseInfo> appendStaged(long problemId, TestcaseStaging staging, int maxTestcases) {
+        if (staging.problemId() != problemId) {
+            throw new TestcaseRepositoryException("测试用例 staging 不属于该题目");
+        }
+        ReentrantReadWriteLock.WriteLock lock = lockFor(problemId).writeLock();
+        lock.lock();
+        try {
+            TestcaseManifest manifest = readManifest(problemId);
+            List<TestcaseManifest.Entry> existing = new ArrayList<>(manifest.getTestcases());
+            List<StagedTestcase> staged = staging.testcases();
+            if (staged.isEmpty()) {
+                return existing.stream().map(this::toInfo).toList();
+            }
+            if ((long) existing.size() + staged.size() > maxTestcases) {
+                throw new TestcaseLimitExceededException(problemId, maxTestcases);
+            }
+            int nextOrdinal = existing.stream()
+                    .mapToInt(TestcaseManifest.Entry::getOrdinal)
+                    .max()
+                    .orElse(0) + 1;
+            List<TestcaseManifest.Entry> all = new ArrayList<>(existing);
+            List<Path> moved = new ArrayList<>(staged.size());
+            try {
+                Files.createDirectories(problemDir(problemId));
+                for (StagedTestcase item : staged) {
+                    TestcaseManifest.Entry entry = toManifestEntry(item, nextOrdinal++, all);
+                    Path target = bundlePath(problemId, entry.getBundle());
+                    moveNewBundle(item.path(), target);
+                    moved.add(target);
+                    all.add(entry);
+                }
+                writeManifest(problemId, manifestOf(problemId, all));
+            } catch (IOException ex) {
+                moved.forEach(FileSystemTestcaseRepository::deleteQuietly);
+                throw new TestcaseRepositoryException("提交测试用例失败: problemId=" + problemId, ex);
+            } catch (RuntimeException ex) {
+                moved.forEach(FileSystemTestcaseRepository::deleteQuietly);
+                throw ex;
+            }
+            return all.stream().map(this::toInfo).toList();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private TestcaseManifest.Entry toManifestEntry(StagedTestcase staged,
+                                                   int ordinal,
+                                                   List<TestcaseManifest.Entry> existing) {
+        TestcaseManifest.Entry entry = new TestcaseManifest.Entry();
+        entry.setId(randomId(existing));
+        entry.setOrdinal(ordinal);
+        entry.setBundle(staged.bundle());
+        entry.setSha256(staged.sha256());
+        entry.setBundleSize(staged.bundleSize());
+        entry.setInputBytes(staged.inputBytes());
+        entry.setOutputBytes(staged.outputBytes());
+        entry.setCreatedAt(LocalDateTime.now().toString());
+        return entry;
+    }
+
+    private static void moveNewBundle(Path source, Path target) throws IOException {
+        if (Files.exists(target)) {
+            throw new TestcaseRepositoryException("测试用例 bundle 名称冲突: " + target);
+        }
+        moveAtomically(source, target);
     }
 
     @Override
@@ -369,7 +494,7 @@ public class FileSystemTestcaseRepository implements TestcaseRepository {
         return locks.computeIfAbsent(problemId, id -> new ReentrantReadWriteLock());
     }
 
-    private static String sha256(Path file) {
+    static String sha256(Path file) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (InputStream in = Files.newInputStream(file)) {

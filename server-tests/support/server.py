@@ -71,6 +71,9 @@ class ServerOptions:
     jwt_expiration: str = "7d"
     jwt_secret: str = settings.JWT_SECRET
     max_testcase_bytes: int | None = None
+    max_testcase_archive_bytes: int | None = None
+    max_testcase_json_bytes: int | None = None
+    max_testcase_import_concurrency: int | None = None
     max_code_length: int | None = None
     max_testcases: int | None = None
     extra_yaml: dict[str, Any] = field(default_factory=dict)
@@ -184,6 +187,14 @@ class Server:
         }
         if options.max_testcase_bytes is not None:
             config["ioj"]["problem"]["max-testcase-bytes"] = options.max_testcase_bytes
+        if options.max_testcase_archive_bytes is not None:
+            config["ioj"]["problem"]["max-testcase-archive-bytes"] = options.max_testcase_archive_bytes
+        if options.max_testcase_json_bytes is not None:
+            config["ioj"]["problem"]["max-testcase-json-bytes"] = options.max_testcase_json_bytes
+        if options.max_testcase_import_concurrency is not None:
+            config["ioj"]["problem"]["max-testcase-import-concurrency"] = (
+                options.max_testcase_import_concurrency
+            )
         if options.max_testcases is not None:
             config["ioj"]["problem"]["max-testcases"] = options.max_testcases
         if options.max_code_length is not None:

@@ -21,6 +21,12 @@ public interface TestcaseRepository {
 
     List<TestcaseInfo> replace(long problemId, List<TestcaseInput> testcases);
 
+    TestcaseStaging createStaging(long problemId);
+
+    List<TestcaseInfo> replaceStaged(long problemId, TestcaseStaging staging);
+
+    List<TestcaseInfo> appendStaged(long problemId, TestcaseStaging staging, int maxTestcases);
+
     void delete(long problemId, long testcaseId);
 
     int count(long problemId);

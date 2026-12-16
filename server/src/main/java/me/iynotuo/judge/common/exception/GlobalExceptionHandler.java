@@ -17,6 +17,9 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.stream.Collectors;
@@ -79,7 +82,23 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException ex) {
         return build(HttpStatus.UNSUPPORTED_MEDIA_TYPE, ErrorCode.BAD_REQUEST.code(),
-                "不支持的 Content-Type，请使用 application/json");
+                "不支持的 Content-Type");
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUploadSizeExceeded(MaxUploadSizeExceededException ex) {
+        return build(ErrorCode.BAD_REQUEST.status(), ErrorCode.BAD_REQUEST.code(),
+                "上传文件大小超过限制");
+    }
+
+    @ExceptionHandler({MultipartException.class, MissingServletRequestPartException.class})
+    public ResponseEntity<ApiResponse<Void>> handleMultipart(Exception ex) {
+        if (ex instanceof MissingServletRequestPartException) {
+            return build(ErrorCode.BAD_REQUEST.status(), ErrorCode.BAD_REQUEST.code(),
+                    "缺少上传文件部分 file");
+        }
+        return build(ErrorCode.BAD_REQUEST.status(), ErrorCode.BAD_REQUEST.code(),
+                "ZIP 上传请求格式不正确");
     }
 
     @ExceptionHandler(NoResourceFoundException.class)

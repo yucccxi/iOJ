@@ -1982,6 +1982,130 @@
         "tags" : [ "problem-testcase-controller" ]
       }
     },
+    "/api/v1/problems/{problemId}/testcases/archive" : {
+      "post" : {
+        "operationId" : "appendArchive",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "problemId",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "multipart/form-data" : {
+              "schema" : {
+                "type" : "object",
+                "properties" : {
+                  "file" : {
+                    "type" : "string",
+                    "format" : "binary"
+                  }
+                },
+                "required" : [ "file" ]
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseListTestcaseSummaryVO"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "properties" : {
+                    "code" : {
+                      "type" : "integer",
+                      "format" : "int32"
+                    },
+                    "message" : {
+                      "type" : "string"
+                    }
+                  },
+                  "required" : [ "code", "message" ]
+                }
+              }
+            },
+            "description" : "统一错误响应"
+          }
+        },
+        "tags" : [ "problem-testcase-controller" ]
+      },
+      "put" : {
+        "operationId" : "replaceArchive",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "problemId",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "multipart/form-data" : {
+              "schema" : {
+                "type" : "object",
+                "properties" : {
+                  "file" : {
+                    "type" : "string",
+                    "format" : "binary"
+                  }
+                },
+                "required" : [ "file" ]
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseListTestcaseSummaryVO"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "properties" : {
+                    "code" : {
+                      "type" : "integer",
+                      "format" : "int32"
+                    },
+                    "message" : {
+                      "type" : "string"
+                    }
+                  },
+                  "required" : [ "code", "message" ]
+                }
+              }
+            },
+            "description" : "统一错误响应"
+          }
+        },
+        "tags" : [ "problem-testcase-controller" ]
+      }
+    },
     "/api/v1/problems/{problemId}/testcases/{testcaseId}" : {
       "delete" : {
         "operationId" : "delete_4",
