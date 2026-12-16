@@ -88,10 +88,6 @@ def auth_server(server_factory: ServerFactory, smtp_server: FakeSmtp) -> Server:
                         "max-attempts": 3,
                         "ttl-minutes": 10,
                     },
-                    "captcha": {
-                        "issue-per-minute-per-ip": 100,
-                        "issue-per-hour-per-ip": 1000,
-                    },
                 }
             },
         )
@@ -159,8 +155,10 @@ def captcha_limit_server(server_factory: ServerFactory) -> Server:
             extra_yaml={
                 "ioj": {
                     "captcha": {
-                        "issue-per-minute-per-ip": 2,
-                        "issue-per-hour-per-ip": 100,
+                        "rate-limit": {
+                            "enabled": True,
+                            "min-interval-seconds": 2,
+                        }
                     }
                 }
             },

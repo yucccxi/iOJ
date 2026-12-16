@@ -152,8 +152,7 @@ class Server:
                     "ttl-seconds": 120,
                     "max-attempts": 3,
                     "code-length": 5,
-                    "issue-per-minute-per-ip": 60,
-                    "issue-per-hour-per-ip": 600,
+                    "rate-limit": {"enabled": False},
                 },
                 "email-code": {
                     "enabled": options.email,

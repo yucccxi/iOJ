@@ -45,8 +45,8 @@ def insert_captcha(
     return captcha_id
 
 
-def issue_captcha(api, purpose: str = "LOGIN"):
-    return api.post("/api/v1/captcha", json={"purpose": purpose})
+def issue_captcha(api, purpose: str = "LOGIN", *, headers: dict[str, str] | None = None):
+    return api.post("/api/v1/captcha", json={"purpose": purpose}, headers=headers)
 
 
 def captcha_fields(captcha_id: str, code: str = "ABCDE") -> dict[str, str]:

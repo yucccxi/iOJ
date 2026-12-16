@@ -88,9 +88,10 @@ ioj:
     ttl-seconds: ${IOJ_CAPTCHA_TTL_SECONDS:120}
     max-attempts: ${IOJ_CAPTCHA_MAX_ATTEMPTS:3}
     code-length: ${IOJ_CAPTCHA_CODE_LENGTH:5}
-# Per-IP issuance limits; raise these if many users share one campus NAT address.
-    issue-per-minute-per-ip: ${IOJ_CAPTCHA_ISSUE_PER_MINUTE_PER_IP:60}
-    issue-per-hour-per-ip: ${IOJ_CAPTCHA_ISSUE_PER_HOUR_PER_IP:600}
+# Per-IP minimum interval between two successful issuances; raise or disable for shared campus NAT.
+    rate-limit:
+      enabled: ${IOJ_CAPTCHA_RATE_LIMIT_ENABLED:true}
+      min-interval-seconds: ${IOJ_CAPTCHA_RATE_LIMIT_MIN_INTERVAL_SECONDS:2}
     cleanup-retention-hours: ${IOJ_CAPTCHA_CLEANUP_RETENTION_HOURS:24}
   email-code:
 # Registration and password reset require a code mailed to the address. Set to false to allow

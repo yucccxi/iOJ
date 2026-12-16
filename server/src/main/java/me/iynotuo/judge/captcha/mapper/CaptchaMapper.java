@@ -7,7 +7,7 @@ import org.apache.ibatis.annotations.Param;
 import java.time.LocalDateTime;
 
 /**
- * CAPTCHA challenge storage and the small counters used by per-IP issuance limiting.
+ * CAPTCHA challenge storage.
  */
 @Mapper
 public interface CaptchaMapper {
@@ -15,11 +15,6 @@ public interface CaptchaMapper {
     int insert(CaptchaChallenge challenge);
 
     CaptchaChallenge findById(@Param("id") String id);
-
-    /**
-     * Number of challenges issued to one IP since the given instant.
-     */
-    int countByIpSince(@Param("clientIp") String clientIp, @Param("since") LocalDateTime since);
 
     /**
      * Increments the wrong-answer counter. When {@code invalidatedAt} is non-null the challenge is

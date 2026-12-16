@@ -16,13 +16,6 @@
         WHERE id = #{id}
     </select>
 
-    <select id="countByIpSince" resultType="int">
-        SELECT COUNT(*)
-        FROM captcha_challenges
-        WHERE client_ip = #{clientIp}
-          AND created_at &gt;= #{since}
-    </select>
-
     <update id="incrementAttempts">
         UPDATE captcha_challenges
         SET attempts = attempts + 1,

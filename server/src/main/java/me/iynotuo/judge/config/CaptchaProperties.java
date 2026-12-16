@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * Image CAPTCHA settings. Challenge answers are never stored in configuration; only lifetime,
- * attempt limit, image length and per-IP issuance limits live here.
+ * attempt limit, image length and cleanup retention live here.
  */
 @ConfigurationProperties(prefix = "ioj.captcha")
 public class CaptchaProperties {
@@ -28,16 +28,6 @@ public class CaptchaProperties {
      * Number of characters rendered in one image.
      */
     private int codeLength = 5;
-
-    /**
-     * Per-IP issuance limit in a one-minute window.
-     */
-    private int issuePerMinutePerIp = 60;
-
-    /**
-     * Per-IP issuance limit in a one-hour window.
-     */
-    private int issuePerHourPerIp = 600;
 
     /**
      * Expired challenges are kept this long for diagnostics and rate-limit windows.
@@ -74,22 +64,6 @@ public class CaptchaProperties {
 
     public void setCodeLength(int codeLength) {
         this.codeLength = codeLength;
-    }
-
-    public int getIssuePerMinutePerIp() {
-        return issuePerMinutePerIp;
-    }
-
-    public void setIssuePerMinutePerIp(int issuePerMinutePerIp) {
-        this.issuePerMinutePerIp = issuePerMinutePerIp;
-    }
-
-    public int getIssuePerHourPerIp() {
-        return issuePerHourPerIp;
-    }
-
-    public void setIssuePerHourPerIp(int issuePerHourPerIp) {
-        this.issuePerHourPerIp = issuePerHourPerIp;
     }
 
     public int getCleanupRetentionHours() {

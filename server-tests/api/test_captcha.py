@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import time
 from datetime import timedelta
 
 import pytest
@@ -8,6 +10,17 @@ from support import settings
 from support.captcha import insert_captcha, issue_captcha
 from support.email_flow import register_with_email
 from support.factories import unique
+
+CAPTCHA_RATE_LIMIT_MESSAGE = re.compile(r"图形验证码获取过于频繁，请 (\d+) 秒后再试")
+
+
+def _assert_captcha_rate_limited(response) -> int:
+    response.assert_error(1006, status=429)
+    match = CAPTCHA_RATE_LIMIT_MESSAGE.fullmatch(response.message or "")
+    assert match is not None, response.describe()
+    wait_seconds = int(match.group(1))
+    assert 1 <= wait_seconds <= 2, response.describe()
+    return wait_seconds
 
 
 @pytest.mark.api
@@ -131,10 +144,37 @@ def test_captcha_attempt_limit_expiry_and_consumed(auth_server, smtp_server):
 @pytest.mark.api
 def test_captcha_rate_limit(captcha_limit_server):
     api = captcha_limit_server.api()
-    captcha_limit_server.db.execute("DELETE FROM captcha_challenges")
-    assert issue_captcha(api, "LOGIN").code == 0
-    assert issue_captcha(api, "LOGIN").code == 0
-    issue_captcha(api, "LOGIN").assert_error(1006, status=429)
+    headers = {"X-Forwarded-For": "203.0.113.41"}
+    other_headers = {"X-Forwarded-For": "203.0.113.42"}
+
+    issue_captcha(api, "LOGIN", headers=headers).assert_ok()
+    accepted_at = time.monotonic()
+
+    # The interval is shared by all CAPTCHA purposes, and rejected requests issue no challenge.
+    _assert_captcha_rate_limited(issue_captcha(api, "EMAIL_SENDING", headers=headers))
+    rows = captcha_limit_server.db.scalar(
+        "SELECT COUNT(*) FROM captcha_challenges WHERE client_ip = %s",
+        ("203.0.113.41",),
+    )
+    assert rows == 1
+
+    # A different IP has an independent interval.
+    issue_captcha(api, "LOGIN", headers=other_headers).assert_ok()
+
+    # A rejected retry part-way through must not extend the cooldown.
+    time.sleep(max(0.0, accepted_at + 1.0 - time.monotonic()))
+    _assert_captcha_rate_limited(issue_captcha(api, "LOGIN", headers=headers))
+
+    time.sleep(max(0.0, accepted_at + 2.3 - time.monotonic()))
+    issue_captcha(api, "LOGIN", headers=headers).assert_ok()
+
+
+@pytest.mark.api
+def test_captcha_rate_limit_disabled(auth_server):
+    api = auth_server.api()
+    headers = {"X-Forwarded-For": "203.0.113.50"}
+    for _ in range(3):
+        issue_captcha(api, "LOGIN", headers=headers).assert_ok()
 
 
 @pytest.mark.api
