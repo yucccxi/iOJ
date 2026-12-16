@@ -420,9 +420,11 @@
 | 403 | `1003` | 已登录但不是该题作者，也不是管理员 |
 | 404 | `3001` | `problemId` 对应的题目不存在 |
 | 404 | `3004` | `testcaseId` 不存在或不属于该 `problemId` |
-| 400 | `3005` | 单题测试数据数量超过上限（默认 100 条） |
-| 400 | `1000` | 单条 `input`/`output` 的 UTF-8 字节数超过上限（默认 4 MiB）；路径参数不是整数 |
-| 400 | `1001` | 缺少 `input` / `output` |
+| 400 | `3005` | 单题测试数据数量超过上限（默认 100 条，由 `ioj.problem.max-testcases` 配置） |
+| 400 | `1000` | 单条 `input`/`output` 的 UTF-8 字节数超过上限（默认 32 MiB，由 `ioj.problem.max-testcase-bytes` 配置）；路径参数不是整数 |
+| 400 | `1001` | 元素缺少 `input` / `output` 或值为 `null` |
+
+> JSON 接口与 ZIP 导入接口的额外失败情况分别见 7.3、7.4 和 7.5、7.6；ZIP 导入的默认大小、数量和并发限制见 [部署与运维 §3.1](../../server/04-deployment.md#31-主服务器环境变量)。
 
 ### 7.1 测试数据列表
 
@@ -555,7 +557,135 @@
 | 400 | `3005` | 数量超过 `ioj.problem.max-testcases` 上限 |
 | 401 / 403 / 404 | `1002` / `1003` / `3001` | 未登录 / 非作者或管理员 / 题目不存在 |
 
-### 7.5 删除一条测试数据
+### 7.5 追加测试数据（ZIP 包）
+
+`POST /api/v1/problems/{problemId}/testcases/archive` ｜ 作者/管理员
+
+用 ZIP 压缩包批量追加测试数据，保留题目原有测试数据及其 `id`/`ordinal`。同步解析并提交，成功与否都以统一信封返回。
+
+**请求**
+
+`Content-Type: multipart/form-data`，文件部分名为 `file`，请求体不是 JSON。建议 `file` 部分的 `Content-Type` 为 `application/zip`；服务端按字节解析 ZIP，不依赖该部分声明的类型。
+
+| 请求部分 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `file` | binary | 是 | ZIP 压缩包，必须符合下方的 ZIP 与 `testcases.json` 约束 |
+
+```http
+POST /api/v1/problems/123/testcases/archive
+Content-Type: multipart/form-data; boundary=----ioj-boundary
+Authorization: Bearer <token>
+
+------ioj-boundary
+Content-Disposition: form-data; name="file"; filename="testcases.zip"
+Content-Type: application/zip
+
+<ZIP 二进制数据>
+------ioj-boundary--
+```
+
+**ZIP 与 `testcases.json` 约束**
+
+- ZIP 根目录必须且只能有一个名为 `testcases.json` 的文件条目；拒绝额外条目、目录项、`./testcases.json`、子目录中的 `testcases.json`、重名或重复条目（包括 `.DS_Store`、`__MACOSX/`）。
+- 拒绝空 ZIP、非 ZIP、损坏/截断/CRC 不匹配/加密条目以及缺少有效 EOCD 的文件。
+- ZIP 压缩包实际字节数不得超过 `ioj.problem.max-testcase-archive-bytes`（默认 1 GiB，`1073741824` 字节）；`testcases.json` 解压后的实际字节数不得超过 `ioj.problem.max-testcase-json-bytes`（默认 1 GiB，`1073741824` 字节），不能只信任 ZIP 头声明的大小。
+- `testcases.json` 必须是 UTF-8 编码，允许文件开头带 UTF-8 BOM，拒绝非法 UTF-8 序列。
+- 顶层必须是 JSON 数组，空数组 `[]` 合法；每个元素必须是 JSON 对象。
+- 每个元素的 `input` 和 `output` 都必须存在且为非 `null` 的 JSON 字符串，可为空字符串；字段顺序任意（`output` 可在 `input` 前），未知字段忽略；同一元素内重复出现 `input` 或 `output` 字段返回 `1001`。
+- 单条 `input`/`output` 按解码后的 UTF-8 字节数分别检查，不得超过 `ioj.problem.max-testcase-bytes`（默认 32 MiB，`33554432` 字节）。
+- `testcases.json` 为空、非法 UTF-8、JSON 语法错误（如尾随逗号、注释、数组后多余内容）、顶层不是数组、元素不是对象、字段类型不是字符串等返回 `400` + `1000`。
+- 追加后的测试点总数不得超过 `ioj.problem.max-testcases`（默认 100 条），超过返回 `400` + `3005`。
+
+**成功响应**
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": [
+    {
+      "id": 482910375621,
+      "ordinal": 1,
+      "inputBytes": 4,
+      "outputBytes": 2,
+      "createdAt": "2026-10-30T11:18:05"
+    },
+    {
+      "id": 730192846554,
+      "ordinal": 2,
+      "inputBytes": 8,
+      "outputBytes": 3,
+      "createdAt": "2026-10-30T11:20:00"
+    }
+  ]
+}
+```
+
+`data` 为提交后该题全部测试点的完整摘要快照，按 `ordinal` 升序，字段含义同 7.1（不返回测试点内容）。`POST` 追加保留已有条目的 `id`/`ordinal`/`createdAt`，新条目从当前最大 `ordinal + 1` 开始分配（保留删除造成的空位）；上传空数组 `[]` 是无操作，返回当前摘要列表。
+
+**失败情况**
+
+| HTTP | 错误码 | 触发条件 |
+| --- | --- | --- |
+| 400 | `1000` | 缺少或空的 `file` 部分；ZIP 为空/损坏/加密/截断/CRC 错误/包含额外条目或目录/重复条目；ZIP、`testcases.json` 解压后或单条 `input`/`output` 超过大小上限；`testcases.json` 为空或不是合法 UTF-8；JSON 语法错误、尾随逗号、注释、数组后多余内容、顶层不是数组、元素不是对象、字段类型不是字符串；路径参数非整数；multipart 解析失败或上传超过 Spring multipart 限制 |
+| 400 | `1001` | 元素缺少 `input` 或 `output`、值为 `null`、`input`/`output` 字段重复 |
+| 400 | `3005` | 追加后的测试点总数超过 `ioj.problem.max-testcases` |
+| 401 | `1002` | 未登录或 token 失效 |
+| 403 | `1003` | 已登录但不是题目作者，也不是管理员 |
+| 404 | `3001` | 题目不存在 |
+| 415 | `1000` | `Content-Type` 不是 `multipart/form-data` |
+| 405 | `1000` | 请求方法不支持 |
+
+**行为说明**
+
+- 同步解析并提交，不产生异步任务；全部校验成功后才会写入测试点。任一校验或提交失败都不会改变原有测试点，失败/完成后 staging 文件会被清理。
+- 解析阶段不持有题目写锁；提交阶段在题目写锁内重新检查数量上限、分配 `ordinal` 和去重后的随机正 `Long` `id`、移动 bundle 并原子替换 `manifest.json`。同一题目的导入提交由写锁串行化：并发 `POST` 追加不丢数据，并发 `PUT` 后提交者覆盖先提交者（最后写入生效）。
+- 并发导入由 `ioj.problem.max-testcase-import-concurrency`（默认 2）限制；超出同时解析上限的请求等待许可，不返回 `429`。
+- 不幂等：重复 `POST` 会重复追加测试点；网络超时后重试前应先通过 `GET /testcases` 确认。
+- 原有 JSON 的 `POST` / `PUT /testcases` 接口行为不变。
+- 若部署在反向代理之后，代理请求体上限或超时不足时可能先返回没有统一信封的 `413` 或代理错误，见 [部署与运维 §5](../../server/04-deployment.md#5-nginx-反向代理)。
+
+### 7.6 覆盖全部测试数据（ZIP 包）
+
+`PUT /api/v1/problems/{problemId}/testcases/archive` ｜ 作者/管理员
+
+用 ZIP 压缩包全量替换该题测试数据。请求格式、ZIP 与 `testcases.json` 校验规则、大小限制和同步/原子提交行为与 7.5 相同（`Content-Type: multipart/form-data`，文件部分名为 `file`），区别在于替换语义。
+
+**请求**
+
+```http
+PUT /api/v1/problems/123/testcases/archive
+Content-Type: multipart/form-data; boundary=----ioj-boundary
+Authorization: Bearer <token>
+
+------ioj-boundary
+Content-Disposition: form-data; name="file"; filename="testcases.zip"
+Content-Type: application/zip
+
+<ZIP 二进制数据>
+------ioj-boundary--
+```
+
+**成功响应**
+
+`200` + 统一信封，`data` 为替换后该题全部测试点摘要列表，按 `ordinal` 升序，字段含义同 7.1；示例同 7.5。替换会删除原有测试点及其旧 bundle，为每条新数据重新生成 `id`、bundle 和 `createdAt`，`ordinal` 重置为 `1..N`。
+
+**空数组语义**
+
+- 上传 `[]` 会清空该题全部测试点，返回 `data: []`；之后提交代码或上架校验沿用原有 `3003` 逻辑。
+- 替换后的数量同样受 `ioj.problem.max-testcases`（默认 100 条）限制，超过返回 `400` + `3005`。
+
+**失败情况**
+
+与 7.5 相同；包括 `400` + `1000`（ZIP/JSON/大小/格式错误）、`400` + `1001`（字段缺失、`null` 或重复）、`400` + `3005`（替换后数量超过 `ioj.problem.max-testcases`）、`401` + `1002`、`403` + `1003`、`404` + `3001`、`415` + `1000`（非 multipart）和 `405` + `1000`（方法不支持）。
+
+**行为说明**
+
+- 同步解析并原子提交：解析阶段不持有题目写锁，全部校验通过后在题目写锁内移动新 bundle 并原子替换 `manifest.json`，再删除旧 bundle；失败时原测试数据保持不变并清理 staging。
+- 并发 `PUT` 后提交者覆盖先提交者（最后写入生效）；导入并发限制、staging 清理、代理 `413` 提示和不修改原有 JSON 接口的说明同 7.5。
+- 每次 `PUT` 都会替换全部测试点并重新生成 `id`、bundle 和 `createdAt`，不能把“内容相同”作为幂等重试依据；网络超时后重试前应先查询确认。
+
+### 7.7 删除一条测试数据
 
 `DELETE /api/v1/problems/{problemId}/testcases/{testcaseId}` ｜ 作者/管理员
 

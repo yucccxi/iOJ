@@ -42,8 +42,12 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
         ├── config           SecurityConfig / ServerJudgeProperties / *Properties
         ├── security         JwtTokenProvider / JwtAuthenticationFilter / JudgeKeyAuthenticationFilter / LoginUser / Rest*Handler
         ├── user             entity / mapper / service / controller / dto / mail
-        ├── problem          entity / mapper / service / controller / dto
-        ├── testcase         TestcaseRepository / FileSystemTestcaseRepository / manifest / ZIP
+        ├── problem          entity / mapper / service / controller / dto（TestcaseArchiveService 编排 ZIP 导入）
+        ├── testcase/        文件仓库与 ZIP 批量导入
+        │   ├── archive      TestcaseArchiveParser（ZIP/JSON 流式解析）
+        │   ├── bundle       TestcaseZipReader / TestcaseZipWriter / StagedTestcaseWriter / StagedTestcase
+        │   ├── model        TestcaseBundle / TestcaseContent / TestcaseInfo / TestcaseInput / TestcaseManifest / TestcaseRef
+        │   └── repository   TestcaseRepository / FileSystemTestcaseRepository / TestcaseRepositoryProperties / TestcaseStaging 及异常
         ├── submission       entity / mapper / service / controller / dto
         └── judge            JudgeTaskService / JudgeResultService / JudgeKeyService / JudgeNodeService
             └── ws           JudgeWebSocketConfig / JudgeWebSocketHandler / JudgeSessionRegistry
@@ -213,7 +217,7 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 
 | 主题 | 说明 |
 | --- | --- |
-| Jackson 3 | Boot 4 默认使用 Jackson 3（包名 `tools.jackson.*`）。DTO 用 record 即可；`JsonNode.asString()` 替代了 `asText()` |
+| Jackson 3 | Boot 4 默认使用 Jackson 3（包名 `tools.jackson.*`）。DTO 用 record 即可；`JsonNode.asString()` 替代了 `asText()`。`TestcaseArchiveParser` 使用流式 `JsonParser` + `StreamReadConstraints`（最大嵌套深度 16、字符串长度受 `max-testcase-bytes` 约束）解析大测试数据 JSON，不要改成一次性读取整个 ZIP/JSON 到内存 |
 | jjwt | `jjwt-jackson` 依赖 Jackson 2（`com.fasterxml.*`），与 Jackson 3 共存无冲突，只用于 JWT 内部序列化 |
 | Spring Security 7 | 无 `WebSecurityConfigurerAdapter`；用 `SecurityFilterChain` Bean。没有配 `UserDetailsService`，因此在 `ServerApplication` 里排除了 `UserDetailsServiceAutoConfiguration`，避免启动时打印随机密码 |
 | 枚举写入数据库 | MyBatis 默认 `EnumTypeHandler` 存 `name()`，读取按名字映射，所以枚举改名等于要重建数据，**不得随意重命名** |

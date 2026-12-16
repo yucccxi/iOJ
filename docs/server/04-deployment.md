@@ -13,7 +13,7 @@
 | Maven | 3.9+（或用仓库自带 `./mvnw`） | 构建 |
 | 判题工具链 | `g++`（C++17）、`gcc`（C11）、`python3` | **仅判题机**按需要的语言安装 |
 | 判题沙箱 | Isolate | **仅判题机，必需**：`isolate.service` 运行中，Agent 用户可执行 `/usr/bin/isolate`；Agent 没有无沙箱回退 |
-| 主服务器磁盘 | 持久化磁盘 | testcase 文件仓库默认 `./data/testcases`；生产建议使用独立分区/磁盘并纳入备份 |
+| 主服务器磁盘 | 持久化磁盘 | testcase 文件仓库默认 `./data/testcases`；ZIP 上传临时文件（默认单次最多 1 GiB）、staging 和替换期间旧 bundle 共存需要额外磁盘；生产建议使用独立分区/磁盘并纳入备份 |
 | 系统 | Linux | 主服务器可用 Linux；判题机依赖 cgroup v2、`/bin/bash` |
 
 ```bash
@@ -67,7 +67,10 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_CORS_ORIGINS` | string | 否 | `http://localhost:5173` | 允许的前端来源，多个用逗号分隔 |
 | `IOJ_PROBLEM_AUTO_PUBLISH` | boolean | 否 | `true` | 普通用户上传题目是否直接发布；对外开放注册时建议设为 `false` |
 | `IOJ_PROBLEM_MAX_TESTCASES` | integer | 否 | `100` | 单题测试点数量上限 |
-| `IOJ_PROBLEM_MAX_TESTCASE_BYTES` | integer | 否 | `4194304` | 单条测试点 `input`/`output` 各自的 UTF-8 字节上限 |
+| `IOJ_PROBLEM_MAX_TESTCASE_BYTES` | integer | 否 | `33554432` | 单条测试点 `input`/`output` 各自的 UTF-8 字节上限（默认 32 MiB） |
+| `IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES` | integer | 否 | `1073741824` | 上传测试数据 ZIP 压缩包（multipart `file` 部分）的实际字节上限（默认 1 GiB） |
+| `IOJ_PROBLEM_MAX_TESTCASE_JSON_BYTES` | integer | 否 | `1073741824` | ZIP 内 `testcases.json` 解压后的实际字节上限（默认 1 GiB） |
+| `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY` | integer | 否 | `2` | 同时解析的 ZIP 测试数据导入请求数上限；小于 1 时按 1 处理；在单实例内存中生效 |
 | `IOJ_TESTCASE_ROOT` | string | 否 | `./data/testcases` | testcase 文件仓库根目录；生产必须指向持久化磁盘，建议使用绝对路径 |
 | `IOJ_SUBMISSION_MAX_CODE_LENGTH` | integer | 否 | `65536` | 单次提交代码字符数上限 |
 | `IOJ_SUBMISSION_RATE_LIMIT_ENABLED` | boolean | 否 | `true` | 是否启用提交接口用户级最小间隔限流；`false` 时所有用户直接放行且不写内存状态 |
@@ -121,6 +124,14 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 `ioj.submission.rate-limit.cleanup-interval-ms` 是 Spring 配置键（默认 `600000` ms），控制提交限流过期内存条目的清理间隔；`application.yaml` 未提供对应的环境变量占位符，可通过启动参数覆盖。清理只遍历内存、不访问数据库。
 
 `ioj.captcha.rate-limit.cleanup-interval-ms` 是 Spring 配置键（默认 `600000` ms），控制图形验证码限流过期内存条目的清理间隔；`application.yaml` 未提供对应的环境变量占位符，可通过启动参数覆盖。清理只遍历内存、不访问数据库。
+
+测试数据 ZIP 导入相关配置说明：
+
+- `server/src/main/resources/application.yaml` 设置 Spring multipart 键 `spring.servlet.multipart.max-file-size: 1GB`、`max-request-size: 1100MB`、`file-size-threshold: 0`。这些是 YAML 键，不是 `IOJ_*` 环境变量；上传文件会落到 Servlet 容器临时目录而不是常驻堆内存。
+- 应用层按 `IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES`（默认 1 GiB）精确检查 ZIP 文件部分；如果调大该值超过 1 GiB，必须同时覆盖 Spring multipart 上限（通过 Spring 配置/启动参数或对应环境变量），否则请求会在进入业务校验前被拦截。
+- 应用层超限、缺少 `file` 部分或 multipart 解析异常会转换为统一信封 `400` + `1000`（Spring multipart 超限的提示为“上传文件大小超过限制”）；Nginx 先超限时返回没有统一信封的 `413`。
+- 默认 32 MiB 字段上限与 `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY` 共同影响 JVM 堆峰值：每个并发解析的单个字符串字段可能占用最多约 `max-testcase-bytes` 的瞬时内存；生产需按实际配置评估 `-Xmx`，必要时降低导入并发。
+- 上传临时文件和 staging 的磁盘要求见 §7。
 
 `ioj.judge.languages` 不是单个环境变量，而是在 `server/src/main/resources/application.yaml` 中按语言配置的命令快照；修改后重启 server。Agent 只在进程启动时拉取一次 `/config`：命令快照变化会随下一次 WS `task.languageConfig` 生效，语言集合变化必须逐台重启 Agent。
 
@@ -295,6 +306,8 @@ sudo journalctl -u ioj -f
 
 > 主服务器不需要安装 Isolate，也不需要配置判题并发；判题能力来自 Agent。
 
+> systemd 示例的 `-Xmx512m` 只是基础配置。启用 32 MiB 默认字段上限和 ZIP 批量导入后，应按 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`、`IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY` 和实际并发评估堆大小，避免大字符串字段解析导致 OOM；上传临时文件由 Servlet 容器临时目录承载，也要确认该目录所在磁盘有足够空间。
+
 ### 4.2 判题 Agent 部署
 
 判题机安装 Isolate 和工具链后，部署 `judge-agent.jar`：
@@ -375,14 +388,15 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        client_max_body_size 16m;     # 单条测试点默认 4 MiB；批量上传请按总量再调大
-        proxy_read_timeout 60s;
+        client_max_body_size 1100m;   # 允许 1 GiB 测试数据 ZIP 加 multipart 开销；按实际上限调整
+        proxy_read_timeout 300s;      # 大文件上传和解析耗时较长，按网络与磁盘调整
     }
 }
 ```
 
 注意：
 
+- 大文件 ZIP 上传还需保证代理超时足够（`proxy_read_timeout`，必要时调整 `proxy_send_timeout` 和 `client_body_timeout`），并为 Nginx 请求体缓冲临时目录预留磁盘空间；Nginx 超过 `client_max_body_size` 时会先返回没有统一信封的 `413`。
 - **不得给公网 Nginx 增加 `location /internal/`**。判题 Agent 必须通过内网地址访问主服务器（例如 `http://<server-ip>:8080`），或者单独开一个只允许判题网段的内部 server block。若必须经 Nginx 转发，必须限制来源 IP：
 
   ```nginx
@@ -432,7 +446,7 @@ flowchart LR
 注意：
 
 - 主服务器只负责任务调度和结果落库，不加载 Isolate，也不执行用户代码。
-- **主服务器必须单实例运行**：WS session、内存租约、pending queue、普通用户提交限流状态和图形验证码申请限流状态不共享；两类限流状态重启清零，多实例部署会各自独立计数。多实例需要粘性会话、共享队列和分布式锁，当前未实现。
+- **主服务器必须单实例运行**：WS session、内存租约、pending queue、普通用户提交限流状态、图形验证码申请限流状态和 ZIP 导入解析并发信号量不共享；两类限流状态重启清零，多实例部署会各自独立计数。多实例需要粘性会话、共享队列和分布式锁，当前未实现。
 - Agent 不需要对外开放端口，只需要能出站访问主服务器的 HTTP 与 WS。
 - 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
 - 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；首个 `case_progress` 前 Agent 可发 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 的进度租约接管。WS 断线/连接层心跳超时会立即重排该连接的任务，不等租约到期。
@@ -462,7 +476,11 @@ sudo systemctl start ioj
 
 > 数据库和 testcase 目录必须来自同一时点；只恢复其中一个会造成题目元数据与测试数据错配。备份期间最好停止 server 或避免 testcase 写操作。
 
-testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 的用户访问（例如 `/var/lib/ioj/testcases`，属主 `ioj:ioj`、权限 `0700`）。单题上限约为 `IOJ_PROBLEM_MAX_TESTCASES × 2 × IOJ_PROBLEM_MAX_TESTCASE_BYTES`（input/output 各一份），再为 ZIP 开销、历史备份和其他题目预留空间，并监控 `du -sh "${IOJ_TESTCASE_ROOT}"`。
+testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 的用户访问（例如 `/var/lib/ioj/testcases`，属主 `ioj:ioj`、权限 `0700`）。单题上限约为 `IOJ_PROBLEM_MAX_TESTCASES × 2 × IOJ_PROBLEM_MAX_TESTCASE_BYTES`（input/output 各一份；按默认值 `100 × 2 × 32 MiB ≈ 6.4 GiB`，再加 ZIP 开销），另需为历史备份和其他题目预留空间，并监控 `du -sh "${IOJ_TESTCASE_ROOT}"`。ZIP 批量导入还会产生以下额外磁盘占用：
+
+- 上传临时文件：`spring.servlet.multipart.file-size-threshold: 0` 使每个上传请求先写入 Servlet 容器临时目录，单个文件最多可达 `IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES`（默认 1 GiB），并发上传请求可能叠加；需为临时目录预留空间并确认其位于可用磁盘。
+- staging 目录：解析阶段在 `${IOJ_TESTCASE_ROOT}/.staging/<uuid>/` 生成新 bundle，失败或完成后清理，异常退出残留会在下次启动时清理；替换提交时新 bundle 与旧 bundle 在 manifest 切换前同时存在，磁盘峰值约为新旧数据之和。
+- 导入并发受 `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY`（默认 2）限制，容量规划应按“上传临时文件 + staging + 旧数据 + 新数据”的峰值预留余量。
 
 ## 8. 日志与监控
 
@@ -473,7 +491,8 @@ testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 
   - 卡住的提交：`SELECT COUNT(*) FROM submissions WHERE status='JUDGING'`；租约在内存，无法用 SQL 直接查，需结合节点状态和 Agent 日志
   - 判题失败率：`SELECT status, COUNT(*) FROM submissions GROUP BY status`
   - 在线节点：`SELECT COUNT(*) FROM judge_nodes WHERE status='ONLINE'`
-  - 主服务器 testcase 磁盘：`du -sh "${IOJ_TESTCASE_ROOT}"`
+  - 主服务器 testcase 磁盘（含 `.staging`）：`du -sh "${IOJ_TESTCASE_ROOT}"`
+  - 主服务器上传临时目录与 testcase 磁盘：确认 Servlet 容器临时目录（如 `java.io.tmpdir`）和 `${IOJ_TESTCASE_ROOT}` 均有足够空间
   - 判题机磁盘：`/tmp`（判题临时目录）与 `/var/lib/isolate`
 - 健康检查：主服务器任意公开接口，例如 `GET /api/v1/meta/languages` 返回 200；节点状态用 `GET /api/v1/admin/judge-nodes`（管理员）。
 
@@ -555,9 +574,11 @@ sudo systemctl start ioj ioj-judge-agent
 - [ ] 主服务器与所有 Agent 的 `ProtocolVersion.CURRENT` 一致（当前 `7`）；v7 不支持 v6 Agent 混跑，升级/回滚在维护窗口内同时处理
 - [ ] Agent 配置的 key 只出现在权限 `0640`（属主 `root`、属组为运行服务组）的环境文件中，没有写进仓库
 - [ ] `IOJ_TESTCASE_ROOT` 指向持久化磁盘，目录属主为运行 server 的用户且权限为 `0700`；数据库和 testcase 目录都已纳入备份
+- [ ] `IOJ_PROBLEM_MAX_TESTCASE_BYTES`（默认 32 MiB）、`IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES`（默认 1 GiB）、`IOJ_PROBLEM_MAX_TESTCASE_JSON_BYTES`（默认 1 GiB）和 `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY`（默认 2）符合预期；调大 ZIP 上限时已同步调整 Spring multipart 和 Nginx
+- [ ] 上传临时目录和 `${IOJ_TESTCASE_ROOT}`（含 `.staging`）磁盘空间充足；JVM 堆大小已按测试数据导入上限与并发评估
 - [ ] `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘，目录属主为运行 Agent 的用户且权限为 `0700`；`IOJ_TESTCASE_CACHE_MAX_BYTES` 符合磁盘容量
 - [ ] 同一台机器多个 Agent 的 `box-id-start/count` 已分段
-- [ ] Nginx 已开启 HTTPS；`client_max_body_size` 足够上传测试数据
+- [ ] Nginx 已开启 HTTPS；`client_max_body_size` 覆盖测试数据 ZIP 上限加 multipart 开销（默认至少 `1100m`），代理超时足够大文件上传与解析
 - [ ] 备份任务已配置并验证过一次恢复
 - [ ] SMTP 已配置并实测过一封验证码邮件（`IOJ_MAIL_HOST` / `IOJ_MAIL_FROM` 必填，凭据不得写入受版本控制的文件）
 - [ ] 若数据库、JWT 或 SMTP 凭据曾进入 Git 历史，已在对应服务端轮换，而不是只删除文件

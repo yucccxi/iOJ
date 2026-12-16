@@ -15,8 +15,8 @@
 | 内部判题 HTTP Base URL | `http://<host>:8080/internal/judge`；不经过 `/api/v1` |
 | 内部判题 WebSocket | `ws://<host>:8080/internal/judge/ws`；TLS 时为 `wss://`；不经过 `/api/v1` |
 | OpenAPI | 构建后发布在 `/openapi/ioj-api-v1.json`；接口变更后在仓库根目录执行 `./mvnw -Popenapi -pl server -am package` 重新生成，再按 [后端测试 §7.3](../server/10-testing.md#73-openapi) 校验并同步更新 `docs/api/`；前端用 `openapi-typescript` 生成类型 |
-| 请求格式 | 有请求体时使用 `Content-Type: application/json`，UTF-8 |
-| 字段命名 | JSON 使用 camelCase，大小写敏感；请求体里多传的字段会被忽略 |
+| 请求格式 | 普通 JSON 请求使用 `Content-Type: application/json`，UTF-8；测试数据 ZIP 导入接口（`/api/v1/problems/{problemId}/testcases/archive`）使用 `Content-Type: multipart/form-data`，文件部分名为 `file`，详见[题目与测试数据](frontend/03-problems.md#7-测试数据) |
+| 字段命名 | JSON 使用 camelCase，大小写敏感；JSON 请求体里多传的字段会被忽略 |
 | 成功 HTTP 状态 | 所有业务成功都返回 `200`，包括创建与删除；不使用 `201` / `204` |
 | 时间 | 本地时间字符串，无时区后缀，例如 `2026-10-30T11:18:05`；可能带小数秒，按字符串或日期库解析。站内生成时间取决于 server JVM 时区，部署环境应统一设置 `TZ=Asia/Shanghai`（未设置时可能是 UTC）；外部题的 `time` 固定为中国时区（UTC+8）的裸时间字符串 |
 | 枚举 | 大写英文，例如 `EASY`、`PUBLISHED`、`WRONG_ANSWER` |
@@ -124,7 +124,7 @@ Authorization: Bearer <judge-key>
 | code | HTTP | 含义 | 调用方处理建议 |
 | --- | --- | --- | --- |
 | `0` | 200 | 成功 | — |
-| `1000` | 400 / 405 / 415 | 请求参数错误 | 检查参数名、类型、枚举值；`405` 是方法不对，`415` 是 `Content-Type` 不是 JSON |
+| `1000` | 400 / 405 / 415 | 请求参数或上传内容格式/大小错误 | 检查参数名、类型、枚举值和请求格式；`405` 是方法不支持，`415` 是 `Content-Type` 与接口不匹配；ZIP 上传的格式/大小/缺文件错误也使用 `1000`，详见 §5.3 说明 |
 | `1001` | 400 | 参数校验失败 | 按 `message` 提示用户 |
 | `1002` | 401 | 未登录或登录已失效 | 清除本地 token，跳转登录 |
 | `1003` | 403 | 没有权限 | 提示无权限；后台页面需校验角色 |
@@ -162,6 +162,15 @@ Authorization: Bearer <judge-key>
 | `4003` | 400 | 代码长度超出限制 |
 
 > 同一个业务错误可能由不同 HTTP 状态承载，例如 `1000` 可能配 `400`、`405` 或 `415`。前端必须以 `code` 为准，HTTP 状态只用于网络层判断。
+
+测试数据 ZIP 导入接口（`POST` / `PUT /api/v1/problems/{problemId}/testcases/archive`）沿用上述错误码：
+
+- `400` + `1000`：缺少或空的 `file` 部分、ZIP 为空/损坏/加密/截断/CRC 错误/包含多余条目或目录、ZIP 包或 `testcases.json` 解压后超过大小上限、`testcases.json` 非合法 UTF-8、JSON 语法/类型错误、数组后有多余内容、单条 `input`/`output` 超过大小上限，以及 multipart 解析失败或上传触发 Spring multipart 限制。
+- `400` + `1001`：元素缺少 `input`/`output`、值为 `null`，或 `input`/`output` 字段重复。
+- `400` + `3005`：替换或追加后的测试点总数超过 `ioj.problem.max-testcases`。
+- `415` + `1000`：`Content-Type` 不是 `multipart/form-data`；`405` + `1000`：请求方法不支持。
+
+默认大小和并发限制见 [部署与运维 §3.1](../server/04-deployment.md#31-主服务器环境变量)，完整请求、响应与失败表见 [题目与测试数据 §7](frontend/03-problems.md#7-测试数据)。若部署在 Nginx 后面且代理请求体上限不足，Nginx 可能先返回没有统一信封的 `413`。
 
 ## 6. 枚举速查
 
@@ -241,6 +250,7 @@ Authorization: Bearer <judge-key>
 - 普通创建接口不幂等：成功放行的重复提交会创建多条记录（例如间隔结束后的重复提交代码）；普通用户在最小提交间隔内的重复请求返回 `429` + `1006`。图形验证码在最小间隔内的重复申请同样返回 `429` + `1006`，不会创建新记录；间隔结束后再次成功申请仍会创建新验证码记录。
 - 判题结果通过 WS `task_result` 回报，按 `claimToken` 幂等：同一 token 重复回报在 `task_result_ack` 中返回成功但不重复写；旧 token 返回 `success=false` + `code=1005`。在判题结果回报场景中，HTTP `409` 只用于仍走 HTTP 的 testcase 下载等接口；公开 API 的资源冲突仍按错误码表返回 `409` + 对应错误码。
 - 删除接口重复调用可能返回 `404`，调用方必须把“已不存在”视为目标状态。
+- 测试数据 ZIP 导入接口同样不幂等：`POST /archive` 重复提交会重复追加测试点；`PUT /archive` 每次都会替换全部测试点并重新生成 `id`、bundle 和 `createdAt`（内容以最后一次请求为准），网络超时后重试前应先通过 `GET /testcases` 确认。详见 [题目与测试数据](frontend/03-problems.md#7-测试数据)。
 
 ## 9. 版本策略
 

@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 1 | [账号与用户](01-auth.md) | 图形验证码、邮箱验证码、注册、登录、找回密码、个人资料 |
 | 2 | [统一题库与参考数据](02-catalog.md) | 本地题 + 外部 OJ 的统一搜索、语言、标签、scope |
-| 3 | [题目与测试数据](03-problems.md) | 题目详情/CRUD、判题器、隐藏测试点、我的题目 |
+| 3 | [题目与测试数据](03-problems.md) | 题目详情/CRUD、判题器、隐藏测试点（含 ZIP 批量导入）、我的题目 |
 | 4 | [提交与评测](04-submissions.md) | 提交代码、提交列表/详情、实时逐点进度、评测状态 |
 | 5 | [管理后台](05-admin.md) | 题目审核、用户角色/封禁、标签、scope、判题 key、判题节点 |
 | 6 | [参考与排障](06-reference.md) | 可能为 `null` 的字段、状态补充、常见现象与处理、枚举补充 |
@@ -38,7 +38,7 @@
 | 提交结果 | `GET /submissions/progress?ids=...`（轮询）、终态后 `GET /submissions/{id}`、`GET /submissions?userId={id}` |
 | 我的题目 | `GET /problems/mine`、`PUT /problems/{id}`、`DELETE /problems/{id}` |
 | 上传 / 编辑题目 | `GET /meta/tags`、`GET /meta/languages`、`POST /problems`、`PUT /problems/{id}` |
-| 测试数据管理 | `GET/POST/PUT /problems/{problemId}/testcases`、`GET/DELETE /problems/{problemId}/testcases/{testcaseId}` |
+| 测试数据管理 | `GET/POST/PUT /problems/{problemId}/testcases`、`POST/PUT /problems/{problemId}/testcases/archive`（ZIP 追加/替换）、`GET/DELETE /problems/{problemId}/testcases/{testcaseId}` |
 | 判题器管理 | `GET /problems/{id}/checker`、`PUT /problems/{id}/checker`（作者/管理员） |
 | 个人主页 | `GET /users/by-id/{id}`、`GET /users/by-username/{username}`、`GET /submissions?userId={id}` |
 | 账号设置 | `PATCH /users/me`、`PUT /users/me/password`、`POST /auth/logout-all` |
@@ -59,7 +59,7 @@
 ### 4.2 出题与测试数据
 
 1. 从 `GET /meta/tags` 取已有标签 id，调用 `POST /problems` 创建题目；题目初始状态遵循部署的自动发布策略。
-2. 用 `PUT /problems/{problemId}/testcases` 一次性上传或替换隐藏测试点（空数组会清空）；提交前题目至少需要一个测试点。
+2. 小数据可用 JSON 的 `PUT /problems/{problemId}/testcases` 一次性上传或替换隐藏测试点（空数组会清空）；批量大测试数据用 `PUT`（替换）或 `POST`（追加）`/problems/{problemId}/testcases/archive` 上传只含根目录 `testcases.json` 的 ZIP 包（`multipart/form-data` 的 `file` 部分；`POST` 空数组是无操作）。提交前题目至少需要一个测试点。
 3. 自定义判题器使用独立接口 `PUT /problems/{id}/checker` 维护，不要塞进题目整体更新。完整字段与失败情况见 [题目与测试数据](03-problems.md)。
 
 ### 4.3 提交与轮询

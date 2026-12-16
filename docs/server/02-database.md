@@ -155,10 +155,12 @@ erDiagram
 testcase 内容不再存 MySQL。每道题在 `ioj.testcase.root`（环境变量 `IOJ_TESTCASE_ROOT`，默认值见 [部署与运维 §3.1](04-deployment.md#31-主服务器环境变量)）下有一个目录：
 
 ```text
-${IOJ_TESTCASE_ROOT}/{problemId}/
-├── manifest.json
-├── 7f3c1a9e5b2d4c6f8a0e1d2c3b4a5968.zip
-└── c4e2b1a09f8d7c6b5a4938271605f4e3.zip
+${IOJ_TESTCASE_ROOT}/
+├── .staging/                    # ZIP 导入临时目录（UUID 子目录，失败/完成后清理，启动时清理残留）
+└── {problemId}/
+    ├── manifest.json
+    ├── 7f3c1a9e5b2d4c6f8a0e1d2c3b4a5968.zip
+    └── c4e2b1a09f8d7c6b5a4938271605f4e3.zip
 ```
 
 - bundle 文件名是随机 32 位十六进制字符串，不使用 `ordinal`。
@@ -167,7 +169,8 @@ ${IOJ_TESTCASE_ROOT}/{problemId}/
 - `id` 是由文件仓库生成的随机正 `Long`，只在题目内唯一；新增、替换、删除时由 `problemId` 级别的读写锁保护。
 - `ordinal` 从 1 开始，仅用于展示和判题结果编号；删除中间 testcase 后不重排，后续新增使用 `max(ordinal) + 1`；`PUT /testcases` 全量替换会重置为 `1..N`。
 - 写入先落到临时文件，再原子移动到目标文件；`manifest.json` 也通过临时文件原子替换。失败或崩溃可能留下孤立 bundle，但 manifest 不会指向不存在的文件。
-- testcase 不在数据库中；testcase 的 HTTP API 字段和 URL 保持不变。
+- ZIP 批量导入（`/testcases/archive`）：解析阶段不持有题目写锁，在根目录 `.staging/<uuid>/` 下生成新 bundle；全部校验完成后在题目写锁内原子移动 bundle、原子替换 `manifest.json`（`PUT` 替换重置 `ordinal` 为 `1..N`，`POST` 追加在锁内检查数量上限并使用 `max(ordinal) + 1`），失败时删除本次已移动的新 bundle、旧 manifest 保持不变；替换提交完成后才删除旧 bundle，因此提交瞬间新旧 bundle 同时存在；staging 在成功/失败后清理，启动时清理残留 `.staging`。
+- testcase 不在数据库中；原有 JSON 测试数据 HTTP API 字段和 URL 保持不变，ZIP 批量导入接口见 [题目与测试数据 API](../api/frontend/03-problems.md#7-测试数据)。
 
 ### 4.6 tags / problem_tags —— 标签
 
@@ -394,7 +397,7 @@ WHERE id = ?
 ## 6. 事务与一致性
 
 - 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成。
-- testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；不参与数据库事务。
+- testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；ZIP 批量导入先解析到 `.staging/<uuid>/`，再在题目写锁内提交（失败回滚本次移动的新 bundle），不参与数据库事务。
 - 提交：全部业务校验通过后，先在内存中做普通用户最小提交间隔检查（管理员跳过；`SubmissionRateLimiter` / `IntervalRateLimiter`，不访问数据库、不参与数据库事务），通过后再更新 `problems.submit_count`、插入 `submissions`，两者同一事务；校验失败请求不调用限流器、不占配额、不刷新冷却时间，被限流拒绝的请求不写数据库、不增加 `submit_count`。放行后如果数据库写入异常回滚，已记录的限流时间戳不会退还。提交、release、断线重排、租约回收和启动恢复都会发布 `SubmissionPendingEvent`（或直接加入队列），由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
 - 图形验证码签发：先检查功能开关并规范化 IP，再在内存中做按 IP 最小间隔检查并记录放行时间，之后插入 `captcha_challenges`；限流状态不参与数据库事务，也不随插入失败回滚；被限流拒绝的请求不插入记录；放行后数据库插入失败时已记录的时间戳不退还（保守行为，避免并发绕过）。
 - 领取任务：每个候选 id 在 `JudgeTaskClaimer` 的独立短事务中执行 `markClaimed ... WHERE id=? AND status='PENDING'`；`buildTask` 在该事务提交后执行，不在事务内读取 testcase 文件。

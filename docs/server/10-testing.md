@@ -12,9 +12,9 @@
 
 | 类别 | 目录 | 启动的进程 | 外部依赖 | 覆盖内容 |
 | --- | --- | --- | --- | --- |
-| 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、提交、管理员、公开用户资料、限额、权限矩阵、OpenAPI |
+| 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、ZIP 测试点批量导入、提交、管理员、公开用户资料、限额、权限矩阵、OpenAPI |
 | 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、setup 心跳、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
-| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/提交限流并发 |
+| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/提交限流并发、ZIP 测试点并发导入 |
 
 压力组还包含 4 个位于 `judge/` 的脚本：`judge/test_token_comparison_concurrency.py` 标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 标记 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 标记 `judge` / `slow` / `stress`，使用 `stress_server`，只启动 server。`stress/` 目录本身只启动 server；除 `test_token_comparison_concurrency.py` 外，其余压力用例不需要 Isolate。
 
@@ -53,12 +53,13 @@ server-tests/
 
 | 模块 | 作用 |
 | --- | --- |
-| `support/server.py` | 生成 server 临时 YAML，启动/停止 server jar，等待就绪，提供管理员登录和 judge key 创建；`ServerOptions` 还控制租约和 setup 心跳参数 |
+| `support/server.py` | 生成 server 临时 YAML，启动/停止 server jar，等待就绪，提供管理员登录和 judge key 创建；`ServerOptions` 还控制测试点上限、ZIP 导入限制、租约和 setup 心跳参数 |
 | `support/agent.py` | 生成 agent 临时 YAML，启动/停止 agent jar，等待节点上线；`AgentOptions.server_url` 可指向 throttle proxy |
 | `support/docker_mysql.py` / `support/database.py` | 启动 MySQL 容器或连接外部 MySQL；建库、执行 `schema.sql` / `seed.sql`、查询和清库 |
 | `support/http.py` | `ApiClient` / `ApiResponse`，提供 `assert_ok` / `assert_error` 和统一错误描述 |
 | `support/jwt.py` | 使用标准库构造与 `JwtTokenProvider` 兼容的 HS256 token（`make_hs256_token`），供 JWT 测试在不启动额外 server 的情况下构造有效、过期和跨密钥 token |
 | `support/factories.py` | 唯一后缀、注册登录、题目、测试点、提交、等待判题和管理员操作 |
+| `support/testcase_archive.py` | 构造测试数据 ZIP 包（`build_archive` / `make_testcases_archive`）并封装 `/testcases/archive` 的 `upload_archive` 上传请求 |
 | `support/smtp.py` | 进程内 `aiosmtpd` 捕获邮件，支持按收件人等待邮件和读取验证码 |
 | `support/captcha.py` / `support/email_flow.py` | 插入已知答案的图形验证码，驱动邮箱验证码和找回密码流程 |
 | `support/settings.py` / `support/proc.py` | 路径、环境变量、测试数据库命名、`PROTOCOL_VERSION`、自由端口和带日志的子进程管理 |
@@ -73,6 +74,8 @@ server-tests/
 | `api/test_auth.py`、`test_jwt.py`、`test_email_verification.py`、`test_password_reset.py` | 认证、令牌、邮箱验证码、找回密码 |
 | `api/test_captcha.py` | 图形验证码契约、登录/发码门禁、尝试次数/过期/消费；限流最小间隔拒绝及恢复、跨 purpose 共享、IP 隔离、拒绝请求不落库、关闭限流配置 |
 | `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_user_profile_lookup.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、公开用户资料查询、管理员、限额、权限矩阵、启动 |
+| `api/test_testcase_archive_upload.py` | ZIP 测试点导入：替换/追加/UTF-8 内容、权限与 HTTP 状态、JSON 接口兼容、ZIP 结构错误、JSON 语法/schema 错误、大小/数量/zip bomb 边界、失败原子性与 staging 清理、multipart 层限额错误信封 |
+| `api/test_testcase_default_limits.py` | 真实上传 32 MiB 字段，验证默认单条测试点上限 |
 | `api/test_submission_rate_limit.py` | 提交最小间隔拒绝及恢复、被拒绝不延长冷却、用户隔离、管理员豁免、校验失败不计数、关闭配置 |
 | `api/test_submission_detail_public.py` | 未发布和已下架题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
 | `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
@@ -95,6 +98,7 @@ server-tests/
 | `stress/test_rate_limits.py` | 图形验证码限流并发：同 IP 10 并发仅 1 个成功且数据库仅 1 条记录，不同 IP 10 并发全部成功 |
 | `stress/test_submission_rate_limit_stress.py` | 提交限流并发：同用户 50 并发仅 1 个成功且落库为 1，20 个不同用户并发独立成功，管理员 30 并发豁免，输出 p50/p95 |
 | `stress/test_public_submission_detail_stress.py` | 60 KB 代码、40 并发 × 5 轮匿名读取提交详情；校验内容、无 5xx，输出 p50/p95 |
+| `stress/test_testcase_archive_upload_stress.py` | ZIP 测试点并发压力：并发追加与并行读取、并发数量上限与混合替换/追加/删除、失败上传清理以及上传与删除题目竞争 |
 
 ## 3. 前置条件
 
@@ -212,6 +216,7 @@ uv run pytest -m 'not e2e and not stress'
 | `completed_progress_retention_ms` / `progress_cleanup_interval_ms` | `60000` / `10000` | completed progress 保留与清理间隔 |
 | `max_attempts` / `node_offline_seconds` | `3` / `90` | 最大下发次数、WS 无消息离线阈值 |
 | `max_testcase_bytes` / `max_code_length` / `max_testcases` | 不覆盖 | 测试点字节数、代码长度和测试点数量上限；`limits_server` 会显式收紧 |
+| `max_testcase_archive_bytes` / `max_testcase_json_bytes` / `max_testcase_import_concurrency` | 不覆盖 | ZIP 压缩包字节数、`testcases.json` 解压字节数和同时解析的导入请求数上限；为 `None` 时不写入测试配置 |
 | `smtp_host` / `smtp_port` | `127.0.0.1` / `None` | 测试中 SMTP 主机与端口；`auth_server` 指向进程内假 SMTP |
 | `jwt_expiration` / `jwt_secret` | `7d` / 测试固定密钥 | JWT 过期时间与签名密钥，供 JWT/弱密钥启动测试使用 |
 | `extra_yaml` / `extra_env` | `{}` / `{}` | 追加的 Spring YAML 配置与环境变量 |

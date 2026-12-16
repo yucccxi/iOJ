@@ -77,12 +77,18 @@ iOJ/
         ├── security/      JwtTokenProvider、JwtAuthenticationFilter、JudgeKeyAuthenticationFilter、LoginUser
         ├── captcha/       图形验证码签发、校验、图片生成、尝试次数与按 IP 限流/清理
         ├── user/          entity / mapper / service / controller / dto / mail（邮箱验证码发信）
-        ├── problem/       entity / mapper / service / controller / dto（题目、样例、testcase API 编排、标签、scope、外部题库元数据与统一搜索）
-        ├── testcase/      TestcaseRepository / FileSystemTestcaseRepository / manifest / 单用例 ZIP
+        ├── problem/       entity / mapper / service / controller / dto（题目、样例、testcase API 编排、ZIP 导入服务、标签、scope、外部题库元数据与统一搜索）
+        ├── testcase/      testcase 文件仓库与 ZIP 批量导入
+        │   ├── archive/   TestcaseArchiveParser（ZIP/JSON 流式导入解析）
+        │   ├── bundle/    TestcaseZipReader / TestcaseZipWriter / StagedTestcaseWriter / StagedTestcase
+        │   ├── model/     TestcaseBundle / TestcaseContent / TestcaseInfo / TestcaseInput / TestcaseManifest / TestcaseRef
+        │   └── repository/ TestcaseRepository / FileSystemTestcaseRepository / TestcaseStaging / TestcaseRepositoryProperties 及异常
         ├── submission/    提交记录
         └── judge/         JudgeTaskService、JudgeResultService、JudgeKeyService、JudgeNodeService、key/节点管理与调度
             └── ws/        WebSocket handler、session registry、dispatcher、active task、completed cache、cleanup、JudgeLeaseReaper
 ```
+
+`problem/service/TestcaseArchiveService` 编排测试数据 ZIP 导入：Controller 绑定 `MultipartFile`，`TestcaseArchiveParser` 以流式方式解析到 `${IOJ_TESTCASE_ROOT}/.staging/<uuid>/`，全部校验完成后由 `FileSystemTestcaseRepository` 在题目写锁内原子提交（替换或追加 manifest、移动新 bundle、失败回滚并清理），解析并发由进程内信号量限制。
 
 `server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`JudgeProperties`、引擎、沙箱和输出比对属于 `judge-core`/`judge-agent`。
 
@@ -235,6 +241,7 @@ sequenceDiagram
 | 提交最小间隔进程内限流 | 不增加数据库台账或事务，单 key `compute` 原子检查与计数 | 状态只在单实例内存，重启清零，多实例不共享；需要多实例时改用共享存储 |
 | 图形验证码申请最小间隔进程内限流 | 每次签发不再做数据库统计查询，去掉 `StripedLock`，单 key `compute` 原子检查与记录 | 状态只在单实例内存，重启清零、多实例不共享；`LOGIN` / `EMAIL_SENDING` 共用间隔；共享 NAT 可调大间隔或关闭 |
 | 测试数据存本地文件仓库 | 不占数据库、单测试用例 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
+| 测试数据 ZIP 批量导入采用流式解析 + staging + 写锁内原子提交 | 大测试数据不整包/整 JSON 载入内存，失败不破坏旧数据，解析阶段不阻塞判题读取 manifest | 需要额外临时磁盘（上传临时文件、staging 与替换期间新旧 bundle 共存）；导入并发由单实例信号量限制（默认 2） |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
 | 提交异步、前端轮询 progress | 前端无需 WebSocket；批量接口只读内存 | 每 500-1000 ms 轮询 progress，终态后查详情；completed 默认保留 60 秒（周期清理最长约 70 秒） |
 | 输出比对按逐行 token 比较，只忽略行尾空格与文末空行 | 减少"格式错误"类无效 WA | 需要严格/自定义判定的题，作者上传 C++ 判题器（Special Judge，见 03-judge.md §9） |

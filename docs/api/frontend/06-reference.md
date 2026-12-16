@@ -69,7 +69,12 @@
 | 重置成功后刷新页面仍显示登录 | 浏览器还带着旧 token | 清除本地 token，用新密码重新登录 |
 | token 过期后页面像“未登录” | 公开接口不会因 token 失效报错 | 请求 `/auth/me` 判断登录态，失败则引导登录 |
 | 管理页看不到谁被封禁 | 用户列表不含封禁状态 | 与后端约定扩展字段后再实现 |
-| 上传较大的测试数据失败 | 单条字节超限、数量超限、请求体超限或 testcase 磁盘空间不足 | 按错误码区分：`1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 调大 Nginx `client_max_body_size`；`500` 时检查服务端 testcase 目录和磁盘空间 |
+| 上传测试数据返回 `400` + `1000` | 单条 `input`/`output`（默认 32 MiB）、ZIP 包（默认 1 GiB）或解压后的 `testcases.json`（默认 1 GiB）超限；ZIP 为空/损坏/截断/CRC 错误/加密/含额外条目或目录；`testcases.json` 非合法 UTF-8、JSON 语法或类型错误；缺少/空 `file` 部分或 multipart 解析失败 | 按 `message` 区分具体原因；分别核对 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`、`IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES`、`IOJ_PROBLEM_MAX_TESTCASE_JSON_BYTES`（默认值见 [部署与运维 §3.1](../../server/04-deployment.md#31-主服务器环境变量)）；检查 ZIP 只含根目录 `testcases.json` 且为合法 UTF-8 JSON；完整校验规则见 [题目与测试数据](03-problems.md#7-测试数据) |
+| 上传测试数据返回 `400` + `1001` | `input`/`output` 缺失、为 `null`，或 ZIP 接口中 `input`/`output` 字段重复 | 修正 `testcases.json` 数组元素字段后重试 |
+| 上传测试数据返回 `400` + `3005` | 测试点数量超过 `ioj.problem.max-testcases`（默认 100） | 调大 `IOJ_PROBLEM_MAX_TESTCASES` 或精简测试点 |
+| 上传测试数据返回 `415` + `1000` | `Content-Type` 与接口不匹配 | ZIP 接口使用 `multipart/form-data`（文件部分名为 `file`）；JSON 接口使用 `application/json` |
+| 上传测试数据返回 `413` | Nginx `client_max_body_size` 小于测试数据 ZIP 上限加 multipart 开销 | 调大 Nginx `client_max_body_size`（默认 1 GiB ZIP 至少按 1100m 配置）；该 413 由代理返回，没有服务统一信封 |
+| 上传较大的测试数据超时或返回 `500` | 磁盘空间不足、JVM 堆不足或导入并发配置过高 | 检查上传临时目录、`${IOJ_TESTCASE_ROOT}` 及 `.staging` 空间；检查 `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY`（默认 2）与 JVM 堆大小，必要时降低并发或增大 `-Xmx`；`500` 时同时检查服务端 testcase 目录和磁盘空间；详见 [部署与运维 §7](../../server/04-deployment.md#7-备份与恢复) |
 
 ## 4. 枚举补充
 

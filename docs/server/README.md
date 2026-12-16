@@ -41,7 +41,7 @@ iOJ/
 | `captcha/` | 图形验证码签发、校验、图片生成、尝试次数与内存限流、清理 |
 | `user/` | 注册登录、邮箱验证码、个人资料、管理员用户管理 |
 | `problem/` | 题目、样例、testcase API 编排、标签、scope、外部题库元数据、统一搜索 |
-| `testcase/` | testcase 文件仓库、manifest、单测试用例 ZIP 和 SHA-256 |
+| `testcase/` | testcase 文件仓库与 ZIP 批量导入：`archive`（流式 ZIP/JSON 解析）、`bundle`（单测试用例 ZIP 读写与 staging writer）、`model`（数据模型）、`repository`（仓库、manifest、staging 与锁） |
 | `submission/` | 提交记录与逐测试点结果 |
 | `judge/` | 远程任务调度、WS 会话/内存租约、逐点进度、结果落库、key/节点管理；不包含本地判题实现 |
 | `judge/ws/` | 内部 WS：握手、session registry、dispatcher、active task、completed cache、cleanup、reaper |
@@ -157,7 +157,7 @@ uv run pytest -m 'not e2e and not stress'
 
 - 建表脚本：`server/src/main/resources/db/schema.sql`（目标版本 MySQL 8）。
 - 初始数据：`server/src/main/resources/db/seed.sql`（幂等）。
-- testcase 文件仓库：根目录由 `IOJ_TESTCASE_ROOT` 配置（默认值见部署文档 §3.1）；每道题一个 `{problemId}/` 目录，包含 `manifest.json` 和随机命名的单测试用例 ZIP。
+- testcase 文件仓库：根目录由 `IOJ_TESTCASE_ROOT` 配置（默认值见部署文档 §3.1）；每道题一个 `{problemId}/` 目录，包含 `manifest.json` 和随机命名的单测试用例 ZIP；ZIP 批量导入过程中使用根目录下的 `.staging/<uuid>/` 临时目录，成功/失败后清理，启动时清理残留。
 - testcase 目录必须备份；testcase 内容不在数据库中。
 - 表结构、索引、容量估算与备份说明见 [数据库设计](02-database.md)。
 - 完整环境变量与默认值见 [部署与运维 §3](04-deployment.md#3-配置项)；受版本控制的配置文件是 `server/src/main/resources/application.yaml`。
@@ -221,8 +221,16 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 评测报编译错误但代码没问题 | 评测机缺少工具链：`apt install -y g++ gcc python3`；Java 代码需使用 `public class Main` |
 | `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
 | 多个实例间登录互相 `401` | 各实例的 `IOJ_JWT_SECRET` 必须一致 |
-| 上传较大的测试数据失败 | `1000` 是单条 `input`/`output` 字节超限，调大 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`；`3005` 是数量超限，调大 `IOJ_PROBLEM_MAX_TESTCASES`；`413` 是请求体过大，调大 Nginx 的 `client_max_body_size`；同时检查 `${IOJ_TESTCASE_ROOT}` 磁盘容量 |
+| 上传较大的测试数据失败 | 按错误码和日志区分：`1000`/`1001`/`3005`/`415` 与字段、ZIP/JSON、数量、请求格式有关；`413` 是代理上限；同时检查堆、导入并发和磁盘空间。完整对照见本节表下说明 |
 | 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [后端测试](10-testing.md) |
+
+> 测试数据上传失败对照：
+> - `400` + `1000`：单条 `input`/`output` 超过 `IOJ_PROBLEM_MAX_TESTCASE_BYTES`（默认 32 MiB），ZIP 包超过 `IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES`（默认 1 GiB），`testcases.json` 解压后超过 `IOJ_PROBLEM_MAX_TESTCASE_JSON_BYTES`（默认 1 GiB），ZIP 为空/损坏/截断/CRC 错误/加密/含额外条目或目录，`testcases.json` 非合法 UTF-8 或 JSON 语法/类型错误，缺少/空的 `file` 部分或 multipart 解析失败（具体原因看 `message`）。
+> - `400` + `1001`：`input`/`output` 缺失、为 `null`，或 ZIP 接口中字段重复。
+> - `400` + `3005`：测试点数量超过 `IOJ_PROBLEM_MAX_TESTCASES`。
+> - `415` + `1000`：ZIP 接口必须使用 `multipart/form-data`，JSON 接口必须使用 `application/json`。
+> - `413`：调大 Nginx `client_max_body_size`，默认 1 GiB ZIP 至少按 `1100m` 配置（允许 multipart 开销）。
+> - 同时检查 JVM 堆、`IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY`（默认 2）、上传临时目录以及 `${IOJ_TESTCASE_ROOT}`/`.staging` 的磁盘空间；配置默认值见 [部署与运维 §3.1](04-deployment.md#31-主服务器环境变量)，容量与代理要求见 [部署与运维 §5](04-deployment.md#5-nginx-反向代理) 与 [§7](04-deployment.md#7-备份与恢复)，完整接口失败表见 [题目与测试数据](../api/frontend/03-problems.md#7-测试数据)。
 
 ## 9. 文档索引与阅读顺序
 
