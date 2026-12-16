@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.repository;
 
 /** Base exception for testcase storage failures. */
 public class TestcaseRepositoryException extends RuntimeException {

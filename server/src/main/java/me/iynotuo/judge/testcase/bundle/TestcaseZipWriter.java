@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.bundle;
 
 import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 
@@ -11,9 +11,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /** Writes one test case ZIP containing random-keyed {@code .in} and {@code .out} entries. */
-final class TestcaseZipWriter {
+public final class TestcaseZipWriter {
 
-    void write(Path target, String randomKey, String input, String output) throws IOException {
+    public void write(Path target, String randomKey, String input, String output) throws IOException {
         try (OutputStream out = Files.newOutputStream(target);
              ZipOutputStream zip = new ZipOutputStream(out)) {
             writeEntry(zip, TestcaseBundleFormat.inputEntry(randomKey), input);

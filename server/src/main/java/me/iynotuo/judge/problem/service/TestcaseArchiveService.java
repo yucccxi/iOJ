@@ -5,12 +5,12 @@ import me.iynotuo.judge.common.exception.ErrorCode;
 import me.iynotuo.judge.config.ProblemProperties;
 import me.iynotuo.judge.problem.dto.TestcaseSummaryVO;
 import me.iynotuo.judge.security.LoginUser;
-import me.iynotuo.judge.testcase.TestcaseArchiveParser;
-import me.iynotuo.judge.testcase.TestcaseInfo;
-import me.iynotuo.judge.testcase.TestcaseLimitExceededException;
-import me.iynotuo.judge.testcase.TestcaseRepository;
-import me.iynotuo.judge.testcase.TestcaseRepositoryException;
-import me.iynotuo.judge.testcase.TestcaseStaging;
+import me.iynotuo.judge.testcase.archive.TestcaseArchiveParser;
+import me.iynotuo.judge.testcase.model.TestcaseInfo;
+import me.iynotuo.judge.testcase.repository.TestcaseLimitExceededException;
+import me.iynotuo.judge.testcase.repository.TestcaseRepository;
+import me.iynotuo.judge.testcase.repository.TestcaseRepositoryException;
+import me.iynotuo.judge.testcase.repository.TestcaseStaging;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 

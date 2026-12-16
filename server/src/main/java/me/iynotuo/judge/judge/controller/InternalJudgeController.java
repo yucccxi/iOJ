@@ -6,7 +6,7 @@ import me.iynotuo.judge.judge.service.JudgeBootstrapService;
 import me.iynotuo.judge.judge.service.JudgeTaskService;
 import me.iynotuo.judge.protocol.JudgeBootstrapConfig;
 import me.iynotuo.judge.security.JudgePrincipal;
-import me.iynotuo.judge.testcase.TestcaseBundle;
+import me.iynotuo.judge.testcase.model.TestcaseBundle;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;

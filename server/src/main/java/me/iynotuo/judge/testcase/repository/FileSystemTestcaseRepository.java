@@ -1,4 +1,14 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.repository;
+
+import me.iynotuo.judge.testcase.bundle.StagedTestcase;
+import me.iynotuo.judge.testcase.bundle.TestcaseZipReader;
+import me.iynotuo.judge.testcase.bundle.TestcaseZipWriter;
+import me.iynotuo.judge.testcase.model.TestcaseBundle;
+import me.iynotuo.judge.testcase.model.TestcaseContent;
+import me.iynotuo.judge.testcase.model.TestcaseInfo;
+import me.iynotuo.judge.testcase.model.TestcaseInput;
+import me.iynotuo.judge.testcase.model.TestcaseManifest;
+import me.iynotuo.judge.testcase.model.TestcaseRef;
 
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
@@ -494,7 +504,7 @@ public class FileSystemTestcaseRepository implements TestcaseRepository {
         return locks.computeIfAbsent(problemId, id -> new ReentrantReadWriteLock());
     }
 
-    static String sha256(Path file) {
+    private static String sha256(Path file) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (InputStream in = Files.newInputStream(file)) {

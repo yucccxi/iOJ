@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.repository;
 
 /** Raised when a problem already has the maximum number of test cases. */
 public class TestcaseLimitExceededException extends TestcaseRepositoryException {

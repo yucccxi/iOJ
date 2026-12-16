@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.bundle;
 
 import java.nio.file.Path;
 

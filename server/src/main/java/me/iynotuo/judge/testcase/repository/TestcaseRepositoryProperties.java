@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.repository;
 
 import lombok.Getter;
 import lombok.Setter;

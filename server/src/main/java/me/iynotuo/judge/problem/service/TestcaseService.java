@@ -7,12 +7,12 @@ import me.iynotuo.judge.problem.dto.TestcaseDetailVO;
 import me.iynotuo.judge.problem.dto.TestcaseRequest;
 import me.iynotuo.judge.problem.dto.TestcaseSummaryVO;
 import me.iynotuo.judge.security.LoginUser;
-import me.iynotuo.judge.testcase.TestcaseContent;
-import me.iynotuo.judge.testcase.TestcaseInfo;
-import me.iynotuo.judge.testcase.TestcaseInput;
-import me.iynotuo.judge.testcase.TestcaseLimitExceededException;
-import me.iynotuo.judge.testcase.TestcaseNotFoundException;
-import me.iynotuo.judge.testcase.TestcaseRepository;
+import me.iynotuo.judge.testcase.model.TestcaseContent;
+import me.iynotuo.judge.testcase.model.TestcaseInfo;
+import me.iynotuo.judge.testcase.model.TestcaseInput;
+import me.iynotuo.judge.testcase.repository.TestcaseLimitExceededException;
+import me.iynotuo.judge.testcase.repository.TestcaseNotFoundException;
+import me.iynotuo.judge.testcase.repository.TestcaseRepository;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;

@@ -25,7 +25,7 @@ import me.iynotuo.judge.problem.mapper.ProblemTagRow;
 import me.iynotuo.judge.problem.mapper.TagMapper;
 import me.iynotuo.judge.security.LoginUser;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
-import me.iynotuo.judge.testcase.TestcaseRepository;
+import me.iynotuo.judge.testcase.repository.TestcaseRepository;
 import me.iynotuo.judge.user.entity.User;
 import me.iynotuo.judge.user.mapper.UserMapper;
 import org.slf4j.Logger;

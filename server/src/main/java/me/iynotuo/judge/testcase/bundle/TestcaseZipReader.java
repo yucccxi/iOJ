@@ -1,4 +1,6 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.bundle;
+
+import me.iynotuo.judge.testcase.model.TestcaseContent;
 
 import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 
@@ -11,12 +13,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /** Reads the input/output entries of one test case ZIP. */
-final class TestcaseZipReader {
+public final class TestcaseZipReader {
 
     private TestcaseZipReader() {
     }
 
-    static TestcaseContent read(Path file, long id, int ordinal) throws IOException {
+    public static TestcaseContent read(Path file, long id, int ordinal) throws IOException {
         String input = null;
         String output = null;
         try (InputStream in = Files.newInputStream(file);

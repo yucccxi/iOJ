@@ -1,4 +1,7 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.repository;
+
+import me.iynotuo.judge.testcase.bundle.StagedTestcase;
+import me.iynotuo.judge.testcase.bundle.StagedTestcaseWriter;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -31,11 +34,11 @@ public final class TestcaseStaging implements Closeable {
         return problemId;
     }
 
-    StagedTestcaseWriter newCaseWriter(int maxFieldBytes) {
+    public StagedTestcaseWriter newCaseWriter(int maxFieldBytes) {
         return new StagedTestcaseWriter(directory, maxFieldBytes);
     }
 
-    void register(StagedTestcase testcase) {
+    public void register(StagedTestcase testcase) {
         testcases.add(testcase);
     }
 

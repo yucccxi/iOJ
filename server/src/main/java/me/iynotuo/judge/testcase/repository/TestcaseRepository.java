@@ -1,4 +1,11 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.repository;
+
+import me.iynotuo.judge.testcase.bundle.StagedTestcase;
+import me.iynotuo.judge.testcase.model.TestcaseBundle;
+import me.iynotuo.judge.testcase.model.TestcaseContent;
+import me.iynotuo.judge.testcase.model.TestcaseInfo;
+import me.iynotuo.judge.testcase.model.TestcaseInput;
+import me.iynotuo.judge.testcase.model.TestcaseRef;
 
 import java.util.List;
 import java.util.Optional;

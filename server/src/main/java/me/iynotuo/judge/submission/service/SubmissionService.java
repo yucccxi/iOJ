@@ -10,7 +10,7 @@ import me.iynotuo.judge.config.SubmissionProperties;
 import me.iynotuo.judge.problem.entity.Problem;
 import me.iynotuo.judge.problem.mapper.ProblemMapper;
 import me.iynotuo.judge.security.LoginUser;
-import me.iynotuo.judge.testcase.TestcaseRepository;
+import me.iynotuo.judge.testcase.repository.TestcaseRepository;
 import me.iynotuo.judge.submission.dto.SubmissionCaseVO;
 import me.iynotuo.judge.submission.dto.SubmissionDetailVO;
 import me.iynotuo.judge.submission.dto.SubmissionSummaryVO;

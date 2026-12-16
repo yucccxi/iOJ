@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.bundle;
 
 import me.iynotuo.judge.protocol.TestcaseBundleFormat;
 
@@ -9,6 +9,8 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
@@ -20,9 +22,9 @@ import java.util.zip.ZipOutputStream;
  * <p>The field content is encoded as UTF-8 on the fly and never has to be converted into a
  * complete {@code byte[]}; the configured byte limit is enforced while writing.</p>
  */
-final class StagedTestcaseWriter {
+public final class StagedTestcaseWriter {
 
-    static final class FieldTooLargeException extends RuntimeException {
+    public static final class FieldTooLargeException extends RuntimeException {
         private final boolean input;
 
         FieldTooLargeException(boolean input) {
@@ -30,12 +32,12 @@ final class StagedTestcaseWriter {
             this.input = input;
         }
 
-        boolean input() {
+        public boolean input() {
             return input;
         }
     }
 
-    static final class StagingIOException extends RuntimeException {
+    public static final class StagingIOException extends RuntimeException {
         StagingIOException(Throwable cause) {
             super(cause);
         }
@@ -53,7 +55,7 @@ final class StagedTestcaseWriter {
     private boolean zipClosed;
     private boolean finished;
 
-    StagedTestcaseWriter(Path directory, int maxFieldBytes) {
+    public StagedTestcaseWriter(Path directory, int maxFieldBytes) {
         this.key = UUID.randomUUID().toString().replace("-", "");
         this.bundle = key + ".zip";
         this.target = directory.resolve(bundle);
@@ -66,7 +68,7 @@ final class StagedTestcaseWriter {
         }
     }
 
-    void writeField(boolean input, Consumer<Writer> content) {
+    public void writeField(boolean input, Consumer<Writer> content) {
         if ((input && inputWritten) || (!input && outputWritten)) {
             throw new IllegalStateException("test case field already written");
         }
@@ -95,7 +97,7 @@ final class StagedTestcaseWriter {
         }
     }
 
-    StagedTestcase finish() {
+    public StagedTestcase finish() {
         if (!inputWritten || !outputWritten) {
             throw new IllegalStateException("test case is missing input or output");
         }
@@ -104,7 +106,7 @@ final class StagedTestcaseWriter {
             zip.close();
             zipClosed = true;
             long size = Files.size(target);
-            String sha256 = FileSystemTestcaseRepository.sha256(target);
+            String sha256 = sha256(target);
             finished = true;
             return new StagedTestcase(target, bundle, sha256, size, inputBytes, outputBytes);
         } catch (IOException ex) {
@@ -112,7 +114,7 @@ final class StagedTestcaseWriter {
         }
     }
 
-    void abort() {
+    public void abort() {
         if (!zipClosed) {
             try {
                 zip.close();
@@ -176,6 +178,22 @@ final class StagedTestcaseWriter {
             if (count + additional > limit) {
                 throw new FieldTooLargeException(input);
             }
+        }
+    }
+
+    private static String sha256(Path file) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (java.io.InputStream in = Files.newInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) >= 0) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException | IOException ex) {
+            throw new StagingIOException(ex);
         }
     }
 }

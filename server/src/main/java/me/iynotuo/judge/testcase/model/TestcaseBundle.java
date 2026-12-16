@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.model;
 
 import java.io.Closeable;
 import java.io.IOException;

@@ -1,4 +1,4 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.repository;
 
 /** Raised when a test case id does not belong to the problem. */
 public class TestcaseNotFoundException extends TestcaseRepositoryException {

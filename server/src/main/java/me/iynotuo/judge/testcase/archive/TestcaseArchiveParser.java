@@ -1,4 +1,9 @@
-package me.iynotuo.judge.testcase;
+package me.iynotuo.judge.testcase.archive;
+
+import me.iynotuo.judge.testcase.bundle.StagedTestcase;
+import me.iynotuo.judge.testcase.bundle.StagedTestcaseWriter;
+import me.iynotuo.judge.testcase.repository.TestcaseRepositoryException;
+import me.iynotuo.judge.testcase.repository.TestcaseStaging;
 
 import me.iynotuo.judge.common.exception.BusinessException;
 import me.iynotuo.judge.common.exception.ErrorCode;
