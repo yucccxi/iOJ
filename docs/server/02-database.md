@@ -166,11 +166,11 @@ ${IOJ_TESTCASE_ROOT}/
 - bundle 文件名是随机 32 位十六进制字符串，不使用 `ordinal`。
 - 每个 ZIP 单独计算 SHA-256，并且只包含两个条目：`<random>.in` 和 `<random>.out`；不再有整题 bundle。
 - `manifest.json` 是当前 testcase 集合的唯一事实来源，记录 `id`、`ordinal`、`bundle`、`sha256`、`bundleSize`、`inputBytes`、`outputBytes`、`createdAt`。
-- `id` 是由文件仓库生成的随机正 `Long`，只在题目内唯一；新增、替换、删除时由 `problemId` 级别的读写锁保护。
+- `id` 是由文件仓库生成的随机正 `Long`，只在题目内唯一；对外 HTTP API 以十进制字符串返回；新增、替换、删除时由 `problemId` 级别的读写锁保护。
 - `ordinal` 从 1 开始，仅用于展示和判题结果编号；删除中间 testcase 后不重排，后续新增使用 `max(ordinal) + 1`；`PUT /testcases` 全量替换会重置为 `1..N`。
 - 写入先落到临时文件，再原子移动到目标文件；`manifest.json` 也通过临时文件原子替换。失败或崩溃可能留下孤立 bundle，但 manifest 不会指向不存在的文件。
 - ZIP 批量导入（`/testcases/archive`）：解析阶段不持有题目写锁，在根目录 `.staging/<uuid>/` 下生成新 bundle；全部校验完成后在题目写锁内原子移动 bundle、原子替换 `manifest.json`（`PUT` 替换重置 `ordinal` 为 `1..N`，`POST` 追加在锁内检查数量上限并使用 `max(ordinal) + 1`），失败时删除本次已移动的新 bundle、旧 manifest 保持不变；替换提交完成后才删除旧 bundle，因此提交瞬间新旧 bundle 同时存在；staging 在成功/失败后清理，启动时清理残留 `.staging`。
-- testcase 不在数据库中；原有 JSON 测试数据 HTTP API 字段和 URL 保持不变，ZIP 批量导入接口见 [题目与测试数据 API](../api/frontend/03-problems.md#7-测试数据)。
+- testcase 不在数据库中；原有 JSON 测试数据 HTTP API 的 URL 与请求字段保持不变，但响应中的测试点 `id` 与 `testcaseId` 路径参数对外为十进制字符串（内部存储与 manifest 仍为 `long`）；ZIP 批量导入接口与完整契约见 [题目与测试数据 API](../api/frontend/03-problems.md#7-测试数据)。
 
 ### 4.6 tags / problem_tags —— 标签
 

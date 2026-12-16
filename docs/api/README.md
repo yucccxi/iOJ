@@ -17,6 +17,7 @@
 | OpenAPI | 构建后发布在 `/openapi/ioj-api-v1.json`；接口变更后在仓库根目录执行 `./mvnw -Popenapi -pl server -am package` 重新生成，再按 [后端测试 §7.3](../server/10-testing.md#73-openapi) 校验并同步更新 `docs/api/`；前端用 `openapi-typescript` 生成类型 |
 | 请求格式 | 普通 JSON 请求使用 `Content-Type: application/json`，UTF-8；测试数据 ZIP 导入接口（`/api/v1/problems/{problemId}/testcases/archive`）使用 `Content-Type: multipart/form-data`，文件部分名为 `file`，详见[题目与测试数据](frontend/03-problems.md#7-测试数据) |
 | 字段命名 | JSON 使用 camelCase，大小写敏感；JSON 请求体里多传的字段会被忽略 |
+| 测试点 ID | 测试点响应中的 `id` 是 JSON 字符串（标准十进制表示，内部为随机正 `Long`，值可能超过 JS 安全整数 `2^53 - 1`）；`testcaseId` 路径参数也使用十进制字符串，服务端解析为 `long`。前端应按字符串原样保存、比较和拼接 URL，不要做 `Number(...)`、`parseInt` 或 `parseFloat` 转换；题目等其他实体 id 仍为 JSON 数字，内部判题 API 的 `testcaseId` / `testcaseRefs[].id` 仍为整数 / `long` |
 | 成功 HTTP 状态 | 所有业务成功都返回 `200`，包括创建与删除；不使用 `201` / `204` |
 | 时间 | 本地时间字符串，无时区后缀，例如 `2026-10-30T11:18:05`；可能带小数秒，按字符串或日期库解析。站内生成时间取决于 server JVM 时区，部署环境应统一设置 `TZ=Asia/Shanghai`（未设置时可能是 UTC）；外部题的 `time` 固定为中国时区（UTC+8）的裸时间字符串 |
 | 枚举 | 大写英文，例如 `EASY`、`PUBLISHED`、`WRONG_ANSWER` |
@@ -257,6 +258,7 @@ Authorization: Bearer <judge-key>
 - 前端接口使用 `/api/v1` 前缀；新增可选字段视为兼容变更，删除字段、改变字段含义或枚举取值视为不兼容变更。
 - 不兼容变更必须新增版本前缀或提供迁移期。
 - 已废弃：`GET /api/v1/problems`（题目列表）。登录状态下返回 `405` + `1000`，未登录时可能先返回 `401`；替代接口为 `GET /api/v1/catalog`。
+- 不兼容变更（按已确认方案直接修改现有 v1，不新增版本前缀，无新旧类型并存期）：测试点接口响应中的 `id` 由 JSON 数字改为十进制字符串，`GET/DELETE /api/v1/problems/{problemId}/testcases/{testcaseId}` 的 `testcaseId` 路径参数在 OpenAPI 中由 `integer/int64` 改为 `string`（服务端仍解析为 `long`）；内部判题 API 不受影响。前端需重新生成 OpenAPI 类型，并在保存、比较和拼接 URL 时把测试点 id 作为字符串处理，不要使用 `Number(...)`、`parseInt` 或 `parseFloat`；详见 [题目与测试数据](frontend/03-problems.md#7-测试数据)。
 - 内部判题协议使用独立版本号（当前 `7`），详见 [内部判题 API](judge/README.md)。v6 使用 `/internal/judge/ws` 作为控制面；v7 增加 setup 阶段的 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，server 与所有 Agent 必须同时升级，不支持 v6 Agent 混跑。
 - 协议版本不兼容时，Agent 启动拉取 `/config` 会以退出码 `78` 拒绝启动；已运行的旧 Agent 在 WS `hello` 阶段会被 `1008` 关闭并按退避重连，不能领取任务。
 

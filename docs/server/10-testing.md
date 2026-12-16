@@ -76,9 +76,10 @@ server-tests/
 | `api/test_problems.py`、`test_testcases.py`、`test_catalog_external.py`、`test_submissions.py`、`test_user_profile_lookup.py`、`test_admin_*.py`、`test_limits.py`、`test_security_matrix.py`、`test_server_startup.py` | 题目、测试点、题库、提交（含公开详情）、公开用户资料查询、管理员、限额、权限矩阵、启动 |
 | `api/test_testcase_archive_upload.py` | ZIP 测试点导入：替换/追加/UTF-8 内容、权限与 HTTP 状态、JSON 接口兼容、ZIP 结构错误、JSON 语法/schema 错误、大小/数量/zip bomb 边界、失败原子性与 staging 清理、multipart 层限额错误信封 |
 | `api/test_testcase_default_limits.py` | 真实上传 32 MiB 字段，验证默认单条测试点上限 |
+| `api/test_testcase_id_string.py` | 测试点 id 字符串契约：列表/详情/创建/JSON 替换/ZIP 追加与替换返回字符串 id；超过 JS 安全整数 `2^53-1` 的 id 无损查询/追加/删除；非法/溢出的 `testcaseId` 返回 `400` + `1000`，合法但不存在（含负数）返回 `404` + `3004` |
 | `api/test_submission_rate_limit.py` | 提交最小间隔拒绝及恢复、被拒绝不延长冷却、用户隔离、管理员豁免、校验失败不计数、关闭配置 |
 | `api/test_submission_detail_public.py` | 未发布和已下架题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
-| `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比，以及静态契约可访问性 |
+| `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比（含测试点 DTO `id` 与 `testcaseId` 路径参数为 `string` 的 schema 断言），以及静态契约可访问性 |
 | `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release；`PROTOCOL_VERSION` 断言为 7。鉴权失败用例见 `api/test_admin_judge_access.py` |
 | `judge/test_task_heartbeat.py` | 协议级用例：`hello_ack` 心跳间隔、心跳延长 setup 租约、错误 token 拒绝、首个 `case_progress` 后忽略、setup 上限、畸形心跳、跨任务 token、v6 `hello` 被拒绝 |
 | `judge/test_task_heartbeat_e2e.py` | 真实 Agent：慢测试用例下载（`throttle_proxy` 限速）和慢编译在首个 `case_progress` 前不被误取消 |

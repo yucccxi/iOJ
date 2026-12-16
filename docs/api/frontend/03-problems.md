@@ -419,12 +419,14 @@
 | 401 | `1002` | 未登录 |
 | 403 | `1003` | 已登录但不是该题作者，也不是管理员 |
 | 404 | `3001` | `problemId` 对应的题目不存在 |
-| 404 | `3004` | `testcaseId` 不存在或不属于该 `problemId` |
+| 404 | `3004` | `testcaseId` 解析为 `long` 后不存在或不属于该 `problemId` |
 | 400 | `3005` | 单题测试数据数量超过上限（默认 100 条，由 `ioj.problem.max-testcases` 配置） |
-| 400 | `1000` | 单条 `input`/`output` 的 UTF-8 字节数超过上限（默认 32 MiB，由 `ioj.problem.max-testcase-bytes` 配置）；路径参数不是整数 |
+| 400 | `1000` | 单条 `input`/`output` 的 UTF-8 字节数超过上限（默认 32 MiB，由 `ioj.problem.max-testcase-bytes` 配置）；`problemId` 不是整数；`testcaseId` 无法解析为 `long`（非十进制数字串或超出 `long` 范围） |
 | 400 | `1001` | 元素缺少 `input` / `output` 或值为 `null` |
 
 > JSON 接口与 ZIP 导入接口的额外失败情况分别见 7.3、7.4 和 7.5、7.6；ZIP 导入的默认大小、数量和并发限制见 [部署与运维 §3.1](../../server/04-deployment.md#31-主服务器环境变量)。
+
+> 测试点响应中的 `id` 统一为 JSON 字符串（标准十进制表示，内部仍是随机正 `Long`，可能超过 JS 安全整数 `2^53 - 1`）；`testcaseId` 路径参数也使用十进制字符串，服务端解析为 `long`。前端必须按字符串原样保存、比较和拼接 URL，不要做 `Number(...)`、`parseInt` 或 `parseFloat` 转换；题目 id 等其他实体 id 仍为 JSON 数字。
 
 ### 7.1 测试数据列表
 
@@ -437,20 +439,20 @@
   "code": 0,
   "message": "ok",
   "data": [
-    { "id": 482910375621, "ordinal": 1, "inputBytes": 4, "outputBytes": 2, "createdAt": "2026-10-30T11:18:05" },
-    { "id": 730192846554, "ordinal": 2, "inputBytes": 8, "outputBytes": 3, "createdAt": "2026-10-30T11:18:05" }
+    { "id": "482910375621", "ordinal": 1, "inputBytes": 4, "outputBytes": 2, "createdAt": "2026-10-30T11:18:05" },
+    { "id": "730192846554", "ordinal": 2, "inputBytes": 8, "outputBytes": 3, "createdAt": "2026-10-30T11:18:05" }
   ]
 }
 ```
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data[].id` | integer | 测试数据 id，由 server 本地 testcase 文件仓库生成的随机正 `Long`，不是数据库自增；仅在题目内唯一 |
+| `data[].id` | string | 测试数据 id 的十进制字符串；内部由 server 本地 testcase 文件仓库生成随机正 `Long`，不是数据库自增，仅在题目内唯一；值可能超过 `2^53 - 1` |
 | `data[].ordinal` | integer | 展示/排序编号，从 1 开始；与提交结果 `cases[].ordinal` 对应，删除中间数据后允许出现空位 |
 | `data[].inputBytes` / `outputBytes` | integer | 输入/输出的 UTF-8 字节数，不是字符数 |
 | `data[].createdAt` | string | 创建时间 |
 
-列表按 `ordinal` 升序。`id` 与 `ordinal` 解耦：删除中间数据不会重排或复用其他数据的 `id`；`PUT /testcases` 全量替换会重新生成所有 testcase 的 `id`，并把 `ordinal` 重置为 `1..N`。
+列表按 `ordinal` 升序。`id` 与 `ordinal` 解耦：删除中间数据不会重排或复用其他数据的 `id`；`PUT /testcases` 全量替换会重新生成所有 testcase 的 `id`（仍为十进制字符串），并把 `ordinal` 重置为 `1..N`。
 
 ### 7.2 查看单条测试数据
 
@@ -458,14 +460,16 @@
 
 | 路径参数 | 类型 | 说明 |
 | --- | --- | --- |
-| `testcaseId` | integer | 测试数据 id，必须属于 `problemId` |
+| `testcaseId` | string | 测试数据 id 的十进制字符串，必须属于 `problemId` |
+
+`testcaseId` 按十进制整数解析为 `long`（可选正负号、允许前导零）：非数字或超出 `long` 范围返回 `400` + `1000`；解析成功但不存在返回 `404` + `3004`（负数同样按不存在处理）。
 
 ```json
 {
   "code": 0,
   "message": "ok",
   "data": {
-    "id": 482910375621,
+    "id": "482910375621",
     "ordinal": 1,
     "input": "1 2\n",
     "output": "3\n"
@@ -475,7 +479,7 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data.id` | integer | 测试数据 id |
+| `data.id` | string | 测试数据 id（十进制字符串；可能超过 `2^53 - 1`） |
 | `data.ordinal` | integer | 测试数据编号，从 1 开始 |
 | `data.input` | string | 标准输入原文，保留换行 |
 | `data.output` | string | 期望输出原文 |
@@ -505,7 +509,7 @@
   "code": 0,
   "message": "ok",
   "data": {
-    "id": 846201937552,
+    "id": "846201937552",
     "ordinal": 3,
     "inputBytes": 4,
     "outputBytes": 2,
@@ -529,7 +533,7 @@
 ]
 ```
 
-- 会替换该题原来的全部测试数据，为每条数据生成新的 `id` 和 bundle，`ordinal` 从 1 重新排。
+- 会替换该题原来的全部测试数据，为每条数据生成新的 `id`（响应中为十进制字符串）和 bundle，`ordinal` 从 1 重新排。
 - 传 `[]` 表示清空；清空后该题无法提交/上架（返回 `3003`）。
 - 单次请求默认最多 100 条（由 `ioj.problem.max-testcases` 配置）；每个元素的 `input`/`output` 都不得为 `null`。
 - 单个 `input`/`output` 的 UTF-8 字节数不得超过 `ioj.problem.max-testcase-bytes`（默认值见部署文档 §3.1）。
@@ -541,7 +545,7 @@
   "code": 0,
   "message": "ok",
   "data": [
-    { "id": 846201937552, "ordinal": 1, "inputBytes": 4, "outputBytes": 2, "createdAt": "2026-10-30T11:20:00" }
+    { "id": "846201937552", "ordinal": 1, "inputBytes": 4, "outputBytes": 2, "createdAt": "2026-10-30T11:20:00" }
   ]
 }
 ```
@@ -604,14 +608,14 @@ Content-Type: application/zip
   "message": "ok",
   "data": [
     {
-      "id": 482910375621,
+      "id": "482910375621",
       "ordinal": 1,
       "inputBytes": 4,
       "outputBytes": 2,
       "createdAt": "2026-10-30T11:18:05"
     },
     {
-      "id": 730192846554,
+      "id": "730192846554",
       "ordinal": 2,
       "inputBytes": 8,
       "outputBytes": 3,
@@ -639,7 +643,7 @@ Content-Type: application/zip
 **行为说明**
 
 - 同步解析并提交，不产生异步任务；全部校验成功后才会写入测试点。任一校验或提交失败都不会改变原有测试点，失败/完成后 staging 文件会被清理。
-- 解析阶段不持有题目写锁；提交阶段在题目写锁内重新检查数量上限、分配 `ordinal` 和去重后的随机正 `Long` `id`、移动 bundle 并原子替换 `manifest.json`。同一题目的导入提交由写锁串行化：并发 `POST` 追加不丢数据，并发 `PUT` 后提交者覆盖先提交者（最后写入生效）。
+- 解析阶段不持有题目写锁；提交阶段在题目写锁内重新检查数量上限、分配 `ordinal` 和去重后的随机正 `Long` `id`（响应中为十进制字符串）、移动 bundle 并原子替换 `manifest.json`。同一题目的导入提交由写锁串行化：并发 `POST` 追加不丢数据，并发 `PUT` 后提交者覆盖先提交者（最后写入生效）。
 - 并发导入由 `ioj.problem.max-testcase-import-concurrency`（默认 2）限制；超出同时解析上限的请求等待许可，不返回 `429`。
 - 不幂等：重复 `POST` 会重复追加测试点；网络超时后重试前应先通过 `GET /testcases` 确认。
 - 原有 JSON 的 `POST` / `PUT /testcases` 接口行为不变。
@@ -668,7 +672,7 @@ Content-Type: application/zip
 
 **成功响应**
 
-`200` + 统一信封，`data` 为替换后该题全部测试点摘要列表，按 `ordinal` 升序，字段含义同 7.1；示例同 7.5。替换会删除原有测试点及其旧 bundle，为每条新数据重新生成 `id`、bundle 和 `createdAt`，`ordinal` 重置为 `1..N`。
+`200` + 统一信封，`data` 为替换后该题全部测试点摘要列表，按 `ordinal` 升序，字段含义同 7.1；示例同 7.5。替换会删除原有测试点及其旧 bundle，为每条新数据重新生成 `id`（响应中为十进制字符串）、bundle 和 `createdAt`，`ordinal` 重置为 `1..N`。
 
 **空数组语义**
 
@@ -683,11 +687,15 @@ Content-Type: application/zip
 
 - 同步解析并原子提交：解析阶段不持有题目写锁，全部校验通过后在题目写锁内移动新 bundle 并原子替换 `manifest.json`，再删除旧 bundle；失败时原测试数据保持不变并清理 staging。
 - 并发 `PUT` 后提交者覆盖先提交者（最后写入生效）；导入并发限制、staging 清理、代理 `413` 提示和不修改原有 JSON 接口的说明同 7.5。
-- 每次 `PUT` 都会替换全部测试点并重新生成 `id`、bundle 和 `createdAt`，不能把“内容相同”作为幂等重试依据；网络超时后重试前应先查询确认。
+- 每次 `PUT` 都会替换全部测试点并重新生成 `id`（仍为十进制字符串）、bundle 和 `createdAt`，不能把“内容相同”作为幂等重试依据；网络超时后重试前应先查询确认。
 
 ### 7.7 删除一条测试数据
 
 `DELETE /api/v1/problems/{problemId}/testcases/{testcaseId}` ｜ 作者/管理员
+
+| 路径参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `testcaseId` | string | 测试数据 id 的十进制字符串；解析与失败规则同 7.2 |
 
 **成功响应**
 
@@ -705,6 +713,7 @@ Content-Type: application/zip
 
 | HTTP | 错误码 | 触发条件 |
 | --- | --- | --- |
+| 400 | `1000` | 路径参数 `testcaseId` 无法解析为 `long`（非十进制数字串或超出 `long` 范围） |
 | 404 | `3004` | 测试数据不存在或不属于该题 |
 
 ## 相关文档
