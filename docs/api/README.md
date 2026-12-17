@@ -154,10 +154,11 @@ Authorization: Bearer <judge-key>
 | code | HTTP | 含义 |
 | --- | --- | --- |
 | `3001` | 404 | 题目不存在 |
-| `3002` | 403 | 题目尚未发布或已下架 |
+| `3002` | 403 | 题目尚未发布（仅作者和管理员可访问/提交） |
 | `3003` | 400 | 题目至少需要一个测试点 |
 | `3004` | 404 | 测试点不存在或不属于该题 |
 | `3005` | 400 | 测试点数量超出上限 |
+| `3006` | 409 | 题目不是草稿状态，无法执行该操作（`PROBLEM_NOT_DRAFT`）；仅 `DRAFT` 可修改/删除题目、写测试点、写判题器，非草稿提交审核也返回该错误码 |
 | `4001` | 404 | 提交记录不存在 |
 | `4002` | 400 | 语言不受支持 |
 | `4003` | 400 | 代码长度超出限制 |
@@ -180,7 +181,7 @@ Authorization: Bearer <judge-key>
 | 用户角色 | `USER` / `ADMIN` | 用户资料、管理后台、权限判断 |
 | 用户状态 | `ACTIVE` / `BANNED` | 管理后台封禁/解封 |
 | 难度 | `EASY` / `MEDIUM` / `HARD` / `UNKNOWN` | 题目、统一题库；本地题不得创建 `UNKNOWN` |
-| 题目状态 | `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` / `HIDDEN` | 我的题目、审核列表、题目详情 |
+| 题目状态 | `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` | 我的题目、审核列表、题目详情、状态接口 |
 | 语言 | `JAVA` / `CPP` / `C` / `PYTHON3` | 提交、语言列表 |
 | 图形验证码用途 | `LOGIN` / `EMAIL_SENDING` | `POST /api/v1/captcha` 的 `purpose` |
 | 邮箱验证码用途 | `REGISTER` / `RESET_PASSWORD` | 服务端内部；注册码与重置码不得混用 |
@@ -193,10 +194,15 @@ Authorization: Bearer <judge-key>
 
 | 状态 | 含义 | 公开可见 | 说明 |
 | --- | --- | --- | --- |
-| `DRAFT` | 草稿 | 否 | 当前版本不会产生，保留给将来 |
-| `PENDING_REVIEW` | 待审核 | 否 | 关闭自动发布时，普通用户上传后的初始状态 |
-| `PUBLISHED` | 已发布 | 是 | 管理员上传、自动发布或管理员审核通过 |
-| `HIDDEN` | 已下架 | 否 | 管理员驳回或下架 |
+| `DRAFT` | 草稿 | 否 | 新题初始状态（所有用户包括管理员）；仅作者和管理员可见；唯一可修改/删除题目、写测试点和判题器的状态；作者/管理员可提交测试 |
+| `PENDING_REVIEW` | 待审核 | 否 | 作者提交审核且 `ioj.problem.auto-publish=false` 时进入；仅作者和管理员可见；禁止修改（需先转回 `DRAFT`，否则 `409 + 3006`）；作者/管理员可提交测试 |
+| `PUBLISHED` | 已发布 | 是 | 可公开浏览与题库检索；所有登录用户可提交；禁止修改（需先转回 `DRAFT`，否则 `409 + 3006`） |
+
+状态迁移入口：
+
+- 作者使用 `PATCH /api/v1/problems/{id}/status`：目标 `DRAFT` 可从任意状态转回（幂等）；目标 `PENDING_REVIEW` 仅从 `DRAFT` 提交且要求至少 1 条测试点（`400 + 3003`），`ioj.problem.auto-publish=true` 时实际直接变为 `PUBLISHED`，否则为 `PENDING_REVIEW`；该规则对所有作者（含管理员）统一生效。
+- 管理员使用 `PATCH /api/v1/admin/problems/{id}/status`：可从任意状态切换为任意保留状态；设为 `PUBLISHED` 要求至少 1 条测试点（`400 + 3003`）。
+- 非 `DRAFT` 状态的题目修改/删除、测试点写接口、判题器写接口均返回 `409 + 3006`；作者或管理员需先转回 `DRAFT`。
 
 ## 7. 可见性与权限
 
@@ -207,17 +213,21 @@ Authorization: Bearer <judge-key>
 | 注册、登录、找回密码、获取图形验证码 | 可以 | 可以 | 可以 | 可以 |
 | 浏览已发布题目、统一题库、参考数据 | 可以 | 可以 | 可以 | 可以 |
 | 上传题目 | 不可以 | 可以 | 可以 | 可以 |
-| 编辑 / 删除题目 | 不可以 | 不可以 | 可以 | 可以 |
-| 提交代码 | 不可以 | 可以 | 可以 | 可以 |
+| 作者提交审核 / 转回草稿（`PATCH /problems/{id}/status`） | 不可以 | 不可以 | 仅本人题目 | 仅本人题目（管理员非作者不可，`403 + 1003`） |
+| 编辑 / 删除题目（仅 `DRAFT`） | 不可以 | 不可以 | 可以（仅 `DRAFT`） | 可以（仅 `DRAFT`） |
+| 提交代码（`PUBLISHED`） | 不可以 | 可以 | 可以 | 可以 |
+| 提交代码（`DRAFT` / `PENDING_REVIEW`） | 不可以 | 不可以 | 可以 | 可以 |
 | 查看提交列表（不含代码和判题信息） | 可以 | 可以 | 可以 | 可以 |
 | 查看提交详情（代码、编译信息、判题信息、逐点结果） | 可以 | 可以 | 可以 | 可以 |
-| 查看隐藏测试点 / 判题器源码 | 不可以 | 不可以 | 可以 | 可以 |
-| 查看未发布题目详情 | 不可以 | 不可以 | 可以 | 可以 |
-| 题目审核、用户管理、标签/scope/判题机管理 | 不可以 | 不可以 | 不可以 | 可以 |
+| 查看隐藏测试点 / 判题器源码 | 不可以 | 不可以 | 可以（任意状态只读） | 可以（任意状态只读） |
+| 写测试点 / 写判题器（仅 `DRAFT`） | 不可以 | 不可以 | 可以（仅 `DRAFT`） | 可以（仅 `DRAFT`） |
+| 查看未发布题目详情（`DRAFT` / `PENDING_REVIEW`） | 不可以 | 不可以 | 可以 | 可以 |
+| 管理员设置题目状态、用户管理 | 不可以 | 不可以 | 不可以 | 可以 |
+| 维护标签/Scope 字典、管理判题 key、查看判题节点 | 不可以 | 不可以 | 不可以 | 可以 |
 
-权限判定：`/api/v1/admin/**` 需要 `ADMIN` 角色；题目、测试点、判题器等资源按作者与管理员判断；提交列表和提交详情是公开接口，不做资源级权限判断。实现架构见 [架构设计](../server/01-architecture.md#6-权限模型)。
+权限判定：`/api/v1/admin/**` 需要 `ADMIN` 角色；题目、测试点、判题器等资源按作者与管理员判断；题目、测试点、判题器的写接口还要求题目处于 `DRAFT`（非草稿 `409 + 3006`）；作者状态接口 `PATCH /api/v1/problems/{id}/status` 只允许题目作者本人（管理员非作者 `403 + 1003`）；提交列表和提交详情是公开接口，不做资源级权限判断。实现架构见 [架构设计](../server/01-architecture.md#6-权限模型)。
 
-> `GET /api/v1/submissions` 不按题目可见性过滤：未发布题目的提交摘要也可能被公开列出。`GET /api/v1/submissions/{id}` 同样不按题目可见性过滤：未发布题目的提交代码、编译信息和判题信息也对匿名用户公开。未发布题目的“不可见”只约束题面详情；如果业务要求更严格的隔离，需要在服务端补过滤，前端不得依赖列表为空来判断题目未发布。
+> `GET /api/v1/submissions` 不按题目可见性过滤：`DRAFT` / `PENDING_REVIEW` 题目的提交摘要也可能被公开列出。`GET /api/v1/submissions/{id}` 同样不按题目可见性过滤：未发布题目的提交代码、编译信息和判题信息也对匿名用户公开。未发布题目的“不可见”只约束题面详情；如果业务要求更严格的隔离，需要在服务端补过滤，前端不得依赖列表为空来判断题目未发布。
 
 > `GET /api/v1/submissions/progress` 和 `GET /api/v1/submissions/{id}` 都公开逐点结果和 `cases[].message`。提交详情还返回代码、`compileMessage` 和顶层 `judgeMessage`；progress 只读内存，不返回这些字段，completed 条目默认保留 60 秒（周期清理最长约 70 秒）。
 
@@ -259,6 +269,7 @@ Authorization: Bearer <judge-key>
 - 不兼容变更必须新增版本前缀或提供迁移期。
 - 已废弃：`GET /api/v1/problems`（题目列表）。登录状态下返回 `405` + `1000`，未登录时可能先返回 `401`；替代接口为 `GET /api/v1/catalog`。
 - 不兼容变更（按已确认方案直接修改现有 v1，不新增版本前缀，无新旧类型并存期）：测试点接口响应中的 `id` 由 JSON 数字改为十进制字符串，`GET/DELETE /api/v1/problems/{problemId}/testcases/{testcaseId}` 的 `testcaseId` 路径参数在 OpenAPI 中由 `integer/int64` 改为 `string`（服务端仍解析为 `long`）；内部判题 API 不受影响。前端需重新生成 OpenAPI 类型，并在保存、比较和拼接 URL 时把测试点 id 作为字符串处理，不要使用 `Number(...)`、`parseInt` 或 `parseFloat`；详见 [题目与测试数据](frontend/03-problems.md#7-测试数据)。
+- 不兼容变更（按已确认方案直接修改现有 v1，不新增版本前缀，无新旧类型并存期）：题目状态枚举移除 `HIDDEN`（仅保留 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`）；`POST /api/v1/problems` 对所有用户一律创建为 `DRAFT`；仅 `DRAFT` 可修改/删除题目、写测试点与判题器，非草稿返回 `409 + 3006`；新增作者状态接口 `PATCH /api/v1/problems/{id}/status` 与 `GET /api/v1/problems/mine` 的 `status` 筛选，`GET /api/v1/admin/problems` 的状态枚举同步移除 `HIDDEN`。前端需重新生成 OpenAPI 类型并按新流程适配，详见 [题目与测试数据](frontend/03-problems.md) 与 [管理后台](frontend/05-admin.md)。
 - 内部判题协议使用独立版本号（当前 `7`），详见 [内部判题 API](judge/README.md)。v6 使用 `/internal/judge/ws` 作为控制面；v7 增加 setup 阶段的 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，server 与所有 Agent 必须同时升级，不支持 v6 Agent 混跑。
 - 协议版本不兼容时，Agent 启动拉取 `/config` 会以退出码 `78` 拒绝启动；已运行的旧 Agent 在 WS `hello` 阶段会被 `1008` 关闭并按退避重连，不能领取任务。
 

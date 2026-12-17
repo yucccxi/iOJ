@@ -8,7 +8,7 @@
 
 `GET /api/v1/catalog` ｜ 公开
 
-把本地题目和外部 OJ 题目（只存链接元数据）放进同一个列表筛选与分页。本地题只返回 `PUBLISHED`；外部题没有发布状态，全部参与。
+把本地题目和外部 OJ 题目（只存链接元数据）放进同一个列表筛选与分页。本地题只返回 `PUBLISHED`；新题一律先创建为 `DRAFT`，只有在作者提交审核（`ioj.problem.auto-publish=true` 时直接发布）或管理员设为 `PUBLISHED` 后才进入题库。外部题没有发布状态，全部参与。
 
 ### 1.1 查询参数
 
@@ -131,7 +131,7 @@
 
 ### 1.5 行为说明
 
-- 只返回已发布本地题；草稿/待审核/已下架本地题请用 `GET /problems/mine` 或管理员审核列表。
+- 只返回已发布本地题；草稿/待审核等非 `PUBLISHED` 本地题请用 `GET /problems/mine` 或管理员审核列表。
 - `rating` 精确筛选和 `minRating` / `maxRating` 不会命中 `NULL`（未评分）题；接口返回的 `-1` 只用于展示。
 - 标签与 scope 对两类题都生效；`tagMatch=ALL` 要求题目标签包含全部请求的 id。
 - 分页参数越界会被纠正，不返回错误；`total` 是满足条件的总条数。
@@ -192,7 +192,7 @@
 | --- | --- | --- |
 | `data[].id` | integer | 标签 id，用于 `GET /catalog?tagId=` 和出题时的 `tagIds` |
 | `data[].name` | string | 标签名 |
-| `data[].problemCount` | integer | 使用该标签的**已发布**本地题 + 外部题数量；草稿/待审核/已下架本地题不计入 |
+| `data[].problemCount` | integer | 使用该标签的**已发布**本地题 + 外部题数量；草稿/待审核本地题不计入 |
 
 **行为说明**
 

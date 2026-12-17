@@ -132,7 +132,7 @@ judge_key_id / judge_node_id / claim_token / claimed_at / attempt_count
 - WS session、内存租约、待判队列和两类限流状态都保存在主服务器内存中。运行期 `PendingSubmissionReconciliation` 每 `reconcile-interval-ms`（默认 30 秒）扫描直接 SQL 插入的 `PENDING` 并补入队列，队列 ready 前 dispatcher 不下发任务。
 - 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。WS 断开/连接层心跳超时会立即重排，不等租约到期；setup 心跳到达 setup deadline 后会被拒绝并发送 `task_cancelled`，不会无限保活。
 - 同一 token 的重复结果在 `task_result_ack` 中幂等成功；旧 token 的迟到结果返回 `success=false, code=1005`，不会覆盖新结果。
-- `ACCEPTED` 结果提交事务后发布 `SubmissionAcceptedEvent`，由 `SubmissionAcceptedListener` 在独立事务中通过 `AcceptedCountUpdater` 把 `problems.accepted_count` +1；监听器失败只记录日志，不回滚或改变已提交的结果。
+- `ACCEPTED` 结果提交事务后发布 `SubmissionAcceptedEvent`，由 `SubmissionAcceptedListener` 在独立事务中通过 `AcceptedCountUpdater` 条件更新 `problems.accepted_count + 1`（`WHERE id = ? AND status = 'PUBLISHED'`）；仅当题目当前存在且状态为 `PUBLISHED` 时生效，否则影响 0 行并跳过（记录 debug 日志）；监听器失败只记录日志，不回滚或改变已提交的结果；同一 token 重复回报幂等不重复增加。
 
 ## 3. 一次判题做了什么（Isolate）
 
@@ -163,7 +163,7 @@ AgentRunner.execute(RunningTask)（RunningTask 以 claimToken 区分）
 │   └── 汇总取最大耗时/内存，返回 JudgeOutcome
 └── AgentTaskMapper.toResult → WS task_result
     └── JudgeResultService：条件更新 submissions + 重写 submission_cases
-        ├── 结果事务提交后发布 SubmissionAcceptedEvent（AFTER_COMMIT 监听器在独立事务中更新 accepted_count，失败仅记日志）
+        ├── 结果事务提交后发布 SubmissionAcceptedEvent（AFTER_COMMIT 监听器在独立事务中条件更新 accepted_count，仅题目当前为 PUBLISHED 时生效，否则跳过；失败仅记日志）
         └── 成功/幂等后 task_result_ack(success=true)，进度移入 completed cache
 ```
 
@@ -312,7 +312,7 @@ Agent 执行参数（`ioj.judge.max-output-bytes`、`ioj.judge.max-compile-outpu
 | 判题器源码 | `problems.checker_code`（`MEDIUMTEXT NULL`） | `NULL` 或空白 = 用内置 `OutputComparator` 逐行 token 比较；非空源码会随 WS `task` 消息下发给 Agent |
 | 主服务器 checker 开关/探针 | `server/src/main/resources/application.yaml` 的 `ioj.judge.checker.enabled` / `probe-commands` | 只决定 bootstrap 中的 `checkerEnabled` 和探针命令，**不控制远程 Agent 是否执行** |
 | Agent checker 开关/限制 | `judge-agent/src/main/resources/application.yaml` 的 `ioj.judge.checker.*` | 远程 Agent 实际执行开关和时限/内存/编译限制；必须逐台配置 |
-| 源码读写接口 | `GET/PUT /api/v1/problems/{id}/checker` | 仅作者与管理员 |
+| 源码读写接口 | `GET/PUT /api/v1/problems/{id}/checker` | 仅作者与管理员；`GET` 任意状态可读，`PUT` 仅 `DRAFT` 可写（非草稿 `409 + 3006`） |
 
 `checker_code` 是**故意不放进** `ProblemMapper.findById` 的：公开的题目详情接口走那条查询，把判题器源码带出去等于泄漏判题规则。详情接口只返回 `hasChecker`。
 

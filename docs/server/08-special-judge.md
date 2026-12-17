@@ -170,7 +170,7 @@ Checker 是题目设置的一部分，需要由题目作者或管理员管理。
 | 上传 / 替换 | `PUT /api/v1/problems/{id}/checker`，请求体 `{ "code": "..." }` |
 | 清空 | `PUT /api/v1/problems/{id}/checker`，请求体 `{ "code": "" }` |
 
-两个接口都只对题目作者与管理员开放；完整字段与错误码见 [题目与测试数据](../api/frontend/03-problems.md#6-判题器special-judge)。上传前请先在本地编译并测试。清空 Checker 后，该题会恢复使用默认 token 比较。
+两个接口都只对题目作者与管理员开放；`GET /api/v1/problems/{id}/checker` 在任意题目状态可读，`PUT /api/v1/problems/{id}/checker` 仅题目为 `DRAFT` 时可写（非草稿返回 `409 + 3006`，需先转回 `DRAFT`）。完整字段与错误码见 [题目与测试数据](../api/frontend/03-problems.md#6-判题器special-judge)。上传前请先在本地编译并测试。清空 Checker 后，该题会恢复使用默认 token 比较。
 
 更换测试数据后建议复查一遍 Checker：`answer.txt` 的内容会随测试数据一起变化，依赖标准答案的 Checker 需要重新验证。
 

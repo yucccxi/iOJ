@@ -65,7 +65,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_JWT_SECRET` | string | 是 | 开发用弱密钥 | 令牌签名密钥，至少 32 字节，**必须覆盖**；过短会导致启动失败 |
 | `IOJ_OPENAPI_ENABLED` | boolean | 否 | `false` | 是否启用 Springdoc 的 `/v3/api-docs` 端点；生产保持关闭，调试或生成前端类型时临时开启 |
 | `IOJ_CORS_ORIGINS` | string | 否 | `http://localhost:5173` | 允许的前端来源，多个用逗号分隔 |
-| `IOJ_PROBLEM_AUTO_PUBLISH` | boolean | 否 | `true` | 普通用户上传题目是否直接发布；对外开放注册时建议设为 `false` |
+| `IOJ_PROBLEM_AUTO_PUBLISH` | boolean | 否 | `true` | 作者通过 `PATCH /api/v1/problems/{id}/status` 提交草稿审核时是否直接变为 `PUBLISHED`（`true`）或进入 `PENDING_REVIEW` 等待管理员审核（`false`）；对所有作者（含管理员）统一生效；`POST /api/v1/problems` 始终创建 `DRAFT`，不受此开关影响；对外开放注册时建议设为 `false` |
 | `IOJ_PROBLEM_MAX_TESTCASES` | integer | 否 | `100` | 单题测试点数量上限 |
 | `IOJ_PROBLEM_MAX_TESTCASE_BYTES` | integer | 否 | `33554432` | 单条测试点 `input`/`output` 各自的 UTF-8 字节上限（默认 32 MiB） |
 | `IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES` | integer | 否 | `1073741824` | 上传测试数据 ZIP 压缩包（multipart `file` 部分）的实际字节上限（默认 1 GiB） |
@@ -498,7 +498,7 @@ testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 
 
 ## 9. 升级与回滚
 
-升级前先备份数据库和当前 jar：
+> 本版本将 `problems.status` 枚举缩减为 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`（移除 `HIDDEN`），`schema.sql` 中该列默认值改为 `DRAFT`。升级已有数据库前，需确认存量 `HIDDEN` 题目已转换为 `DRAFT`（已有库不会由 `schema.sql` 自动修改）；新库直接用 `schema.sql` 初始化即可。升级前先备份数据库和当前 jar：
 
 ```bash
 mysqldump -uioj -p'<db-password>' --single-transaction --routines --triggers ioj \
@@ -566,7 +566,8 @@ sudo systemctl start ioj ioj-judge-agent
 - [ ] `IOJ_JWT_SECRET` 已替换为随机 48 字节，且不写在仓库里
 - [ ] 数据库密码已替换，MySQL 只监听内网/本机
 - [ ] 管理员密码已从 `admin123456` 改掉
-- [ ] `IOJ_PROBLEM_AUTO_PUBLISH` 按开放程度设置
+- [ ] `IOJ_PROBLEM_AUTO_PUBLISH` 按开放程度设置（仅影响作者提交草稿审核的结果，创建题目始终为 `DRAFT`）
+- [ ] 已有数据库升级时，存量 `HIDDEN` 题目已按运维流程转为 `DRAFT`（新库无需处理）
 - [ ] 主服务器未配置本地判题，仅负责调度；至少有一个 Agent 在线
 - [ ] 已在 `/api/v1/admin/judge-keys` 为每台判题机创建独立 key，旧 key 已禁用
 - [ ] 判题机已安装 Isolate，`isolate.service` 为 active，运行用户能执行 `isolate --version`，`isolate --check-config` 通过

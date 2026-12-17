@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- |
 | 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、ZIP 测试点批量导入、提交、管理员、公开用户资料、限额、权限矩阵、OpenAPI |
 | 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、setup 心跳、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
-| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/提交限流并发、ZIP 测试点并发导入 |
+| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/提交限流并发、ZIP 测试点并发导入、草稿生命周期与计数并发 |
 
 压力组还包含 4 个位于 `judge/` 的脚本：`judge/test_token_comparison_concurrency.py` 标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 标记 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 标记 `judge` / `slow` / `stress`，使用 `stress_server`，只启动 server。`stress/` 目录本身只启动 server；除 `test_token_comparison_concurrency.py` 外，其余压力用例不需要 Isolate。
 
@@ -58,7 +58,7 @@ server-tests/
 | `support/docker_mysql.py` / `support/database.py` | 启动 MySQL 容器或连接外部 MySQL；建库、执行 `schema.sql` / `seed.sql`、查询和清库 |
 | `support/http.py` | `ApiClient` / `ApiResponse`，提供 `assert_ok` / `assert_error` 和统一错误描述 |
 | `support/jwt.py` | 使用标准库构造与 `JwtTokenProvider` 兼容的 HS256 token（`make_hs256_token`），供 JWT 测试在不启动额外 server 的情况下构造有效、过期和跨密钥 token |
-| `support/factories.py` | 唯一后缀、注册登录、题目、测试点、提交、等待判题和管理员操作 |
+| `support/factories.py` | 唯一后缀、注册登录、题目（`create_problem` 返回 `DRAFT`、`create_problem_with_case` 建草稿→写测试点→提交审核）、状态操作（`set_problem_status` / `submit_problem` / `admin_set_problem_status`）、测试点、提交、等待判题和管理员操作 |
 | `support/testcase_archive.py` | 构造测试数据 ZIP 包（`build_archive` / `make_testcases_archive`）并封装 `/testcases/archive` 的 `upload_archive` 上传请求 |
 | `support/smtp.py` | 进程内 `aiosmtpd` 捕获邮件，支持按收件人等待邮件和读取验证码 |
 | `support/captcha.py` / `support/email_flow.py` | 插入已知答案的图形验证码，驱动邮箱验证码和找回密码流程 |
@@ -77,8 +77,10 @@ server-tests/
 | `api/test_testcase_archive_upload.py` | ZIP 测试点导入：替换/追加/UTF-8 内容、权限与 HTTP 状态、JSON 接口兼容、ZIP 结构错误、JSON 语法/schema 错误、大小/数量/zip bomb 边界、失败原子性与 staging 清理、multipart 层限额错误信封 |
 | `api/test_testcase_default_limits.py` | 真实上传 32 MiB 字段，验证默认单条测试点上限 |
 | `api/test_testcase_id_string.py` | 测试点 id 字符串契约：列表/详情/创建/JSON 替换/ZIP 追加与替换返回字符串 id；超过 JS 安全整数 `2^53-1` 的 id 无损查询/追加/删除；非法/溢出的 `testcaseId` 返回 `400` + `1000`，合法但不存在（含负数）返回 `404` + `3004` |
+| `api/test_problem_draft_lifecycle.py` | 创建恒为草稿、草稿/待审核/已发布可见性、`mine` 状态筛选、作者状态迁移与权限/校验、`auto-publish` 开/关、管理员任意状态切换与校验、所有写接口仅草稿可操作（题面/删除/测试点/ZIP/判题器）、非草稿只读接口可用 |
+| `api/test_problem_status_submission.py` | 各状态提交权限、0 测试点 `3003`、草稿/待审核提交不计 `submit_count`、发布后提交计入、转回草稿后继续提交不计数 |
 | `api/test_submission_rate_limit.py` | 提交最小间隔拒绝及恢复、被拒绝不延长冷却、用户隔离、管理员豁免、校验失败不计数、关闭配置 |
-| `api/test_submission_detail_public.py` | 未发布和已下架题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
+| `api/test_submission_detail_public.py` | `DRAFT` / `PENDING_REVIEW` 等非 `PUBLISHED` 题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
 | `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比（含测试点 DTO `id` 与 `testcaseId` 路径参数为 `string` 的 schema 断言），以及静态契约可访问性 |
 | `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release；`PROTOCOL_VERSION` 断言为 7。鉴权失败用例见 `api/test_admin_judge_access.py` |
 | `judge/test_task_heartbeat.py` | 协议级用例：`hello_ack` 心跳间隔、心跳延长 setup 租约、错误 token 拒绝、首个 `case_progress` 后忽略、setup 上限、畸形心跳、跨任务 token、v6 `hello` 被拒绝 |
@@ -89,8 +91,9 @@ server-tests/
 | `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 内存租约回收、队列顺序/去重、server 重启后重排所有 JUDGING 并恢复 PENDING |
 | `judge/test_progress_polling.py` | progress 公开逐点结果、纯内存过滤、completed 按配置清理（测试 server 为 1 秒保留/100 毫秒清理，生产默认见部署文档）、去重、100 个 id 上限 |
 | `judge/test_result_delete_race.py` | 结果上报与删除题目并发不死锁；标记 `judge` / `slow` / `stress`，由 `stress-tests` 执行 |
+| `judge/test_problem_stats_result_status.py` | 结果回传时按当前题目状态更新 `accepted_count`：草稿 AC 不计、发布后提交 AC 计入、判题期间转回草稿不计 |
 | `judge/test_judge_e2e.py`、`test_testcase_cache.py`、`test_isolate_command.py` | 真实 Isolate：四语言 AC、WA/CE/RE/TLE、实时进度、缓存刷新、命令行限额 |
-| `judge/test_public_submission_detail_e2e.py` | 真实 Isolate：编译错误 `compileMessage` 公开；WA 的 `judgeMessage` / `cases[].message` 公开；已下架题目判题信息公开 |
+| `judge/test_public_submission_detail_e2e.py` | 真实 Isolate：编译错误 `compileMessage` 公开；WA 的 `judgeMessage` / `cases[].message` 公开；非 `PUBLISHED`（草稿/待审核）题目判题信息公开 |
 | `api/test_admin_judge_access.py` | key 生命周期、WS 握手 401、key 禁用关闭连接、节点注册/离线 |
 | `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；所有调用方看到相同消息；多条 AC case 都有 message |
 | `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
@@ -100,6 +103,7 @@ server-tests/
 | `stress/test_submission_rate_limit_stress.py` | 提交限流并发：同用户 50 并发仅 1 个成功且落库为 1，20 个不同用户并发独立成功，管理员 30 并发豁免，输出 p50/p95 |
 | `stress/test_public_submission_detail_stress.py` | 60 KB 代码、40 并发 × 5 轮匿名读取提交详情；校验内容、无 5xx，输出 p50/p95 |
 | `stress/test_testcase_archive_upload_stress.py` | ZIP 测试点并发压力：并发追加与并行读取、并发数量上限与混合替换/追加/删除、失败上传清理以及上传与删除题目竞争 |
+| `stress/test_problem_draft_concurrency.py` | 并发草稿提交不计数、发布后并发提交计数准确、已发布题目并发写入全部 `409 + 3006`、并发状态切换与公开读取无 5xx |
 
 ## 3. 前置条件
 
@@ -209,7 +213,7 @@ uv run pytest -m 'not e2e and not stress'
 | `name` / `db_name` | 必填 | server 名称和测试数据库名 |
 | `captcha` / `email` | `false` | 是否启用图形验证码、邮箱验证码 |
 | `openapi` | `false` | 是否启用 `/v3/api-docs` |
-| `auto_publish` | `true` | 用户上传题目后是否直接发布 |
+| `auto_publish` | `true` | 作者提交草稿审核时是否直接发布为 `PUBLISHED`（`true`）或进入 `PENDING_REVIEW`（`false`）；`POST /problems` 始终创建 `DRAFT`，不受该开关影响 |
 | `initial_lease_ms` / `lease_scan_interval_ms` / `progress_lease_extra_ms` | `20000` / `1000` / `10000` | 初始内存租约、租约扫描间隔、进度追加租约 |
 | `progress_lease_multiplier` | `2.0` | `case_progress` 的进度租约倍数 |
 | `task_heartbeat_interval_ms` / `task_heartbeat_lease_ms` | `5000` / `30000` | setup 心跳间隔与单次续租基准；测试中常降到 100～300 / 1.5～2 秒 |

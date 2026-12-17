@@ -115,12 +115,14 @@ sequenceDiagram
     F->>F: 校验 status=ACTIVE，构造 LoginUser 放入 SecurityContext
     F->>C: 放行
     C->>S: submit(LoginUser, SubmitRequest)
-    S->>M: 校验题目可见性 / 语言 / 代码长度 / 测试点数量
+    S->>M: 校验题目权限/状态、语言、代码长度、测试点数量
     S->>S: 普通用户检查最小提交间隔（内存，管理员跳过）
     alt 间隔内重复提交
         S-->>U: 429 + 1006（不写数据库）
     else 校验通过且放行
-        S->>M: UPDATE problems SET submit_count = submit_count + 1
+        opt 题目当前为 PUBLISHED
+            S->>M: UPDATE problems SET submit_count = submit_count + 1 WHERE id = ? AND status = 'PUBLISHED'
+        end
         S->>M: INSERT submissions(status='PENDING')
         S-->>U: 200 SubmissionDetailVO（id、status=PENDING 等）
     end
@@ -130,8 +132,9 @@ sequenceDiagram
 
 - **每个携带 Bearer token 且尚未认证的请求都会查一次 users 表**（`JwtAuthenticationFilter`）。代价是一次主键查询，收益是封禁、改角色、改密/登出所有设备立即生效；旧 token 通过 `users.token_version` 比对失效，不需要额外黑名单表。
 - JWT 中仍然带 `username`/`role` 便于日志排查，但**权限判定以数据库为准**。
+- 提交权限按题目状态判断：`DRAFT` / `PENDING_REVIEW` 仅作者和管理员可提交（管理员可提交别人的草稿/待审核题），`PUBLISHED` 所有登录用户可提交；任意状态 0 测试点返回 `400 + 3003`。
 - 提交的最小间隔检查在全部业务校验通过之后、写数据库之前执行；普通用户按 `userId` 在内存中检查和记录，管理员跳过；被限流拒绝的请求不写数据库、不增加 `submit_count`，限流状态不参与数据库事务。
-- 提交先更新 `problems.submit_count`，再插入 `submissions`；反过来会在外键校验的共享锁上升级锁，导致并发提交死锁。
+- 只有题目当前为 `PUBLISHED` 时，提交先条件更新 `problems.submit_count`（`WHERE id = ? AND status = 'PUBLISHED'`）再插入 `submissions`；`DRAFT` / `PENDING_REVIEW` 跳过计数更新，仅检查题目仍存在后插入。对已发布题仍必须先更新 `problems` 再插入，反过来会在外键校验的共享锁上升级锁，导致并发提交死锁。
 - 请求线程永远不执行用户代码。
 
 ## 5. 判题流程（分布式异步）
@@ -177,7 +180,7 @@ sequenceDiagram
     WS->>RS: apply(submissionId, claimToken, JudgeResult)
     RS->>DB: 条件更新 submissions + submission_cases
     WS-->>Agent: task_result_ack(success)
-    Note over RS,DB: 结果事务提交后，ACCEPTED 结果由 AFTER_COMMIT 监听器在独立事务中 accepted_count + 1
+    Note over RS,DB: 结果事务提交后，仅当题目当前仍存在且状态为 PUBLISHED 时由 AFTER_COMMIT 监听器在独立事务中 accepted_count + 1
 ```
 
 - **队列 + CAS 领取**：dispatcher 的候选来自内存 `PendingSubmissionQueue`，`markClaimed ... WHERE id=? AND status='PENDING'` 的条件更新决定最终归属；陈旧 id 影响 0 行后丢弃。
@@ -190,6 +193,7 @@ sequenceDiagram
 - **过期回收**：`JudgeLeaseReaper` 扫描内存过期租约，把任务重新变回 `PENDING` 并入队；达到 `max-attempts` 后判 `SYSTEM_ERROR`。首个 `case_progress` 前，`task_heartbeat` 只能把 setup deadline 延长到“注册时刻 + `max(initialLeaseMs, setupMaxMs)`”（默认 600s），不能把卡死任务永久保活。
 - **断线重排**：WS 关闭/连接层心跳超时会立即重排该连接或节点的任务，不等租约到期。
 - **幂等**：同一 `claim_token` 的重复结果在 `task_result_ack` 中返回成功但不重复写；不同 token 的迟到结果返回 `success=false, code=1005`。
+- **计数条件**：`ACCEPTED` 结果事务提交后由 `SubmissionAcceptedListener` 在独立事务中通过 `AcceptedCountUpdater` 执行条件更新 `accepted_count + 1`（`WHERE id = ? AND status = 'PUBLISHED'`）；题目不存在或当前非 `PUBLISHED` 时影响 0 行并跳过（记录 debug 日志），监听器失败只记录日志，不回滚或改变已提交结果。已知异步边界：草稿/待审核期间提交在题目发布后才判完 AC 会计入；发布期间提交在题目转回非 `PUBLISHED` 后才判完 AC 不计入。
 - **fail-fast**：某个测试点失败后不再执行后续测试点，节省机器资源。
 - **主服务器不执行用户代码**：server 不包含本地判题引擎或 worker，只接收 WS 进度/结果并落库。
 
@@ -197,32 +201,51 @@ sequenceDiagram
 
 用户角色只有 `USER`、`ADMIN`，题目和测试数据等资源级权限在 Service 中判断；提交列表和提交详情是公开接口。判题 Agent 不是用户角色，它使用独立的 judge key，在安全上下文中映射为 `ROLE_JUDGE`，只能访问 `/internal/judge/**`。
 
+### 6.1 题目状态与操作权限
+
+题目状态只保留 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`（`HIDDEN` 已删除）；新题由 `POST /api/v1/problems` 一律创建为 `DRAFT`（所有用户包括管理员）。
+
+| 状态 | 公开题面/题库 | 查看题面 | 修改/删除题目、写测试点、写判题器 | 提交代码评测 |
+| --- | --- | --- | --- | --- |
+| `DRAFT` | 否 | 作者、管理员 | 作者、管理员（仅此状态可写） | 作者、管理员 |
+| `PENDING_REVIEW` | 否 | 作者、管理员 | 禁止，需先转 `DRAFT`（`409 + 3006`） | 作者、管理员 |
+| `PUBLISHED` | 是 | 所有人 | 禁止，需先转 `DRAFT`（`409 + 3006`） | 所有登录用户 |
+
+- 任意状态 0 条测试点提交代码均返回 `400 + 3003`；测试点/判题器只读接口（列表、单条详情、`GET /checker`）在任意状态仅作者和管理员可读。
+- 状态迁移：作者调用 `PATCH /api/v1/problems/{id}/status`，目标 `DRAFT` 可从任意状态转回（幂等），目标 `PENDING_REVIEW` 仅从 `DRAFT` 且至少 1 条测试点（`auto-publish=true` 实际变为 `PUBLISHED`，否则 `PENDING_REVIEW`；管理员作为作者同样无直接发布豁免）；管理员调用 `PATCH /api/v1/admin/problems/{id}/status` 可从任意状态切换为任意保留状态，设为 `PUBLISHED` 需至少 1 条测试点。
+- 非 `DRAFT` 状态调用题目/测试点/判题器写接口返回 `409 + 3006`（`PROBLEM_NOT_DRAFT`）。
+
+### 6.2 身份权限总表
+
 | 操作 | 匿名 | 登录用户 | 题目作者 | 管理员 |
 | --- | --- | --- | --- | --- |
 | 注册 / 登录 / 找回密码（邮箱验证码） | ✅ | ✅ | ✅ | ✅ |
 | 浏览已发布题目 / 列表 / 题面样例 | ✅ | ✅ | ✅ | ✅ |
-| 上传题目 | ❌ | ✅ | ✅ | ✅ |
-| 编辑 / 删除题目 | ❌ | ❌ | ✅ | ✅ |
-| 提交代码 | ❌ | ✅ | ✅ | ✅ |
+| 上传题目（一律创建为 `DRAFT`） | ❌ | ✅ | ✅ | ✅ |
+| 作者提交审核 / 转回草稿（`PATCH /problems/{id}/status`） | ❌ | ❌ | ✅（仅本人题目） | ❌（非作者返回 `403 + 1003`，作为作者可调用） |
+| 编辑 / 删除题目（仅 `DRAFT`） | ❌ | ❌ | ✅（仅 `DRAFT`） | ✅（仅 `DRAFT`） |
+| 提交代码（`PUBLISHED` 题） | ❌ | ✅ | ✅ | ✅ |
+| 提交代码（`DRAFT` / `PENDING_REVIEW` 题） | ❌ | ❌ | ✅ | ✅ |
 | 查看提交列表（不含代码和判题信息） | ✅ | ✅ | ✅ | ✅ |
 | 查看提交详情（代码、编译信息、判题信息、逐点结果） | ✅ | ✅ | ✅ | ✅ |
 | 查看实时逐点进度（progress 接口） | ✅ | ✅ | ✅ | ✅ |
-| 查看隐藏测试点 | ❌ | ❌ | ✅ | ✅ |
-| 查看未发布题目详情 | ❌ | ❌ | ✅ | ✅ |
-| 审核上下架 / 用户管理 | ❌ | ❌ | ❌ | ✅ |
+| 查看隐藏测试点 / 判题器源码（任意状态只读） | ❌ | ❌ | ✅ | ✅ |
+| 写测试点 / 写判题器（仅 `DRAFT`） | ❌ | ❌ | ✅（仅 `DRAFT`） | ✅（仅 `DRAFT`） |
+| 查看未发布题目详情（`DRAFT` / `PENDING_REVIEW`） | ❌ | ❌ | ✅ | ✅ |
+| 管理员设置题目状态、用户管理 | ❌ | ❌ | ❌ | ✅ |
 | 维护标签/Scope 字典、管理 judge key、查看 judge node | ❌ | ❌ | ❌ | ✅ |
 
 实现位置：
 
 - URL 级：`SecurityConfig`（公开接口白名单、`/api/v1/admin/**` 需要 ADMIN）。
 - 方法级：`@PreAuthorize("hasRole('ADMIN')")` 在管理员 Controller 上。
-- 资源级：`ProblemService#assertCanManage`。提交列表和提交详情是公开接口，不做资源级权限判断。
+- 资源级：`ProblemService#assertCanManage`；写接口使用 `ProblemService#requireEditable` / `assertEditable`（仅 `DRAFT`，非草稿 `409 + 3006`）；作者状态接口 `ProblemService#updateStatusByAuthor` 校验当前用户必须是题目作者本人（管理员非作者 `403 + 1003`）。提交列表和提交详情是公开接口，不做资源级权限判断。
 
 ## 7. 安全设计
 
 - 密码：BCrypt（strength 10），只存哈希；登录失败统一提示"用户名或密码错误"。
 - JWT：HS256，密钥必须 ≥ 32 字节（启动时校验，太短直接启动失败）；默认 7 天过期；校验 `iss` 与签名。
-- 隐藏数据：测试点内容、判题器源码等仍不进入公共响应。提交代码、编译信息、判题信息和逐点结果通过提交详情接口对所有调用方公开，包括匿名用户和未发布题目的提交；progress 接口同样公开逐点结果，但只读内存、不返回代码、编译信息和顶层判题信息（详见 [前端 API 文档](../api/frontend/README.md)）。
+- 隐藏数据：测试点内容、判题器源码等仍不进入公共响应。提交代码、编译信息、判题信息和逐点结果通过提交详情接口对所有调用方公开，包括匿名用户和 `DRAFT` / `PENDING_REVIEW` 未发布题目的提交；progress 接口同样公开逐点结果，但只读内存、不返回代码、编译信息和顶层判题信息（详见 [前端 API 文档](../api/frontend/README.md)）。
 - 判题：在独立 Judge Agent 的 Isolate 沙箱内编译与运行（独立 box、cgroup 限制、CPU/墙钟/内存/文件大小/进程数）；主服务器不执行用户代码。详见 03-judge.md。
 - 判题 Agent 认证：管理员创建的 API key；数据库只存 SHA-256 hash；`/internal/judge/**`（含 `/internal/judge/ws` 握手）使用独立认证过滤器，不接触用户 JWT。禁用/删除 key 会关闭已有 WS 连接。
 - 判题 Agent 网络：只需要出站访问主服务器的 HTTP 与 WS，不需要公网入站端口，也不连接 MySQL；跨不可信网络必须使用 HTTPS/WSS。

@@ -516,7 +516,7 @@ Agent 必须原样返回 `nonce`：
 - 缺少 `submissionId` 或 payload 无法转换：返回 `task_result_ack(success=false, code=1000, retryable=false)`；提交不存在返回 `code=4001`（经业务错误映射）；active task 属于其他 key 返回 `code=1005`；`claimToken` 为空、status 非终态或 cases 非法返回 `code=1000`。
 - 只有数据库仍为 `JUDGING` 且 `claim_token` 匹配时才写入；旧 token 或已重领的任务返回 `success=false, code=1005, retryable=false`。
 - 同一 token 且提交已有 `judgedAt` 时，重复回报视为幂等成功，不重复写、不重复增加通过数。
-- `ACCEPTED` 只在结果事务提交后通过事件更新 `problems.accepted_count`。
+- `ACCEPTED` 只在结果事务提交后通过事件更新 `problems.accepted_count`：仅当题目此时存在且当前状态为 `PUBLISHED` 时条件 UPDATE 才 `+1`，否则影响 0 行并跳过（记录 debug 日志）；监听器失败只记日志，不回滚或改变已提交结果；同一 token 重复回报幂等、不重复增加。
 - `compileMessage` / `judgeMessage` 最多保留 65536 字符，`cases[].message` 最多 1024 字符；这些限制只在最终结果落库时截断，进度和 completed cache 使用原始结果，不在该链路截断。
 - 成功或幂等成功后，active 条目移入 completed cache（默认保留 60 秒，周期清理最长约 70 秒），轮询接口在这段时间内仍可读到终态和完整 cases。
 - 数据库瞬时错误返回 `success=false, code=1500, retryable=true`；Agent 可在租约有效期内用同一 token 重试。其他业务错误（`1000`/`1005`/`4001` 等）`retryable=false`，不可重试。

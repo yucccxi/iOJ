@@ -162,7 +162,7 @@ uv run pytest -m 'not e2e and not stress'
 - 表结构、索引、容量估算与备份说明见 [数据库设计](02-database.md)。
 - 完整环境变量与默认值见 [部署与运维 §3](04-deployment.md#3-配置项)；受版本控制的配置文件是 `server/src/main/resources/application.yaml`。
 
-> `ioj.problem.auto-publish=true` 时，`POST /problems` 会直接返回 `PUBLISHED`，**即使题目还没有测试点**；此时题面可访问，但提交会返回 `3003`。只有管理员通过 `PATCH /admin/problems/{id}/status` 上架时才强制要求至少一个测试点。若希望“有测试点才可见”，建议关闭自动发布或在上传后补测试点。
+> `ioj.problem.auto-publish` 只作用于作者提交草稿审核：`POST /api/v1/problems` 对所有用户（包括管理员）一律创建为 `DRAFT`，需先配置至少 1 条测试点（提交代码、提交审核或管理员设为 `PUBLISHED` 前均校验，否则 `400 + 3003`），再由作者调用 `PATCH /api/v1/problems/{id}/status` 提交审核。`auto-publish=true` 时提交审核直接变为 `PUBLISHED`；`false` 时进入 `PENDING_REVIEW`，由管理员通过 `PATCH /api/v1/admin/problems/{id}/status` 审核为 `PUBLISHED` 或设为其他保留状态。该开关对所有作者统一生效，管理员没有直接发布豁免。仅 `DRAFT` 可修改/删除题目、写测试点和判题器（非草稿返回 `409 + 3006`），作者可随时将自己的题目转回 `DRAFT` 再编辑。
 
 ## 5. 评测概览
 
@@ -220,6 +220,8 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | JVM 报 `pthread_create failed (EAGAIN)` | `isolate-processes` 太小：Java 建议 64 |
 | 评测报编译错误但代码没问题 | 评测机缺少工具链：`apt install -y g++ gcc python3`；Java 代码需使用 `public class Main` |
 | `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
+| 题目编辑/删除/写测试点返回 `409 + 3006` | 题目当前不是 `DRAFT` | 作者调用 `PATCH /api/v1/problems/{id}/status` 转回 `DRAFT`，或管理员通过 `PATCH /api/v1/admin/problems/{id}/status` 设置后再操作；只读接口不受影响 |
+| 创建题目后题库看不到/提交审核直接发布 | `POST /problems` 恒为 `DRAFT`；`auto-publish` 只控制提交审核结果 | 读响应 `status`；配置至少 1 条测试点后提交审核，详见 [题目与测试数据](../api/frontend/03-problems.md) |
 | 上传较大的测试数据失败 | 按错误码和日志区分：`1000`/`1001`/`3005`/`415` 与字段、ZIP/JSON、数量、请求格式有关；`413` 是代理上限；同时检查堆、导入并发和磁盘空间。完整对照见本节表下说明 |
 | 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [后端测试](10-testing.md) |
 

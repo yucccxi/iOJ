@@ -62,7 +62,7 @@ erDiagram
 | `users.status` | `ACTIVE` / `BANNED` | 封禁后 JWT 仍有效但请求会被判为未登录 |
 | `problems.difficulty` | `EASY` / `MEDIUM` / `HARD` | 难度筛选 |
 | `external_problems.difficulty` | `EASY` / `MEDIUM` / `HARD` / `UNKNOWN` | 外部题由 rating 推导的档位；无 rating 为 `UNKNOWN` |
-| `problems.status` | `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` / `HIDDEN` | 草稿 / 待审核 / 已发布 / 已下架 |
+| `problems.status` | `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` | 草稿 / 待审核 / 已发布；新题初始为 `DRAFT`，仅 `DRAFT` 可修改/删除题目、写测试点和判题器 |
 | `submissions.language` | `JAVA` / `CPP` / `C` / `PYTHON3` | 与 `ioj.judge.languages` 的 key 一致 |
 | `submissions.status` | `PENDING` / `JUDGING` / `ACCEPTED` / `WRONG_ANSWER` / `TIME_LIMIT_EXCEEDED` / `MEMORY_LIMIT_EXCEEDED` / `OUTPUT_LIMIT_EXCEEDED` / `RUNTIME_ERROR` / `COMPILATION_ERROR` / `CHECKER_ERROR` / `SYSTEM_ERROR` | 提交总状态 |
 | `submission_cases.status` | 同上（不含 `PENDING`/`JUDGING`） | 单测试点状态 |
@@ -123,7 +123,7 @@ erDiagram
 | time_limit_ms | INT | NOT NULL DEFAULT 1000 | 时间限制（毫秒，基准值） |
 | memory_limit_mb | INT | NOT NULL DEFAULT 256 | 内存限制 |
 | author_id | BIGINT | FK → users.id | 上传者 |
-| status | VARCHAR(16) | NOT NULL DEFAULT 'PENDING_REVIEW' | 见枚举表 |
+| status | VARCHAR(16) | NOT NULL DEFAULT 'DRAFT' | 见枚举表；新题创建为 `DRAFT`，仅 `DRAFT` 可写；作者可提交审核（`auto-publish` 决定直接 `PUBLISHED` 或 `PENDING_REVIEW`），管理员可设置任意保留状态 |
 | submit_count | INT | NOT NULL DEFAULT 0 | 提交次数（冗余计数） |
 | accepted_count | INT | NOT NULL DEFAULT 0 | 通过次数（冗余计数） |
 | created_at / updated_at | DATETIME | NOT NULL | |
@@ -135,7 +135,11 @@ erDiagram
 - 该列**不会**出现在 `ProblemMapper.findById` 的查询里：公开的 `GET /problems/{id}` 与判题取数是两条不同的查询，避免判题逻辑通过公开接口泄漏。列表接口同样不返回，详情接口只返回 `hasChecker` 布尔值。
 - 修改判题器走独立端点 `PUT /problems/{id}/checker`，**不并入** `PUT /problems/{id}`：后者是整体替换，客户端漏传一次就会静默退回内置比对。
 
-`submit_count` / `accepted_count` 是冗余字段：列表页要展示通过率，如果每次都 `COUNT(submissions)` 会拖慢列表。写入时机：校验通过且未被提交限流拒绝、实际写入提交时 `+1`；判题结果为 `ACCEPTED` 时，结果事务提交后由 `SubmissionAcceptedListener` 在独立事务中执行 `accepted_count + 1`（失败只记录日志，不回滚提交结果），定义为"通过提交数"，与主流 OJ 一致。
+`submit_count` / `accepted_count` 是冗余字段：列表页要展示通过率，如果每次都 `COUNT(submissions)` 会拖慢列表。计数只在题目当前为 `PUBLISHED` 时更新：
+
+- `submit_count`：仅当提交创建时题目状态为 `PUBLISHED` 才 `+1`（条件更新 `WHERE id = ? AND status = 'PUBLISHED'`）；`DRAFT` / `PENDING_REVIEW` 期间的测试提交仍创建记录并评测但不计数；校验失败、被限流拒绝也不计数。
+- `accepted_count`：判题结果为 `ACCEPTED` 时，结果事务提交后由 `SubmissionAcceptedListener` 在独立事务中执行条件更新，仅当题目此时存在且当前状态为 `PUBLISHED` 才 `+1`（`WHERE id = ? AND status = 'PUBLISHED'`）；影响 0 行（题目不存在或未发布）时跳过并记录 debug 日志；失败只记录日志，不回滚提交结果，仍作为冗余的“通过提交数”展示，与主流 OJ 一致。
+- 异步边界：`DRAFT` / `PENDING_REVIEW` 期间的提交在题目发布后才判完 AC 会计入 `accepted_count`；`PUBLISHED` 期间的提交在题目转回非 `PUBLISHED` 后才判完 AC 不会计入；移动题目状态不修改历史提交记录和已有计数。
 
 ### 4.4 problem_samples —— 题面展示样例
 
@@ -398,11 +402,11 @@ WHERE id = ?
 
 - 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成。
 - testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；ZIP 批量导入先解析到 `.staging/<uuid>/`，再在题目写锁内提交（失败回滚本次移动的新 bundle），不参与数据库事务。
-- 提交：全部业务校验通过后，先在内存中做普通用户最小提交间隔检查（管理员跳过；`SubmissionRateLimiter` / `IntervalRateLimiter`，不访问数据库、不参与数据库事务），通过后再更新 `problems.submit_count`、插入 `submissions`，两者同一事务；校验失败请求不调用限流器、不占配额、不刷新冷却时间，被限流拒绝的请求不写数据库、不增加 `submit_count`。放行后如果数据库写入异常回滚，已记录的限流时间戳不会退还。提交、release、断线重排、租约回收和启动恢复都会发布 `SubmissionPendingEvent`（或直接加入队列），由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
+- 提交：全部业务校验通过后，先在内存中做普通用户最小提交间隔检查（管理员跳过；`SubmissionRateLimiter` / `IntervalRateLimiter`，不访问数据库、不参与数据库事务），通过后再在题目当前为 `PUBLISHED` 时条件更新 `problems.submit_count`（否则跳过计数更新，仅检查题目仍存在）、插入 `submissions`，同一事务；校验失败请求不调用限流器、不占配额、不刷新冷却时间，被限流拒绝的请求不写数据库、不增加 `submit_count`。放行后如果数据库写入异常回滚，已记录的限流时间戳不会退还。提交、release、断线重排、租约回收和启动恢复都会发布 `SubmissionPendingEvent`（或直接加入队列），由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
 - 图形验证码签发：先检查功能开关并规范化 IP，再在内存中做按 IP 最小间隔检查并记录放行时间，之后插入 `captcha_challenges`；限流状态不参与数据库事务，也不随插入失败回滚；被限流拒绝的请求不插入记录；放行后数据库插入失败时已记录的时间戳不退还（保守行为，避免并发绕过）。
 - 领取任务：每个候选 id 在 `JudgeTaskClaimer` 的独立短事务中执行 `markClaimed ... WHERE id=? AND status='PENDING'`；`buildTask` 在该事务提交后执行，不在事务内读取 testcase 文件。
 - 启动恢复：`PendingSubmissionRecovery` 先把所有 `JUDGING` 重排/失败（内存租约和 WS 连接都已丢失），再扫描 `PENDING` 重建队列；达到 `max-attempts` 的任务标记 `SYSTEM_ERROR`。队列标记 ready 之前 dispatcher 不下发任务。
-- 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号；结果事务提交后，`SubmissionAcceptedListener` 通过 `AcceptedCountUpdater` 在独立事务中把 `accepted_count + 1`，失败只记录日志。
+- 判题落库：条件更新 `submissions`（校验 `claim_token` 和 `JUDGING`）→ upsert `submission_cases` 并删除本次结果中不存在的旧序号；结果事务提交后，`SubmissionAcceptedListener` 通过 `AcceptedCountUpdater` 在独立事务中条件更新 `accepted_count + 1`（仅当题目当前存在且状态为 `PUBLISHED`），否则跳过并记录 debug 日志，失败只记录日志，不回滚结果。
 - 租约回收：reaper 扫描内存过期任务；未达 `max-attempts` 改回 `PENDING` 并重新入队，达到上限改判 `SYSTEM_ERROR`。setup 心跳只延长内存租约并受 `setup-max-ms` 上限约束，不落库；WS 连接关闭会立即触发同样的重排，不等租约过期。所有时间使用服务器时钟。
 - 删除题目：外键 `ON DELETE CASCADE` 清理样例、标签关联与提交记录；testcase 目录由 `TestcaseRepository.deleteProblem` 在数据库删除后清理，失败时保留孤儿目录供后续处理。
 - 注册时验证码与建号的关系：`verify` 只读校验，`users` 插入与 `markConsumed` 在**同一个事务**里，所以插库失败时验证码仍可用、成功时不可能被重放；而“输错次数 +1”走 `REQUIRES_NEW`（`EmailCodeAttemptRecorder`），否则它会随注册事务的回滚一起丢失，尝试次数上限就永远触发不了。

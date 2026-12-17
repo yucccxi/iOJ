@@ -473,7 +473,7 @@
 | `data.role` | string | `USER` / `ADMIN` |
 | `data.createdAt` | string | 注册时间 |
 | `data.solvedCount` | integer | 通过过的不同题目数；同一题多次通过只算 1 次 |
-| `data.contributedCount` | integer | 已发布 `PUBLISHED` 的贡献题目数；下架或删除后不再计入 |
+| `data.contributedCount` | integer | 当前状态为 `PUBLISHED` 的贡献题目数；转为 `DRAFT` / `PENDING_REVIEW` 或删除后不再计入 |
 
 **失败情况**
 
@@ -490,7 +490,7 @@
 - 被封禁用户的公开资料仍可查询，与旧接口一致；匿名与登录看到的资料相同。
 - 旧接口 `GET /api/v1/users/{id}` 已删除，调用返回 `404` / `1004`；按 id 查询改用 `by-id`，按登录名查询改用 `by-username`。
 - 不返回邮箱、密码哈希、封禁状态等敏感信息。
-- `contributedCount` 只统计已发布题目，不是“上传过的所有题”。
+- `contributedCount` 只统计当前状态为 `PUBLISHED` 的题目，不是“上传过的所有题”。
 
 ### 4.2 查看自己的主页
 
