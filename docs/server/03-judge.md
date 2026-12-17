@@ -129,7 +129,7 @@ judge_key_id / judge_node_id / claim_token / claimed_at / attempt_count
 - 任务租约只在主服务器内存：初始 `ioj.judge.dispatch.initial-lease-ms`（默认 20s），setup deadline 为注册时刻 + `max(initial-lease-ms, setup-max-ms)`（默认 600s）。首个 `case_progress` 前，合法 `task_heartbeat` 将 deadline 延长到 `now + max(task-heartbeat-lease-ms, 3 × task-heartbeat-interval-ms)`，封顶到 setup deadline，且不缩短已有 deadline；首个 case 后（任务未过期时）心跳被忽略，`case_progress` 按 `now + progress-lease-multiplier × 有效时限 + progress-lease-extra-ms` 续租。心跳和进度只改内存，`lease_expires_at` 不再读写。
 - 节点离线阈值由 `ioj.judge.dispatch.node-offline-seconds`（默认 90s）决定；服务端每 `ping-interval-ms` 发送 `ping`，Agent 回 `pong`；超过阈值没有任何入站消息则关闭连接并重排任务。
 - 主服务器启动时，`PendingSubmissionRecovery` 会把所有节点标记 `OFFLINE`，把**所有** `JUDGING` 重排/失败（内存租约和 WS 连接已丢失），并扫描 `PENDING` 重建内存队列；`ioj.judge.dispatch.startup-recovery-enabled=false` 时跳过启动恢复，仅用于无数据库的文档生成或元数据进程。
-- 主服务器只能单实例运行：WS session、内存租约、待判队列和两类限流状态都不共享。运行期 `PendingSubmissionReconciliation` 每 `reconcile-interval-ms`（默认 30 秒）扫描直接 SQL 插入的 `PENDING` 并补入队列，队列 ready 前 dispatcher 不下发任务。
+- WS session、内存租约、待判队列和两类限流状态都保存在主服务器内存中。运行期 `PendingSubmissionReconciliation` 每 `reconcile-interval-ms`（默认 30 秒）扫描直接 SQL 插入的 `PENDING` 并补入队列，队列 ready 前 dispatcher 不下发任务。
 - 租约过期后 `JudgeLeaseReaper` 把任务改回 `PENDING` 并入队；达到 `max-attempts` 后改判 `SYSTEM_ERROR`。WS 断开/连接层心跳超时会立即重排，不等租约到期；setup 心跳到达 setup deadline 后会被拒绝并发送 `task_cancelled`，不会无限保活。
 - 同一 token 的重复结果在 `task_result_ack` 中幂等成功；旧 token 的迟到结果返回 `success=false, code=1005`，不会覆盖新结果。
 - `ACCEPTED` 结果提交事务后发布 `SubmissionAcceptedEvent`，由 `SubmissionAcceptedListener` 在独立事务中通过 `AcceptedCountUpdater` 把 `problems.accepted_count` +1；监听器失败只记录日志，不回滚或改变已提交的结果。

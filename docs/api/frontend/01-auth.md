@@ -68,7 +68,7 @@
 - 验证码一次性使用，验证成功后立即失效；默认最多输错 3 次（`ioj.captcha.max-attempts` / `IOJ_CAPTCHA_MAX_ATTEMPTS` 可配置），达到上限立即作废；过期或已使用后需要重新获取。
 - `purpose` 与业务接口绑定：`LOGIN` 的验证码不得用于发邮件，反之亦然。
 - 响应带 `Cache-Control: no-store`，前端不得缓存图片或复用旧 `captchaId`。
-- 同一 IP 最小申请间隔、`429` + `1006` 响应、`message` 等待秒数、被拒请求不落库及单实例内存状态等通用限流约定见 [API 通用约定 §8.2](../README.md#82-限流)。
+- 同一 IP 最小申请间隔、`429` + `1006` 响应、`message` 等待秒数、被拒请求不落库等通用限流约定见 [API 通用约定 §8.2](../README.md#82-限流)。
 - `IOJ_CAPTCHA_ENABLED=false` 时本接口返回 `400` / `1000`，不会触碰限流器。
 
 ## 2. 邮箱验证码

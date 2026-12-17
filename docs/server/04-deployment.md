@@ -70,7 +70,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_PROBLEM_MAX_TESTCASE_BYTES` | integer | 否 | `33554432` | 单条测试点 `input`/`output` 各自的 UTF-8 字节上限（默认 32 MiB） |
 | `IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES` | integer | 否 | `1073741824` | 上传测试数据 ZIP 压缩包（multipart `file` 部分）的实际字节上限（默认 1 GiB） |
 | `IOJ_PROBLEM_MAX_TESTCASE_JSON_BYTES` | integer | 否 | `1073741824` | ZIP 内 `testcases.json` 解压后的实际字节上限（默认 1 GiB） |
-| `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY` | integer | 否 | `2` | 同时解析的 ZIP 测试数据导入请求数上限；小于 1 时按 1 处理；在单实例内存中生效 |
+| `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY` | integer | 否 | `2` | 同时解析的 ZIP 测试数据导入请求数上限；小于 1 时按 1 处理；在主服务器内存中生效 |
 | `IOJ_TESTCASE_ROOT` | string | 否 | `./data/testcases` | testcase 文件仓库根目录；生产必须指向持久化磁盘，建议使用绝对路径 |
 | `IOJ_SUBMISSION_MAX_CODE_LENGTH` | integer | 否 | `65536` | 单次提交代码字符数上限 |
 | `IOJ_SUBMISSION_RATE_LIMIT_ENABLED` | boolean | 否 | `true` | 是否启用提交接口用户级最小间隔限流；`false` 时所有用户直接放行且不写内存状态 |
@@ -446,7 +446,7 @@ flowchart LR
 注意：
 
 - 主服务器只负责任务调度和结果落库，不加载 Isolate，也不执行用户代码。
-- **主服务器必须单实例运行**：WS session、内存租约、pending queue、普通用户提交限流状态、图形验证码申请限流状态和 ZIP 导入解析并发信号量不共享；两类限流状态重启清零，多实例部署会各自独立计数。多实例需要粘性会话、共享队列和分布式锁，当前未实现。
+- 主服务器的 WS session、内存租约、pending queue、普通用户提交限流状态、图形验证码申请限流状态和 ZIP 导入解析并发信号量都保存在主服务器进程内存中；两类限流状态重启清零，重启后由启动恢复重排任务并重建队列。运行约束见 [架构设计 §5](01-architecture.md#5-判题流程分布式异步)。
 - Agent 不需要对外开放端口，只需要能出站访问主服务器的 HTTP 与 WS。
 - 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
 - 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；首个 `case_progress` 前 Agent 可发 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 的进度租约接管。WS 断线/连接层心跳超时会立即重排该连接的任务，不等租约到期。
@@ -583,8 +583,8 @@ sudo systemctl start ioj ioj-judge-agent
 - [ ] SMTP 已配置并实测过一封验证码邮件（`IOJ_MAIL_HOST` / `IOJ_MAIL_FROM` 必填，凭据不得写入受版本控制的文件）
 - [ ] 若数据库、JWT 或 SMTP 凭据曾进入 Git 历史，已在对应服务端轮换，而不是只删除文件
 - [ ] `IOJ_EMAIL_CODE_*` 限流值符合预期（冷却、每小时上限、输错上限），或确认已显式关闭邮箱验证
-- [ ] `IOJ_SUBMISSION_RATE_LIMIT_ENABLED` / `IOJ_SUBMISSION_RATE_LIMIT_MIN_INTERVAL_SECONDS` 符合预期（默认开启、间隔 5 秒），或确认已显式关闭；提交限流状态在内存、重启清零，主服务器保持单实例
-- [ ] `IOJ_CAPTCHA_RATE_LIMIT_ENABLED` / `IOJ_CAPTCHA_RATE_LIMIT_MIN_INTERVAL_SECONDS` 符合预期（默认开启、间隔 2 秒；共享 NAT 可调大或关闭），且可信 Nginx 已正确设置 `X-Forwarded-For`；图形验证码限流状态在内存、重启清零，主服务器保持单实例
+- [ ] `IOJ_SUBMISSION_RATE_LIMIT_ENABLED` / `IOJ_SUBMISSION_RATE_LIMIT_MIN_INTERVAL_SECONDS` 符合预期（默认开启、间隔 5 秒），或确认已显式关闭；提交限流状态保存在主服务器内存，重启清零
+- [ ] `IOJ_CAPTCHA_RATE_LIMIT_ENABLED` / `IOJ_CAPTCHA_RATE_LIMIT_MIN_INTERVAL_SECONDS` 符合预期（默认开启、间隔 2 秒；共享 NAT 可调大或关闭），且可信 Nginx 已正确设置 `X-Forwarded-For`；图形验证码限流状态保存在主服务器内存，重启清零
 - [ ] Agent 用户为非 root，`/tmp` 与 `/var/lib/isolate` 有足够空间或独立配额
 - [ ] 主服务器与判题机时间同步（`timedatectl`），避免 JWT、日志和诊断时间漂移
 

@@ -239,7 +239,7 @@ uv run pytest -m 'not e2e and not stress'
 - 大多数测试使用 `default_server`，它关闭图形/邮箱验证码和提交限流，适合常规 API 流程。
 - 测试数据用 `support.factories.unique()` 加唯一后缀，避免不同用例互相干扰。
 - 只有断言全量计数、需要从空表开始时才使用 `clean_db`；它会 `TRUNCATE` 所有表并重新执行 `seed.sql`。
-- 需要特殊配置时用 `server_factory.start(ServerOptions(...))` 启动独立实例，不要修改全局 fixture 的数据库。
+- 需要特殊配置时用 `server_factory.start(ServerOptions(...))` 启动独立 server 进程，不要修改全局 fixture 的数据库。
 - 需要控制时间：数据库时间字段参与的过期/冷却逻辑（如邮箱验证码冷却、图形验证码 TTL）可直接修改数据库时间字段；图形验证码与提交限流状态在 JVM 内存中基于 `System.nanoTime()`，不能通过修改或清空数据库时间字段重置，限流测试需通过不同 `X-Forwarded-For` 区分 IP、配置较短的 `min-interval-seconds` 或真实等待最小间隔；等待异步状态用 `support.proc.wait_until` 或 `support.factories.wait_submission`。
 
 ### 5.3 邮件与验证码
@@ -257,7 +257,7 @@ uv run pytest -m 'not e2e and not stress'
 | `run_dir` | session | 本次运行的 `.artifacts/<run-id>/` 目录 |
 | `mysql_server` | session | 容器或外部 MySQL |
 | `smtp_server` | session | 进程内假 SMTP |
-| `server_factory` | session | server 工厂，按需启动多个实例 |
+| `server_factory` | session | server 工厂，按需启动独立 server 进程 |
 | `default_server` | session | 关闭图形/邮箱验证码和提交限流的通用 server |
 | `auth_server` | session | 打开图形/邮箱验证码（图形验证码限流默认关闭）和 OpenAPI，SMTP 指向假服务 |
 | `lease_server` | function | 初始租约 2 秒、扫描间隔 250 毫秒、最大 3 次尝试 |
@@ -371,7 +371,7 @@ uv run pytest -m 'not e2e and not stress'
 
 `deploy-server.yml` 和 `deploy-judge.yml` 都在 `main` 分支相关路径变化或手动触发时运行，先通过 `workflow_call` 调用 `backend-tests.yml`；`deploy` job 使用 `needs: test`，只有 `api`、`e2e`、`stress` 全部通过才会在部署机构建并部署（server 或 judge-agent）；工作流会跳过落后于最新 main 的 commit，健康检查失败且存在 `.bak` 时恢复上一版 jar。PR 和手动运行 `backend-tests.yml` 只跑测试，不部署。部署步骤和 Secrets 见 [部署与运维 §9.1](04-deployment.md#91-ci-部署)。
 
-> `stress/test_rate_limits.py` 是验证码签发限流的并发回归：同 IP 10 个并发请求在最小间隔 2 秒下严格仅 1 个成功，其余返回 `429` + `1006`，数据库该 IP 仅 1 条记录；不同 IP 10 个并发请求全部成功。限流由 `CaptchaRateLimiter` 基于 `IntervalRateLimiter` 的进程内 `ConcurrentHashMap.compute` 单 key 原子检查保证，状态仅在单实例 JVM 内存中，重启清零、多实例不共享；不再使用 `StripedLock` 或数据库计数查询。不要通过放宽间隔/断言或移除 CI 用例来绕过失败。
+> `stress/test_rate_limits.py` 是验证码签发限流的并发回归：同 IP 10 个并发请求在最小间隔 2 秒下严格仅 1 个成功，其余返回 `429` + `1006`，数据库该 IP 仅 1 条记录；不同 IP 10 个并发请求全部成功。限流由 `CaptchaRateLimiter` 基于 `IntervalRateLimiter` 的进程内 `ConcurrentHashMap.compute` 单 key 原子检查保证，状态保存在主服务器 JVM 内存中，重启清零；不再使用 `StripedLock` 或数据库计数查询。不要通过放宽间隔/断言或移除 CI 用例来绕过失败。
 
 ## 9. 排障
 

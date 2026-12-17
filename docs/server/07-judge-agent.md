@@ -103,7 +103,7 @@ Agent 启动失败时不会建立 WS；缺少工具链会打印具体语言和�
 - **重连退避**：普通连接失败按 `ws-reconnect-min-ms` 起、`ws-reconnect-max-ms` 封顶退避并带 jitter；握手 401/403 视为认证失败，直接退出 `78`，不要无限重试。
 - **key 失效**：禁用/删除 key 会关闭已有连接；过期在服务端连接层 WS 心跳检查时关闭。Agent 应重新创建/启用 key 后重启。
 - **结果确认**：发送 `task_result` 后等待 `task_result_ack`，超时默认 10s；`success=false, retryable=true` 时用同一 token 重试，最多约 2 分钟；`retryable=false` 或收到 `task_cancelled` 时停止并丢弃结果。首个 progress 后 setup 心跳已停止，是否接受重试仍受当前进度租约和是否已重排限制。
-- **单实例**：主服务器只能有一个 dispatcher/reaper/启动恢复实例，WS session 和租约不共享。
+- **服务端状态**：WS session 和任务租约保存在主服务器内存中，主服务器重启后这些状态丢失，任务由启动恢复重排。
 
 ### 5.3 测试数据缓存
 

@@ -285,7 +285,7 @@ ${IOJ_TESTCASE_ROOT}/
   - 冷却：`ORDER BY id DESC LIMIT 1` 取最新一行的 `created_at`。
   - 每小时上限：`COUNT(*)` 最近一小时的行数。
 - “作废”复用 `expires_at`（置为当前时间），不额外加 `invalidated_at` 列；查询只认 `expires_at > now` 的行。
-- 清理：`@Scheduled` 每小时删除 `expires_at < now - cleanup-retention-hours` 的行，保留最近一天便于排查误报。该 DELETE 幂等，多实例重复执行无害。
+- 清理：`@Scheduled` 每小时删除 `expires_at < now - cleanup-retention-hours` 的行，保留最近一天便于排查误报。该 DELETE 幂等，重复执行无害。
 
 ### 4.12 captcha_challenges —— 图形验证码
 
@@ -407,10 +407,10 @@ WHERE id = ?
 - 删除题目：外键 `ON DELETE CASCADE` 清理样例、标签关联与提交记录；testcase 目录由 `TestcaseRepository.deleteProblem` 在数据库删除后清理，失败时保留孤儿目录供后续处理。
 - 注册时验证码与建号的关系：`verify` 只读校验，`users` 插入与 `markConsumed` 在**同一个事务**里，所以插库失败时验证码仍可用、成功时不可能被重放；而“输错次数 +1”走 `REQUIRES_NEW`（`EmailCodeAttemptRecorder`），否则它会随注册事务的回滚一起丢失，尝试次数上限就永远触发不了。
 
-### 6.1 单实例与队列边界
+### 6.1 队列与内存状态边界
 
-- 当前设计假设**单个主服务器实例**。WS session、内存租约、队列、普通用户提交限流状态和图形验证码申请限流状态都不共享；多实例部署需要粘性会话、共享队列和分布式锁，当前未实现。
-- 普通用户提交最小间隔状态和图形验证码申请最小间隔状态都保存在主服务器 JVM 内存中（不访问数据库），重启清零，多实例之间不共享；只有邮箱验证码的限流继续使用数据库台账（`email_verification_codes`）。
+- WS session、内存租约、队列、普通用户提交限流状态和图形验证码申请限流状态都保存在主服务器进程内存中。
+- 普通用户提交最小间隔状态和图形验证码申请最小间隔状态都保存在主服务器 JVM 内存中（不访问数据库），重启清零；只有邮箱验证码的限流继续使用数据库台账（`email_verification_codes`）。
 - 队列由提交、release、断线重排、租约回收、启动恢复和 30 秒 `PendingSubmissionReconciliation` 对账填充。
 - 运行时直接执行 SQL 插入 `PENDING` 会在下一个对账周期（`ioj.judge.dispatch.reconcile-interval-ms`，默认值见部署文档 §3.1）被发现，不需要重启；对账只读取 `PENDING`，不依赖 `lease_expires_at`。
 - 启动恢复会重置**所有** `JUDGING`，包括未过期任务，因为内存租约和 WS 连接在重启后不可恢复。

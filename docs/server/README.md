@@ -169,7 +169,7 @@ uv run pytest -m 'not e2e and not stress'
 - 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
 - Agent 启动时拉取语言与探测命令，校验全部工具链后建立 WS、发送 `hello`；缺少任意语言会拒绝启动。
 - 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在发送 `task` 前登记内存租约（发送失败时移除租约、释放 claim 并回队），首个 `case_progress` 前由 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 按进度租约延长；过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
-- 当前只支持单个主服务器实例（WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态在内存；两类限流状态重启清零、多实例不共享）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
+- WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态都保存在主服务器内存中（两类限流状态重启清零）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
 - testcase 存在 server 本地文件仓库；WS `task` 消息下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
 - Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例。除当前题目的缓存外，其余缓存按最近修改时间淘汰，总量受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制；当前题目的 ZIP 不在本次淘汰中删除。
 - 默认输出比对按逐行 token 比较：统一换行格式，按行、按单个空格拆 token，只忽略行尾空格与文末空行；行首/行中空格、Tab 和行数都敏感。题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定，0/1/2 的 stdout 作为该测试点的结果说明，exit 2 空输出为 `Presentation Error`。
@@ -211,7 +211,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 注册返回 `2008` | 同邮箱 60 秒冷却 / 每小时上限默认 5 次；按 `message` 提示用户等待 |
 | 本地开发不想配 SMTP | 设 `IOJ_EMAIL_CODE_ENABLED=false`，注册不再校验验证码 |
 | 登录/发码返回 `2010` | 图形验证码错误、过期、已使用或 purpose 不匹配；重新获取验证码 |
-| 获取图形验证码返回 `1006` | 同一 IP 距上次成功签发未满最小间隔（`LOGIN` / `EMAIL_SENDING` 共用）；按 `message` 中的等待秒数提示。默认值与限流开关见部署文档 §3.1；限流状态在单实例内存，重启清零 |
+| 获取图形验证码返回 `1006` | 同一 IP 距上次成功签发未满最小间隔（`LOGIN` / `EMAIL_SENDING` 共用）；按 `message` 中的等待秒数提示。默认值与限流开关见部署文档 §3.1；限流状态在主服务器内存，重启清零 |
 | 本地开发不想输入图形验证码 | 设 `IOJ_CAPTCHA_ENABLED=false` |
 | 启动报 `isolate binary is not executable` | 运行用户没有执行权限：`sudo usermod -aG isolate <user>` 后重新登录，确认 `isolate --version` 可用 |
 | `isolate --init` 报 `This box belongs to a different user` | box 编号被其他用户（常见 root）占用：换 `box-id-start`，或让原用户 `isolate --box-id=N --cleanup` |
@@ -220,7 +220,6 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | JVM 报 `pthread_create failed (EAGAIN)` | `isolate-processes` 太小：Java 建议 64 |
 | 评测报编译错误但代码没问题 | 评测机缺少工具链：`apt install -y g++ gcc python3`；Java 代码需使用 `public class Main` |
 | `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
-| 多个实例间登录互相 `401` | 各实例的 `IOJ_JWT_SECRET` 必须一致 |
 | 上传较大的测试数据失败 | 按错误码和日志区分：`1000`/`1001`/`3005`/`415` 与字段、ZIP/JSON、数量、请求格式有关；`413` 是代理上限；同时检查堆、导入并发和磁盘空间。完整对照见本节表下说明 |
 | 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [后端测试](10-testing.md) |
 
