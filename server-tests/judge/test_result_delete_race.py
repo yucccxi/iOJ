@@ -6,8 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from support.factories import (
-    create_problem_with_case,
+    create_problem,
     register_user,
+    replace_testcases,
     submit,
     unique,
 )
@@ -32,8 +33,14 @@ def test_result_report_and_problem_delete_do_not_deadlock(stress_server):
 
     with JudgeWs(server, key, node_id) as ws:
         for _ in range(ROUNDS):
-            problem = create_problem_with_case(
-                server, author["token"], title=unique("Race ")
+            # Deletion is only allowed for DRAFT problems; a draft with a testcase still accepts
+            # author submissions and exercises the result-report/delete lock ordering race.
+            problem = create_problem(server, author["token"], title=unique("Race "))
+            replace_testcases(
+                server,
+                author["token"],
+                problem["id"],
+                [{"input": "1 2\n", "output": "3\n"}],
             )
             submission = submit(server, author["token"], problem["id"])
             task = ws.wait_task()
