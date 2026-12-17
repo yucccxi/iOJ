@@ -9,7 +9,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class ProblemProperties {
 
     /**
-     * Whether problems uploaded by regular users are published immediately. When false they enter PENDING_REVIEW until an administrator approves them.
+     * Whether submitting a DRAFT for review publishes it immediately (true) or puts it in
+     * PENDING_REVIEW until an administrator approves it (false). Applies uniformly to every
+     * author, including administrators.
      * Recommended true for a trusted club and false when registration is open to the public.
      */
     private boolean autoPublish = true;

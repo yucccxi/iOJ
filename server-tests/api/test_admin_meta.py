@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from support.factories import create_problem, register_user, unique
+from support.factories import (
+    create_problem,
+    register_user,
+    replace_testcases,
+    submit_problem,
+    unique,
+)
 
 
 def _scope_by_name(api, name: str) -> dict | None:
@@ -62,6 +68,14 @@ def test_admin_manages_tags_and_scopes(default_server, admin_token):
     assert problem["scopeName"] == "LOCAL"
     assert problem["tags"][0]["id"] == tag["id"]
 
+    tags = {item["id"]: item for item in api.get("/api/v1/meta/tags").assert_ok()}
+    # Draft problems do not count toward public tag usage.
+    assert tags[tag["id"]]["problemCount"] == 0
+    replace_testcases(
+        default_server, user["token"], problem["id"], [{"input": "1\n", "output": "1\n"}]
+    )
+    problem = submit_problem(default_server, user["token"], problem["id"])
+    assert problem["status"] == "PUBLISHED"
     tags = {item["id"]: item for item in api.get("/api/v1/meta/tags").assert_ok()}
     assert tags[tag["id"]]["problemCount"] == 1
 

@@ -8,6 +8,7 @@ from support.factories import (
     register_user,
     replace_testcases,
     submit,
+    submit_problem,
     unique,
     wait_submission,
 )
@@ -175,6 +176,7 @@ def test_ac_message_is_written_for_every_case(e2e_server, judge_agent):
             {"input": "2\n", "output": "2\n"},
         ],
     )
+    submit_problem(e2e_server, author["token"], problem["id"])
     submission = submit(
         e2e_server,
         author["token"],

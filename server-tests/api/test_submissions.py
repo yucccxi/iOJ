@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from support.factories import (
+    create_problem,
     create_problem_with_case,
     register_user,
     submit,
@@ -113,14 +114,8 @@ def test_submission_errors(default_server):
     api.get("/api/v1/submissions/999999").assert_error(4001, status=404)
 
     # A problem without testcases cannot be submitted to.
-    empty = create_problem_with_case(default_server, token, title=unique("Empty "))
-    testcases = api.get(
-        f"/api/v1/problems/{empty['id']}/testcases", token=token
-    ).assert_ok()
-    api.delete(
-        f"/api/v1/problems/{empty['id']}/testcases/{testcases[0]['id']}",
-        token=token,
-    ).assert_ok()
+    empty = create_problem(default_server, token, title=unique("Empty "))
+    assert empty["status"] == "DRAFT"
     api.post(
         "/api/v1/submissions",
         token=token,

@@ -103,10 +103,16 @@ public class SubmissionService {
         submission.setCode(request.code());
         submission.setStatus(SubmissionStatus.PENDING);
         submission.setCreatedAt(LocalDateTime.now());
-        // Update the parent problem first. The insert below takes a shared lock on problems for
-        // foreign-key validation; updating the same row afterwards would upgrade that lock and can
-        // deadlock when two submissions for one problem run concurrently.
-        if (problemMapper.increaseSubmitCount(problem.getId()) == 0) {
+        // Update the parent problem first when the problem is still published. The insert below
+        // takes a shared lock on problems for foreign-key validation; updating the same row
+        // afterwards would upgrade that lock and can deadlock when two submissions for one
+        // problem run concurrently. Draft/pending submissions do not count toward stats.
+        if (problem.getStatus().visibleToPublic()) {
+            if (problemMapper.increaseSubmitCountIfPublished(problem.getId()) == 0
+                    && problemMapper.findById(problem.getId()) == null) {
+                throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
+            }
+        } else if (problemMapper.findById(problem.getId()) == null) {
             throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
         }
         submissionMapper.insert(submission);

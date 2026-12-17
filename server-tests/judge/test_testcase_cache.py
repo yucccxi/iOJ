@@ -11,7 +11,9 @@ from support.factories import (
     create_problem_with_case,
     register_user,
     replace_testcases,
+    set_problem_status,
     submit,
+    submit_problem,
     unique,
     wait_submission,
 )
@@ -89,12 +91,14 @@ def test_cache_is_refreshed_when_testcase_content_changes(e2e_server, judge_agen
     old_zip, old_sha = _cache_paths(judge_agent, problem["id"], old_testcases[0]["id"])
     old_hash = old_sha.read_text().strip()
 
+    set_problem_status(e2e_server, author["token"], problem["id"], "DRAFT")
     new_cases = replace_testcases(
         e2e_server,
         author["token"],
         problem["id"],
         [{"input": "10 20\n", "output": "30\n"}],
     )
+    submit_problem(e2e_server, author["token"], problem["id"])
     new_testcase_id = new_cases[0]["id"]
     second = submit(
         e2e_server, author["token"], problem["id"], language="PYTHON3", code=code

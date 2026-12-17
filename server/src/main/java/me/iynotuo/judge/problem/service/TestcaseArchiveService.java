@@ -56,7 +56,7 @@ public class TestcaseArchiveService {
                                                   Long problemId,
                                                   MultipartFile file,
                                                   boolean replace) {
-        problemService.assertManageable(current, problemId);
+        problemService.assertEditable(current, problemId);
         validateUpload(file);
 
         boolean acquired = false;

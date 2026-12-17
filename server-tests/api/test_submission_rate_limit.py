@@ -158,7 +158,7 @@ def test_validation_failures_do_not_count_or_refresh_interval(submission_rate_li
     empty_problem = create_problem(server, author["token"], title=unique("NoCase "))
     api.post(
         "/api/v1/submissions",
-        token=token,
+        token=author["token"],
         json=_submission_body(empty_problem["id"]),
     ).assert_error(3003, status=400)
 

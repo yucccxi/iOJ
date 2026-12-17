@@ -45,7 +45,10 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
- * Problem business logic: upload, edit, list and review.
+ * Problem business logic: draft creation, editing, status transitions, listing and review.
+ *
+ * <p>Only DRAFT problems can be edited or deleted; every other status must first be moved back
+ * to DRAFT by the author (or an administrator through the admin status endpoint).</p>
  */
 @Service
 public class ProblemService {
@@ -88,9 +91,9 @@ public class ProblemService {
         Problem problem = new Problem();
         applyRequest(problem, request);
         problem.setAuthorId(current.id());
-        // Publish immediately for administrators or when auto-publish is enabled; otherwise queue for review
-        problem.setStatus(current.isAdmin() || properties.isAutoPublish()
-                ? ProblemStatus.PUBLISHED : ProblemStatus.PENDING_REVIEW);
+        // New problems always start as DRAFT; they can only be edited and submitted for
+        // review/publishing from the draft state.
+        problem.setStatus(ProblemStatus.DRAFT);
         problem.setSubmitCount(0);
         problem.setAcceptedCount(0);
         problem.setCreatedAt(now);
@@ -103,8 +106,7 @@ public class ProblemService {
 
     @Transactional
     public ProblemDetailVO update(LoginUser current, Long id, ProblemSaveRequest request) {
-        Problem problem = requireProblem(id);
-        assertCanManage(current, problem);
+        Problem problem = requireEditable(current, id);
         applyRequest(problem, request);
         problem.setUpdatedAt(LocalDateTime.now());
         problemMapper.update(problem);
@@ -121,8 +123,7 @@ public class ProblemService {
      * holds a submission row and wants to read the testcase manifest.</p>
      */
     public void delete(LoginUser current, Long id) {
-        Problem problem = requireProblem(id);
-        assertCanManage(current, problem);
+        requireEditable(current, id);
         transactionTemplate.executeWithoutResult(status -> problemMapper.deleteById(id));
         try {
             testcaseRepository.deleteProblem(id);
@@ -132,12 +133,16 @@ public class ProblemService {
     }
 
     /**
-     * Problems uploaded by the current user, including drafts, pending review and hidden ones.
+     * Problems uploaded by the current user, including drafts, pending review and published ones.
      */
-    public PageResult<ProblemSummaryVO> pageMine(LoginUser current, String keyword, PageQuery query) {
+    public PageResult<ProblemSummaryVO> pageMine(LoginUser current, String keyword, ProblemStatus status,
+                                                 PageQuery query) {
         ProblemCriteria criteria = new ProblemCriteria();
         criteria.setKeyword(normalizeKeyword(keyword));
         criteria.setAuthorId(current.id());
+        if (status != null) {
+            criteria.setStatuses(List.of(status));
+        }
         return queryPage(criteria, query);
     }
 
@@ -174,18 +179,48 @@ public class ProblemService {
     }
 
     /**
-     * Administrator review: publish or take down. A problem must have at least one test case before it can be published.
+     * Administrator status control: any remaining status can be set from any state. Publishing
+     * still requires at least one test case.
      */
     @Transactional
     public void updateStatus(Long id, ProblemStatus status) {
-        if (status != ProblemStatus.PUBLISHED && status != ProblemStatus.HIDDEN) {
-            throw BusinessException.of(ErrorCode.BAD_REQUEST, "审核只支持 PUBLISHED 或 HIDDEN");
+        if (status == null) {
+            throw BusinessException.of(ErrorCode.BAD_REQUEST, "状态不能为空");
         }
         requireProblem(id);
         if (status == ProblemStatus.PUBLISHED && testcaseRepository.count(id) == 0) {
             throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
         }
         problemMapper.updateStatus(id, status, LocalDateTime.now());
+    }
+
+    /**
+     * Author status action: move any owned problem back to DRAFT, or submit a DRAFT with at least
+     * one test case for review. Submitting follows the current auto-publish setting uniformly,
+     * including for administrators acting as authors.
+     */
+    @Transactional
+    public ProblemDetailVO updateStatusByAuthor(LoginUser current, Long id, ProblemStatus status) {
+        Problem problem = requireProblem(id);
+        if (current == null || !current.isSelf(problem.getAuthorId())) {
+            throw BusinessException.of(ErrorCode.FORBIDDEN, "只有题目作者可以提交审核或转为草稿");
+        }
+        if (status == ProblemStatus.DRAFT) {
+            problemMapper.updateStatus(id, ProblemStatus.DRAFT, LocalDateTime.now());
+        } else if (status == ProblemStatus.PENDING_REVIEW) {
+            if (problem.getStatus() != ProblemStatus.DRAFT) {
+                throw BusinessException.of(ErrorCode.PROBLEM_NOT_DRAFT, "只有草稿状态的题目可以提交审核");
+            }
+            if (testcaseRepository.count(id) == 0) {
+                throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
+            }
+            ProblemStatus target = properties.isAutoPublish()
+                    ? ProblemStatus.PUBLISHED : ProblemStatus.PENDING_REVIEW;
+            problemMapper.updateStatus(id, target, LocalDateTime.now());
+        } else {
+            throw BusinessException.of(ErrorCode.BAD_REQUEST, "作者只能提交审核或转为草稿");
+        }
+        return getDetail(id, current);
     }
 
     /**
@@ -204,6 +239,13 @@ public class ProblemService {
     }
 
     /**
+     * Reused by write endpoints: the caller must manage the problem and it must be a DRAFT.
+     */
+    public void assertEditable(LoginUser current, Long problemId) {
+        requireEditable(current, problemId);
+    }
+
+    /**
      * Replaces or clears the custom checker (special judge) of a problem.
      *
      * <p>Kept out of {@link #update} on purpose: that endpoint replaces the whole problem, so a
@@ -216,8 +258,7 @@ public class ProblemService {
      */
     @Transactional
     public void updateChecker(LoginUser current, Long id, String code) {
-        Problem problem = requireProblem(id);
-        assertCanManage(current, problem);
+        requireEditable(current, id);
         problemMapper.updateChecker(id, StringUtils.hasText(code) ? code : null, LocalDateTime.now());
     }
 
@@ -339,6 +380,15 @@ public class ProblemService {
         Problem problem = problemMapper.findById(id);
         if (problem == null) {
             throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
+        }
+        return problem;
+    }
+
+    private Problem requireEditable(LoginUser current, Long id) {
+        Problem problem = requireProblem(id);
+        assertCanManage(current, problem);
+        if (problem.getStatus() != ProblemStatus.DRAFT) {
+            throw BusinessException.of(ErrorCode.PROBLEM_NOT_DRAFT);
         }
         return problem;
     }

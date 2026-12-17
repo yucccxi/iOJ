@@ -140,7 +140,7 @@ def test_checker_read_write_clear_and_permissions(default_server):
     source = "#include <bits/stdc++.h>\nint main(){return 0;}\n"
     api.put(f"/api/v1/problems/{problem_id}/checker", token=token, json={"code": source}).assert_ok()
     assert api.get(f"/api/v1/problems/{problem_id}/checker", token=token).assert_ok()["code"] == source
-    assert api.get(f"/api/v1/problems/{problem_id}").assert_ok()["hasChecker"] is True
+    assert api.get(f"/api/v1/problems/{problem_id}", token=token).assert_ok()["hasChecker"] is True
 
     api.get(f"/api/v1/problems/{problem_id}/checker").assert_error(1002, status=401)
     api.get(f"/api/v1/problems/{problem_id}/checker", token=other["token"]).assert_error(
@@ -154,4 +154,4 @@ def test_checker_read_write_clear_and_permissions(default_server):
 
     api.put(f"/api/v1/problems/{problem_id}/checker", token=token, json={"code": ""}).assert_ok()
     assert api.get(f"/api/v1/problems/{problem_id}/checker", token=token).assert_ok()["code"] == ""
-    assert api.get(f"/api/v1/problems/{problem_id}").assert_ok()["hasChecker"] is False
+    assert api.get(f"/api/v1/problems/{problem_id}", token=token).assert_ok()["hasChecker"] is False

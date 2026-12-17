@@ -5,10 +5,12 @@ import time
 import pytest
 
 from support.factories import (
+    create_problem,
     create_problem_with_case,
     register_user,
     replace_testcases,
     submit,
+    submit_problem,
     unique,
     wait_submission,
 )
@@ -179,7 +181,14 @@ def test_time_limit_exceeded(e2e_server, judge_agent):
 @pytest.mark.e2e
 @pytest.mark.isolate
 def test_agent_reports_live_progress_through_websocket(e2e_server, judge_agent):
-    author, problem = _problem(e2e_server)
+    author = register_user(e2e_server, username=unique("e2eprogress"))
+    problem = create_problem(
+        e2e_server,
+        author["token"],
+        title=unique("E2E Progress "),
+        time_limit_ms=2000,
+        memory_limit_mb=256,
+    )
     replace_testcases(
         e2e_server,
         author["token"],
@@ -190,6 +199,7 @@ def test_agent_reports_live_progress_through_websocket(e2e_server, judge_agent):
             {"input": "3 4\n", "output": "7\n"},
         ],
     )
+    submit_problem(e2e_server, author["token"], problem["id"])
     code = (
         "#include <iostream>\n"
         "#include <thread>\n"

@@ -4,16 +4,19 @@ import jakarta.validation.Valid;
 import me.iynotuo.judge.common.api.ApiResponse;
 import me.iynotuo.judge.common.api.PageQuery;
 import me.iynotuo.judge.common.api.PageResult;
+import me.iynotuo.judge.common.enums.ProblemStatus;
 import me.iynotuo.judge.problem.dto.CheckerDetailVO;
 import me.iynotuo.judge.problem.dto.CheckerSaveRequest;
 import me.iynotuo.judge.problem.dto.ProblemDetailVO;
 import me.iynotuo.judge.problem.dto.ProblemSaveRequest;
 import me.iynotuo.judge.problem.dto.ProblemSummaryVO;
+import me.iynotuo.judge.problem.dto.UpdateProblemStatusRequest;
 import me.iynotuo.judge.problem.service.ProblemService;
 import me.iynotuo.judge.security.LoginUser;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -42,12 +45,12 @@ public class ProblemController {
     }
 
     /**
-
-     * Lists the problems uploaded by the current user, including drafts, problems
-     * awaiting review and problems that have been taken down.
+     * Lists the problems uploaded by the current user in every status (DRAFT, PENDING_REVIEW,
+     * PUBLISHED), optionally filtered by title keyword and status.
      *
      * @param current the authenticated user
      * @param keyword optional title keyword
+     * @param status  optional status filter
      * @param page    1-based page number
      * @param size    page size
      * @return a page of problem summaries owned by the caller
@@ -55,9 +58,10 @@ public class ProblemController {
     @GetMapping("/mine")
     public ApiResponse<PageResult<ProblemSummaryVO>> mine(@AuthenticationPrincipal LoginUser current,
                                                           @RequestParam(required = false) String keyword,
+                                                          @RequestParam(required = false) ProblemStatus status,
                                                           @RequestParam(required = false) Integer page,
                                                           @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(problemService.pageMine(current, keyword, PageQuery.of(page, size)));
+        return ApiResponse.ok(problemService.pageMine(current, keyword, status, PageQuery.of(page, size)));
     }
 
     /**
@@ -79,11 +83,8 @@ public class ProblemController {
     }
 
     /**
-     * Creates a problem owned by the current user.
-     *
-     * <p>The initial status is PUBLISHED when the caller is an administrator or when
-     * {@code ioj.problem.auto-publish} is enabled; otherwise the problem enters the
-     * review queue as PENDING_REVIEW.</p>
+     * Creates a problem owned by the current user. New problems always start as DRAFT and are
+     * only visible to the author and administrators until submitted and published.
      *
      * @param current the authenticated user, recorded as the problem author
      * @param request problem fields together with its samples and tags
@@ -96,10 +97,11 @@ public class ProblemController {
     }
 
     /**
-     * Fully replaces an existing problem, including its samples and tags.
+     * Fully replaces an existing DRAFT problem, including its samples and tags.
      *
-     * <p>Only the author or an administrator may update a problem; everybody else
-     * receives {@code FORBIDDEN}.</p>
+     * <p>Only the author or an administrator may update a problem, and only while it is DRAFT;
+     * other states are rejected with {@code PROBLEM_NOT_DRAFT}. Everybody else receives
+     * {@code FORBIDDEN}.</p>
      *
      * @param current the authenticated user
      * @param id      problem id
@@ -114,12 +116,28 @@ public class ProblemController {
     }
 
     /**
-     * Uploads or clears the custom checker (special judge) of a problem.
+     * Author status action: moves the problem to DRAFT, or submits a DRAFT with at least one
+     * testcase for review (or directly to PUBLISHED when auto-publish is enabled).
      *
-     * <p>Only the author or an administrator may change it. Sending an empty {@code code} removes the
-     * checker and restores the built-in comparison. This lives outside {@code PUT /problems/{id}}
-     * because that endpoint is a full replacement and would otherwise clear the checker whenever a
-     * client forgot to send it.</p>
+     * @param current the authenticated author
+     * @param id      problem id
+     * @param request target status (DRAFT or PENDING_REVIEW)
+     * @return the updated problem detail with the effective status
+     */
+    @PatchMapping("/{id}/status")
+    public ApiResponse<ProblemDetailVO> updateStatusByAuthor(@AuthenticationPrincipal LoginUser current,
+                                                             @PathVariable Long id,
+                                                             @Valid @RequestBody UpdateProblemStatusRequest request) {
+        return ApiResponse.ok(problemService.updateStatusByAuthor(current, id, request.status()));
+    }
+
+    /**
+     * Uploads or clears the custom checker (special judge) of a DRAFT problem.
+     *
+     * <p>Only the author or an administrator may change it, and only while the problem is DRAFT.
+     * Sending an empty {@code code} removes the checker and restores the built-in comparison.
+     * This lives outside {@code PUT /problems/{id}} because that endpoint is a full replacement
+     * and would otherwise clear the checker whenever a client forgot to send it.</p>
      *
      * @param current the authenticated user
      * @param id      problem id

@@ -26,9 +26,21 @@ public interface ProblemMapper {
 
     long countPage(ProblemCriteria criteria);
 
-    int increaseSubmitCount(@Param("id") Long id);
+    /**
+     * Atomically increments the submit counter only while the problem is still PUBLISHED.
+     *
+     * @param id problem id
+     * @return number of affected rows; zero means the problem is missing or no longer published
+     */
+    int increaseSubmitCountIfPublished(@Param("id") Long id);
 
-    int increaseAcceptedCount(@Param("id") Long id);
+    /**
+     * Atomically increments the accepted counter only while the problem is still PUBLISHED.
+     *
+     * @param id problem id
+     * @return number of affected rows; zero means the problem is missing or no longer published
+     */
+    int increaseAcceptedCountIfPublished(@Param("id") Long id);
 
     int updateStatus(@Param("id") Long id,
                      @Param("status") ProblemStatus status,

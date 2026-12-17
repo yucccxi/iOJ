@@ -91,7 +91,7 @@ def test_hidden_problem_judge_info_is_public(e2e_server, judge_agent):
     e2e_server.api().patch(
         f"/api/v1/admin/problems/{problem['id']}/status",
         token=e2e_server.login_admin(),
-        json={"status": "HIDDEN"},
+        json={"status": "DRAFT"},
     ).assert_ok()
     e2e_server.api().get(f"/api/v1/problems/{problem['id']}").assert_error(
         3002, status=403

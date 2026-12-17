@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from support.factories import register_user, replace_testcases, submit, unique
+from support.factories import register_user, replace_testcases, submit, submit_problem, unique
 
 
 @pytest.mark.api
@@ -40,7 +40,7 @@ def test_full_anonymous_to_pending_submission_flow(default_server):
         },
     ).assert_ok()
     problem_id = problem["id"]
-    assert problem["status"] == "PUBLISHED"
+    assert problem["status"] == "DRAFT"
     assert problem["scopeName"] == "LOCAL"
     assert problem["authorNickname"] == "Flow"
 
@@ -50,6 +50,8 @@ def test_full_anonymous_to_pending_submission_flow(default_server):
         problem_id,
         [{"input": "1 2\n", "output": "3\n"}, {"input": "5 7\n", "output": "12\n"}],
     )
+    problem = submit_problem(default_server, token, problem_id)
+    assert problem["status"] == "PUBLISHED"
 
     catalog = api.get(
         "/api/v1/catalog", params={"scopeId": problem["scopeId"], "keyword": "Flow A+B"}

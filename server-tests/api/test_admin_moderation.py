@@ -7,6 +7,7 @@ from support.factories import (
     create_problem,
     register_user,
     replace_testcases,
+    submit_problem,
     unique,
 )
 
@@ -45,8 +46,10 @@ def test_admin_reviews_problem_and_can_read_testcases(review_server):
     author = register_user(review_server, username=unique("modauthor"))
     problem = create_problem(review_server, author["token"], title=unique("Review "))
     pid = problem["id"]
+    assert problem["status"] == "DRAFT"
     replace_testcases(review_server, author["token"], pid, [{"input": "1\n", "output": "1\n"}])
-
+    submitted = submit_problem(review_server, author["token"], pid)
+    assert submitted["status"] == "PENDING_REVIEW"
     admin = review_server.login_admin()
     listed = api.get(
         "/api/v1/admin/problems", token=admin, params={"status": "PENDING_REVIEW"}
@@ -58,13 +61,13 @@ def test_admin_reviews_problem_and_can_read_testcases(review_server):
     ).assert_ok()
     assert api.get(f"/api/v1/problems/{pid}").assert_ok()["status"] == "PUBLISHED"
 
-    # The administrator can read hidden testcases without being the author.
+    # The administrator can read testcases without being the author even when not a draft.
     assert len(
         api.get(f"/api/v1/problems/{pid}/testcases", token=admin).assert_ok()
     ) == 1
 
     api.patch(
-        f"/api/v1/admin/problems/{pid}/status", token=admin, json={"status": "HIDDEN"}
+        f"/api/v1/admin/problems/{pid}/status", token=admin, json={"status": "DRAFT"}
     ).assert_ok()
     api.get(f"/api/v1/problems/{pid}").assert_error(3002, status=403)
     assert api.get(f"/api/v1/problems/{pid}", token=author["token"]).code == 0

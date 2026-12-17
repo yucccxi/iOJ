@@ -91,12 +91,12 @@
         <include refid="pageWhere"/>
     </select>
 
-    <update id="increaseSubmitCount">
-        UPDATE problems SET submit_count = submit_count + 1 WHERE id = #{id}
+    <update id="increaseSubmitCountIfPublished">
+        UPDATE problems SET submit_count = submit_count + 1 WHERE id = #{id} AND status = 'PUBLISHED'
     </update>
 
-    <update id="increaseAcceptedCount">
-        UPDATE problems SET accepted_count = accepted_count + 1 WHERE id = #{id}
+    <update id="increaseAcceptedCountIfPublished">
+        UPDATE problems SET accepted_count = accepted_count + 1 WHERE id = #{id} AND status = 'PUBLISHED'
     </update>
 
     <update id="updateStatus">

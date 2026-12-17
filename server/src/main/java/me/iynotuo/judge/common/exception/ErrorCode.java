@@ -31,6 +31,7 @@ public enum ErrorCode {
     PROBLEM_NO_TESTCASE(3003, "题目至少需要一个测试点才能发布", HttpStatus.BAD_REQUEST),
     TESTCASE_NOT_FOUND(3004, "测试点不存在", HttpStatus.NOT_FOUND),
     TESTCASE_LIMIT_EXCEEDED(3005, "测试点数量超出上限", HttpStatus.BAD_REQUEST),
+    PROBLEM_NOT_DRAFT(3006, "只有草稿状态的题目可以执行该操作", HttpStatus.CONFLICT),
 
     SUBMISSION_NOT_FOUND(4001, "提交记录不存在", HttpStatus.NOT_FOUND),
     UNSUPPORTED_LANGUAGE(4002, "不支持的语言", HttpStatus.BAD_REQUEST),

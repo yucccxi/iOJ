@@ -247,7 +247,7 @@
           "required" : false,
           "schema" : {
             "type" : "string",
-            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED", "HIDDEN" ]
+            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED" ]
           }
         }, {
           "in" : "query",
@@ -1523,6 +1523,14 @@
           }
         }, {
           "in" : "query",
+          "name" : "status",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED" ]
+          }
+        }, {
+          "in" : "query",
           "name" : "page",
           "required" : false,
           "schema" : {
@@ -1793,6 +1801,63 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ApiResponseVoid"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "properties" : {
+                    "code" : {
+                      "type" : "integer",
+                      "format" : "int32"
+                    },
+                    "message" : {
+                      "type" : "string"
+                    }
+                  },
+                  "required" : [ "code", "message" ]
+                }
+              }
+            },
+            "description" : "统一错误响应"
+          }
+        },
+        "tags" : [ "problem-controller" ]
+      }
+    },
+    "/api/v1/problems/{id}/status" : {
+      "patch" : {
+        "operationId" : "updateStatusByAuthor",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/UpdateProblemStatusRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseProblemDetailVO"
                 }
               }
             },
@@ -3581,7 +3646,7 @@
           },
           "status" : {
             "type" : "string",
-            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED", "HIDDEN" ]
+            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED" ]
           },
           "submitCount" : {
             "type" : "integer",
@@ -3709,7 +3774,7 @@
           },
           "status" : {
             "type" : "string",
-            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED", "HIDDEN" ]
+            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED" ]
           },
           "submitCount" : {
             "type" : "integer",
@@ -4204,7 +4269,7 @@
         "properties" : {
           "status" : {
             "type" : "string",
-            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED", "HIDDEN" ]
+            "enum" : [ "DRAFT", "PENDING_REVIEW", "PUBLISHED" ]
           }
         },
         "required" : [ "status" ]

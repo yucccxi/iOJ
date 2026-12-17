@@ -87,7 +87,7 @@ CREATE TABLE problems (
     time_limit_ms   INT          NOT NULL DEFAULT 1000,
     memory_limit_mb INT          NOT NULL DEFAULT 256,
     author_id       BIGINT       NOT NULL,
-    status          VARCHAR(16)  NOT NULL DEFAULT 'PENDING_REVIEW',
+    status          VARCHAR(16)  NOT NULL DEFAULT 'DRAFT',
     submit_count    INT          NOT NULL DEFAULT 0,
     accepted_count  INT          NOT NULL DEFAULT 0,
     created_at      DATETIME     NOT NULL,

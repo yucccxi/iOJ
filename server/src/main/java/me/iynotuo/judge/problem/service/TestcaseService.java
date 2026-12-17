@@ -19,7 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * CRUD for hidden test cases. Every method checks that the caller is the author or an administrator.
+ * CRUD for hidden test cases. Every method checks that the caller is the author or an administrator;
+ * write operations additionally require the problem to be in DRAFT.
  */
 @Service
 public class TestcaseService {
@@ -50,7 +51,7 @@ public class TestcaseService {
     }
 
     public TestcaseSummaryVO add(LoginUser current, Long problemId, TestcaseRequest request) {
-        problemService.assertManageable(current, problemId);
+        problemService.assertEditable(current, problemId);
         validate(request);
         TestcaseInfo info;
         try {
@@ -74,7 +75,7 @@ public class TestcaseService {
      * Replaces all test cases at once, which suits the upload-then-save-once client flow.
      */
     public List<TestcaseSummaryVO> replace(LoginUser current, Long problemId, List<TestcaseRequest> requests) {
-        problemService.assertManageable(current, problemId);
+        problemService.assertEditable(current, problemId);
         if (requests.size() > properties.getMaxTestcases()) {
             throw BusinessException.of(ErrorCode.TESTCASE_LIMIT_EXCEEDED);
         }
@@ -95,7 +96,7 @@ public class TestcaseService {
     }
 
     public void delete(LoginUser current, Long problemId, Long testcaseId) {
-        problemService.assertManageable(current, problemId);
+        problemService.assertEditable(current, problemId);
         try {
             testcaseRepository.delete(problemId, testcaseId);
         } catch (TestcaseNotFoundException ex) {

@@ -43,7 +43,7 @@ def test_unpublished_problem_submission_detail_is_public(review_server):
 
 
 @pytest.mark.api
-def test_hidden_problem_submission_detail_is_public(default_server):
+def test_draft_problem_submission_detail_is_public(default_server):
     api = default_server.api()
     author = register_user(default_server, username=unique("hiddenauthor"))
     submitter = register_user(default_server, username=unique("hiddensubmit"))
@@ -58,7 +58,7 @@ def test_hidden_problem_submission_detail_is_public(default_server):
     api.patch(
         f"/api/v1/admin/problems/{problem['id']}/status",
         token=default_server.login_admin(),
-        json={"status": "HIDDEN"},
+        json={"status": "DRAFT"},
     ).assert_ok()
     api.get(f"/api/v1/problems/{problem['id']}").assert_error(3002, status=403)
 

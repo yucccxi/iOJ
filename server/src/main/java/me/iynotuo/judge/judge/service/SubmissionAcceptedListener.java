@@ -36,7 +36,7 @@ public class SubmissionAcceptedListener {
         try {
             int updated = updater.increase(event.problemId());
             if (updated == 0) {
-                log.debug("题目已不存在，跳过 accepted_count 更新 submissionId={} problemId={}",
+                log.debug("题目不存在或未发布，跳过 accepted_count 更新 submissionId={} problemId={}",
                         event.submissionId(), event.problemId());
             }
         } catch (RuntimeException ex) {

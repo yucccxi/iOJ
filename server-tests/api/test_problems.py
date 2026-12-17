@@ -4,8 +4,8 @@ import pytest
 
 from support.factories import (
     create_problem,
+    create_problem_with_case,
     register_user,
-    replace_testcases,
     unique,
 )
 
@@ -27,7 +27,7 @@ def test_problem_crud_and_public_detail(default_server):
         tags=tag_ids,
     )
     problem_id = problem["id"]
-    assert problem["status"] == "PUBLISHED"
+    assert problem["status"] == "DRAFT"
     assert problem["scopeName"] == "LOCAL"
     assert problem["authorId"] == user["id"]
     assert problem["authorNickname"] == "Author"
@@ -35,7 +35,8 @@ def test_problem_crud_and_public_detail(default_server):
     assert {tag["id"] for tag in problem["tags"]} == set(tag_ids)
     assert problem["samples"][0]["input"] == "1 2\n"
 
-    anonymous = api.get(f"/api/v1/problems/{problem_id}").assert_ok()
+    api.get(f"/api/v1/problems/{problem_id}").assert_error(3002, status=403)
+    anonymous = api.get(f"/api/v1/problems/{problem_id}", token=token).assert_ok()
     assert anonymous["title"] == "A+B Problem"
     assert anonymous["hasChecker"] is False
 
@@ -59,6 +60,7 @@ def test_problem_crud_and_public_detail(default_server):
     assert updated["samples"] == []
     assert updated["tags"] == []
 
+    # Deleting is only allowed in DRAFT.
     api.delete(f"/api/v1/problems/{problem_id}", token=token).assert_ok()
     api.get(f"/api/v1/problems/{problem_id}").assert_error(3001, status=404)
 
@@ -118,19 +120,12 @@ def test_review_queue_hides_unpublished_problem(review_server):
     author = register_user(review_server, username=unique("reviewer"), nickname="Reviewer")
     problem = create_problem(review_server, author["token"], title=unique("Pending "))
     problem_id = problem["id"]
-    assert problem["status"] == "PENDING_REVIEW"
+    assert problem["status"] == "DRAFT"
 
     api.get(f"/api/v1/problems/{problem_id}").assert_error(3002, status=403)
     assert api.get(f"/api/v1/problems/{problem_id}", token=author["token"]).code == 0
 
     admin = review_server.login_admin()
-    pending = api.get(
-        "/api/v1/admin/problems",
-        token=admin,
-        params={"status": "PENDING_REVIEW", "keyword": problem["title"]},
-    ).assert_ok()
-    assert pending["total"] == 1
-
     # Publishing an empty problem is rejected; add a case first.
     api.patch(
         f"/api/v1/admin/problems/{problem_id}/status",
@@ -138,7 +133,25 @@ def test_review_queue_hides_unpublished_problem(review_server):
         json={"status": "PUBLISHED"},
     ).assert_error(3003, status=400)
 
-    replace_testcases(review_server, author["token"], problem_id, [{"input": "1\n", "output": "2\n"}])
+    api.put(
+        f"/api/v1/problems/{problem_id}/testcases",
+        token=author["token"],
+        json=[{"input": "1\n", "output": "2\n"}],
+    ).assert_ok()
+    submitted = review_server.api().patch(
+        f"/api/v1/problems/{problem_id}/status",
+        token=author["token"],
+        json={"status": "PENDING_REVIEW"},
+    ).assert_ok()
+    assert submitted["status"] == "PENDING_REVIEW"
+
+    pending = api.get(
+        "/api/v1/admin/problems",
+        token=admin,
+        params={"status": "PENDING_REVIEW", "keyword": problem["title"]},
+    ).assert_ok()
+    assert pending["total"] == 1
+
     api.patch(
         f"/api/v1/admin/problems/{problem_id}/status",
         token=admin,
@@ -146,10 +159,18 @@ def test_review_queue_hides_unpublished_problem(review_server):
     ).assert_ok()
     assert api.get(f"/api/v1/problems/{problem_id}").code == 0
 
+    # Administrators can set any remaining status, including back to DRAFT.
     api.patch(
         f"/api/v1/admin/problems/{problem_id}/status",
         token=admin,
         json={"status": "DRAFT"},
+    ).assert_ok()
+    api.get(f"/api/v1/problems/{problem_id}").assert_error(3002, status=403)
+
+    api.patch(
+        f"/api/v1/admin/problems/{problem_id}/status",
+        token=admin,
+        json={"status": "HIDDEN"},
     ).assert_error(1000, status=400)
 
 
@@ -160,7 +181,7 @@ def test_catalog_search_filters_and_pagination(default_server):
     token = author["token"]
     tag = api.get("/api/v1/meta/tags").assert_ok()[0]
 
-    alpha = create_problem(
+    alpha = create_problem_with_case(
         default_server,
         token,
         title=unique("Alpha "),
@@ -168,7 +189,7 @@ def test_catalog_search_filters_and_pagination(default_server):
         rating=800,
         tags=[tag["id"]],
     )
-    beta = create_problem(
+    beta = create_problem_with_case(
         default_server,
         token,
         title=unique("Beta "),
@@ -211,10 +232,22 @@ def test_problem_mine_listing(default_server):
     author = register_user(default_server, username=unique("mine"))
     other = register_user(default_server, username=unique("mineother"))
     first = create_problem(default_server, author["token"], title=unique("Mine1 "))
-    create_problem(default_server, author["token"], title=unique("Mine2 "))
+    second = create_problem(default_server, author["token"], title=unique("Mine2 "))
     create_problem(default_server, other["token"], title=unique("Other "))
 
     mine = api.get("/api/v1/problems/mine", token=author["token"]).assert_ok()
     assert mine["total"] == 2
-    assert {item["id"] for item in mine["items"]} >= {first["id"]}
+    assert {item["id"] for item in mine["items"]} >= {first["id"], second["id"]}
     assert all(item["authorId"] == author["id"] for item in mine["items"])
+
+    drafts = api.get(
+        "/api/v1/problems/mine", token=author["token"], params={"status": "DRAFT"}
+    ).assert_ok()
+    assert {item["id"] for item in drafts["items"]} == {first["id"], second["id"]}
+    published = api.get(
+        "/api/v1/problems/mine", token=author["token"], params={"status": "PUBLISHED"}
+    ).assert_ok()
+    assert published["total"] == 0
+    api.get(
+        "/api/v1/problems/mine", token=author["token"], params={"status": "HIDDEN"}
+    ).assert_error(1000, status=400)

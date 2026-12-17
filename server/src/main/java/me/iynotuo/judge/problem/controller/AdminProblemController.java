@@ -54,10 +54,9 @@ public class AdminProblemController {
     }
 
     /**
-     * Approves or takes down a problem.
-     *
-     * <p>Only PUBLISHED and HIDDEN are accepted. Publishing requires at least one
-     * testcase, so an empty problem can never go live.</p>
+     * Sets any remaining status from any state. Publishing requires at least one
+     * testcase, so an empty problem can never go live. Changing a problem back to DRAFT
+     * effectively takes it down/rejects it.
      *
      * @param id      problem id
      * @param request the target status

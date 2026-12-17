@@ -3,10 +3,11 @@ from __future__ import annotations
 import pytest
 
 from support.factories import (
-    create_problem_with_case,
+    create_problem,
     register_user,
     replace_testcases,
     submit,
+    submit_problem,
     unique,
 )
 from support.proc import wait_until
@@ -24,7 +25,7 @@ def _progress(server, ids):
 def test_progress_is_public_memory_only_and_expires_after_retention(progress_server):
     server = progress_server
     author = register_user(server, username=unique("progress"))
-    problem = create_problem_with_case(server, author["token"], title=unique("Progress "))
+    problem = create_problem(server, author["token"], title=unique("Progress "))
     replace_testcases(
         server,
         author["token"],
@@ -34,6 +35,7 @@ def test_progress_is_public_memory_only_and_expires_after_retention(progress_ser
             {"input": "2 3\n", "output": "5\n"},
         ],
     )
+    submit_problem(server, author["token"], problem["id"])
     submission = submit(server, author["token"], problem["id"])
 
     pending = _progress(server, [submission["id"]]).assert_ok()

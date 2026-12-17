@@ -3,9 +3,11 @@ from __future__ import annotations
 import pytest
 
 from support.factories import (
-    create_problem_with_case,
+    create_problem,
     register_user,
+    replace_testcases,
     submit,
+    submit_problem,
     unique,
     wait_submission,
 )
@@ -35,12 +37,16 @@ int main() {
 
 def _setup(server, checker_source: str = CHECKER):
     author = register_user(server, username=unique("checker"))
-    problem = create_problem_with_case(
+    problem = create_problem(
         server,
         author["token"],
         title=unique("Checker "),
-        input_text="",
-        output_text="anything\n",
+    )
+    replace_testcases(
+        server,
+        author["token"],
+        problem["id"],
+        [{"input": "", "output": "anything\n"}],
     )
     if checker_source:
         server.api().put(
@@ -48,7 +54,7 @@ def _setup(server, checker_source: str = CHECKER):
             token=author["token"],
             json={"code": checker_source},
         ).assert_ok()
-    return author, problem
+    return author, submit_problem(server, author["token"], problem["id"])
 
 
 def _submit_token(server, author, problem, token: str):

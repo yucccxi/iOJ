@@ -93,6 +93,36 @@ def create_problem(
     return server.api().post("/api/v1/problems", token=token, json=body).assert_ok()
 
 
+def set_problem_status(
+    server: Server,
+    token: str,
+    problem_id: int,
+    status: str,
+) -> dict[str, Any]:
+    return server.api().patch(
+        f"/api/v1/problems/{problem_id}/status",
+        token=token,
+        json={"status": status},
+    ).assert_ok()
+
+
+def submit_problem(server: Server, token: str, problem_id: int) -> dict[str, Any]:
+    return set_problem_status(server, token, problem_id, "PENDING_REVIEW")
+
+
+def admin_set_problem_status(
+    server: Server,
+    admin_token: str,
+    problem_id: int,
+    status: str,
+) -> None:
+    server.api().patch(
+        f"/api/v1/admin/problems/{problem_id}/status",
+        token=admin_token,
+        json={"status": status},
+    ).assert_ok()
+
+
 def replace_testcases(
     server: Server,
     token: str,
@@ -115,7 +145,7 @@ def create_problem_with_case(
 ) -> dict[str, Any]:
     problem = create_problem(server, token, **kwargs)
     replace_testcases(server, token, problem["id"], [{"input": input_text, "output": output_text}])
-    return problem
+    return submit_problem(server, token, problem["id"])
 
 
 def submit(

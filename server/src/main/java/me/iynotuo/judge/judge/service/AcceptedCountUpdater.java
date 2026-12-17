@@ -26,10 +26,10 @@ public class AcceptedCountUpdater {
      * completed transaction's synchronization lifecycle. {@code REQUIRES_NEW} avoids silently
      * joining a transaction that has already committed.
      *
-     * @return number of updated problem rows; zero means the problem no longer exists
+     * @return number of updated problem rows; zero means the problem no longer exists or is not PUBLISHED
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public int increase(Long problemId) {
-        return problemMapper.increaseAcceptedCount(problemId);
+        return problemMapper.increaseAcceptedCountIfPublished(problemId);
     }
 }
