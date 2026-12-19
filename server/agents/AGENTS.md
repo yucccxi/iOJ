@@ -6,7 +6,7 @@
 
 ### 1. 测试用前端开发
 
-你需要编辑 `test-client`（已被 gitignore）。初始化一个 vue3 项目（with typescript），并
+你需要编辑 `local-tests/test-client`（已被 gitignore）。初始化一个 vue3 项目（with typescript），并
 实现一个完整的可用的前端界面，无需美化。这个前端界面主要用来测试。
 
 请连接生产后端 `https://oj.iynotuo.me/api/v1/` 我已对 `http://localhost:5173` 配置 CORS

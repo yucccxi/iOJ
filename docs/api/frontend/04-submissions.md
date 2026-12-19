@@ -210,12 +210,12 @@
 | `data.language` | string | 提交语言 |
 | `data.code` | string / null | 源代码；当前总是返回。保留 `null` 以兼容将来的用户代码隐私设置 |
 | `data.status` | string | 总状态，见第 5 节 |
-| `data.timeUsedMs` | integer / null | 已执行测试点的最大耗时（毫秒）；未开始、编译错误、CHECKER/SYSTEM 错误时可能为 `null` |
-| `data.memoryUsedKb` | integer / null | 内存峰值（KB）；引擎无法统计时为 `null` |
+| `data.timeUsedMs` | integer / null | 已执行测试点的最大耗时（毫秒）；未开始、编译错误、CHECKER/SYSTEM 错误时可能为 `null`；交互题只统计选手进程 meta，不统计交互器 |
+| `data.memoryUsedKb` | integer / null | 内存峰值（KB）；引擎无法统计时为 `null`；交互题只统计选手进程 meta |
 | `data.compileMessage` | string / null | 编译器输出，只有 `COMPILATION_ERROR` 时有值；编译超时为 `Compile Time Exceeded` |
-| `data.judgeMessage` | string / null | 整体结果说明：正常终态为最后一条 `cases[].message`（可能为 `null`，AC 也可能有值）；`SYSTEM_ERROR` 和判题器编译/准备失败为顶层错误说明；编译错误为 `null` |
+| `data.judgeMessage` | string / null | 整体结果说明：正常终态为最后一条 `cases[].message`（可能为 `null`，AC 也可能有值；交互题可能来自交互器 stdout 或选手异常固定文案）；`SYSTEM_ERROR` 和判题器/交互器编译或准备失败为顶层错误说明；编译错误为 `null` |
 | `data.createdAt` / `judgedAt` | string / null | 提交时间 / 评测完成时间；未完成时 `judgedAt=null` |
-| `data.cases` | array | 逐测试点结果；编译错误、系统错误或判题器准备失败时为 `[]` |
+| `data.cases` | array | 逐测试点结果；编译错误、系统错误或判题器/交互器准备失败时为 `[]` |
 
 `cases` 每一项：
 
@@ -225,9 +225,11 @@
 | `status` | string | 该测试点结果 |
 | `timeUsedMs` | integer / null | 该测试点耗时 |
 | `memoryUsedKb` | integer / null | 该测试点内存峰值（KB） |
-| `message` | string / null | 该测试点结果说明，最多 1024 字符；AC 也可能有值 |
+| `message` | string / null | 该测试点结果说明，最多 1024 字符；AC 也可能有值；交互题选手 RE 使用固定文案且不返回 stderr |
 
 内置比较器：AC 为 `congratulations!`；WA 为 `Wrong answer at token N: contestant output: <实际>, expected: <期望>`，空 token 显示 `<empty>`，缺失 token 显示 `<missing>`，可能包含首个不一致的期望 token（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案；RE 为 stderr 或信号说明，无 stderr 且无信号时为 `Non-zero exit code`。自定义 checker：取 exit 0/1/2 的 stdout（stdout 会去除首尾空白并按 1024 字符截断）；exit 2 无输出时为 `Presentation Error`，exit 0/1 无输出时为 `null`；其他退出码或运行错误使用 stderr 或固定说明。
+
+交互题：交互器退出码 `0/1/2` 的 stdout 处理与自定义 checker 一致（含 `Presentation Error` 和 `null` 回退，并按 `ioj.judge.interactor.message-limit-bytes` 截断，默认 1024 字符）；交互器故障（编译/准备失败、超时、OOM、崩溃/信号、非法退出码、交互器向选手输出超限）统一返回 `CHECKER_ERROR`，诊断取交互器 stderr 或固定说明；交互器编译/准备失败时 `cases=[]`，只有顶层 `judgeMessage`。交互器退出 `1`/`2` 判 `WRONG_ANSWER`，且优先于选手后续崩溃、TLE、MLE、OLE，后续异常不得覆盖；交互器退出 `0` 后还要求选手正常退出 `0` 且无异常才 `ACCEPTED`，否则按选手异常状态报告（AC 后宽限期满被终止按 TLE），此时消息为选手异常固定文案而非交互器 stdout。交互器尚未判定前选手先异常，则按选手状态报告并终止交互器。交互题选手 TLE/MLE/OLE 使用固定英文文案，RE 固定为 `Killed by signal`（有终止信号）或 `Non-zero exit code`（非零退出），**不会返回选手 stderr**（stderr 仅内部诊断，不进入公开消息）；选手 stdout 输出超限为 `OUTPUT_LIMIT_EXCEEDED`，交互器向选手输出超限为 `CHECKER_ERROR`；耗时/内存只统计选手进程 meta，不统计交互器。
 
 **失败情况**
 
@@ -239,7 +241,7 @@
 **行为说明**
 
 - 评测遇到第一个未通过的测试点就停止，所以 `cases` 可能少于测试点总数；答案错误时通常只有一条 `WRONG_ANSWER`。
-- 不同引擎的 `message` 文案可能不同（英文固定文案、token 错误说明或 checker 输出），前端只做展示/折叠，不得解析。
+- 不同引擎的 `message` 文案可能不同（英文固定文案、token 错误说明、checker 或交互器输出/诊断），前端只做展示/折叠，不得解析。
 - `judgeMessage` 非 `null` 不代表提交失败，AC 也可能有值；判断结果以 `status` 为准。
 - 详情接口不按身份、不按题目可见性隐藏任何字段；代码、编译信息、判题信息和逐点结果对所有调用方公开，包括匿名用户和 `DRAFT` / `PENDING_REVIEW` 题目的提交。题目不可见只约束 `GET /problems/{id}` 的题面详情。
 
@@ -300,7 +302,7 @@
 | `data.items[].executedCases` | integer | 已完成的测试点数 |
 | `data.items[].totalCases` | integer / null | 本次任务测试点总数；active 和 completed 有值，PENDING 为 `null` |
 | `data.items[].timeUsedMs` / `memoryUsedKb` | integer / null | 当前进度；active 取已完成测试点的最大值，completed 取终态结果；未知时为 `null` |
-| `data.items[].cases` | array | 已完成的逐点结果，按 `ordinal` 升序；PENDING 为 `[]`；每项含 `ordinal/status/timeUsedMs/memoryUsedKb/message`；对所有调用方公开 |
+| `data.items[].cases` | array | 已完成的逐点结果，按 `ordinal` 升序；PENDING 为 `[]`；每项含 `ordinal/status/timeUsedMs/memoryUsedKb/message`，消息规则与详情 §3 相同（交互题不公开选手 stderr）；对所有调用方公开 |
 | `data.items[].updatedAt` | string / null | active 为任务下发/最近一次进度时间；completed 为 `completedAt`；PENDING 为 `null` |
 
 **失败情况**
@@ -317,7 +319,7 @@
 - 已完成提交在内存保留 60 秒（配置键 `ioj.judge.dispatch.completed-progress-retention-ms`，默认值见部署文档 §3.1），由 `progress-cleanup-interval-ms`（默认 10 秒）周期清理，最长约 70 秒后从 `items` 消失；前端应停止 progress 轮询并改用详情接口。
 - 任务被重排后，active 进度删除，id 回到 pending queue；下一次轮询可能看到 `PENDING`，若已重新领取则可能直接变为 `JUDGING`，短暂不在 `items` 中也属正常。
 - 响应带 `Cache-Control: no-store`。
-- 详情接口和 progress 都公开 `cases`。区别是：progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`；completed 条目保留期约 1 分钟（最长约 70 秒）。
+- 详情接口和 progress 都公开 `cases`。区别是：progress 只读内存，不返回代码、`compileMessage` 和顶层 `judgeMessage`；completed 条目保留期约 1 分钟（最长约 70 秒）。交互题的逐点消息同样公开，但交互题选手 stderr 永不进入公开消息。
 
 ## 5. 评测状态
 
@@ -325,15 +327,17 @@
 | --- | --- | --- |
 | `PENDING` | 已提交，等待在线 Agent；Agent 不在线时保持此状态 | 否 |
 | `JUDGING` | 已通过 WebSocket 下发给 Agent，主服务器内存中持有租约 | 否 |
-| `ACCEPTED` | 全部测试点通过 | 是 |
-| `WRONG_ANSWER` | 输出与期望不一致，或判题器返回 1/2 | 是 |
-| `TIME_LIMIT_EXCEEDED` | 超过 CPU/墙钟限制 | 是 |
-| `MEMORY_LIMIT_EXCEEDED` | cgroup OOM 或内存超限 | 是 |
-| `OUTPUT_LIMIT_EXCEEDED` | 输出内容过大 | 是 |
-| `RUNTIME_ERROR` | 非零退出码或被信号终止 | 是 |
+| `ACCEPTED` | 全部测试点通过；交互题还要求交互器退出 `0` 且选手正常退出 `0`（无 TLE/MLE/OLE/RE） | 是 |
+| `WRONG_ANSWER` | 输出与期望不一致、判题器返回 1/2，或交互器返回 1/2；交互器判决优先于选手后续异常，不被覆盖 | 是 |
+| `TIME_LIMIT_EXCEEDED` | 超过 CPU/墙钟限制；交互题选手侧异常使用固定文案 | 是 |
+| `MEMORY_LIMIT_EXCEEDED` | cgroup OOM 或内存超限；交互题选手侧异常使用固定文案 | 是 |
+| `OUTPUT_LIMIT_EXCEEDED` | 输出内容过大；交互题仅指选手 stdout 向交互器转发超限（交互器输出超限为 `CHECKER_ERROR`） | 是 |
+| `RUNTIME_ERROR` | 非零退出码或被信号终止；交互题选手固定文案 `Killed by signal` / `Non-zero exit code`，不返回选手 stderr | 是 |
 | `COMPILATION_ERROR` | 编译失败或编译超时 | 是 |
-| `CHECKER_ERROR` | 题目自带判题器编译失败、超时、崩溃或返回非法退出码；系统侧问题 | 是 |
-| `SYSTEM_ERROR` | 题目/测试点/语言/沙箱/租约异常；断线重排达到最大尝试次数、启动恢复超次数也归入此状态 | 是 |
+| `CHECKER_ERROR` | 题目自带判题器或交互器编译/准备失败、超时、OOM、崩溃/信号、非法退出码或交互器输出超限；系统侧问题 | 是 |
+| `SYSTEM_ERROR` | 题目/测试点/语言/沙箱/租约异常；交互题双 box/沙箱基础设施失败也归入此状态；断线重排达到最大尝试次数、启动恢复超次数也归入此状态 | 是 |
+
+交互题特殊规则：交互器退出 `1`/`2` 为 `WRONG_ANSWER` 且不会被选手后续崩溃/TLE/MLE/OLE 覆盖；交互器退出 `0` 后仍需选手正常退出 `0` 才 `ACCEPTED`；交互器故障统一 `CHECKER_ERROR`；交互题选手 stderr 只用于内部诊断，不进入提交详情、progress 或任何公开消息。
 
 > progress 的 `PENDING/JUDGING` 来自内存队列/active registry，终态来自 completed cache（默认保留 60 秒，周期清理最长约 70 秒）；提交详情、列表和按状态筛选始终以数据库为准。
 

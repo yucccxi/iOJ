@@ -15,7 +15,7 @@
 | 内部判题 HTTP Base URL | `http://<host>:8080/internal/judge`；不经过 `/api/v1` |
 | 内部判题 WebSocket | `ws://<host>:8080/internal/judge/ws`；TLS 时为 `wss://`；不经过 `/api/v1` |
 | OpenAPI | 构建后发布在 `/openapi/ioj-api-v1.json`；接口变更后在仓库根目录执行 `./mvnw -Popenapi -pl server -am package` 重新生成，再按 [后端测试 §7.3](../server/10-testing.md#73-openapi) 校验并同步更新 `docs/api/`；前端用 `openapi-typescript` 生成类型 |
-| 请求格式 | 普通 JSON 请求使用 `Content-Type: application/json`，UTF-8；测试数据 ZIP 导入接口（`/api/v1/problems/{problemId}/testcases/archive`）使用 `Content-Type: multipart/form-data`，文件部分名为 `file`，详见[题目与测试数据](frontend/03-problems.md#7-测试数据) |
+| 请求格式 | 普通 JSON 请求使用 `Content-Type: application/json`，UTF-8；测试数据 ZIP 导入接口（`/api/v1/problems/{problemId}/testcases/archive`）使用 `Content-Type: multipart/form-data`，文件部分名为 `file`，详见[题目与测试数据](frontend/03-problems.md#8-测试数据) |
 | 字段命名 | JSON 使用 camelCase，大小写敏感；JSON 请求体里多传的字段会被忽略 |
 | 测试点 ID | 测试点响应中的 `id` 是 JSON 字符串（标准十进制表示，内部为随机正 `Long`，值可能超过 JS 安全整数 `2^53 - 1`）；`testcaseId` 路径参数也使用十进制字符串，服务端解析为 `long`。前端应按字符串原样保存、比较和拼接 URL，不要做 `Number(...)`、`parseInt` 或 `parseFloat` 转换；题目等其他实体 id 仍为 JSON 数字，内部判题 API 的 `testcaseId` / `testcaseRefs[].id` 仍为整数 / `long` |
 | 成功 HTTP 状态 | 所有业务成功都返回 `200`，包括创建与删除；不使用 `201` / `204` |
@@ -158,10 +158,13 @@ Authorization: Bearer <judge-key>
 | `3003` | 400 | 题目至少需要一个测试点 |
 | `3004` | 404 | 测试点不存在或不属于该题 |
 | `3005` | 400 | 测试点数量超出上限 |
-| `3006` | 409 | 题目不是草稿状态，无法执行该操作（`PROBLEM_NOT_DRAFT`）；仅 `DRAFT` 可修改/删除题目、写测试点、写判题器，非草稿提交审核也返回该错误码 |
+| `3006` | 409 | 题目不是草稿状态，无法执行该操作（`PROBLEM_NOT_DRAFT`）；仅 `DRAFT` 可修改/删除题目、写测试点、写判题器和写交互器，非草稿提交审核也返回该错误码 |
+| `3007` | 400 | 交互题必须配置交互器（`PROBLEM_INTERACTOR_REQUIRED`）；交互题提交审核或管理员发布时校验 |
 | `4001` | 404 | 提交记录不存在 |
 | `4002` | 400 | 语言不受支持 |
 | `4003` | 400 | 代码长度超出限制 |
+
+题目类型与源码互斥约定：`problemType=STANDARD` 只能配置非空判题器（checker），`problemType=INTERACTIVE` 只能配置非空交互器（interactor）；错误类型下上传非空另一类源码返回 `409 + 1005`；切换 `problemType` 时若被切走类型对应的源码非空也返回 `409 + 1005`（需先清空，服务端不会自动删除）；清空源码不受类型限制。
 
 > 同一个业务错误可能由不同 HTTP 状态承载，例如 `1000` 可能配 `400`、`405` 或 `415`。前端必须以 `code` 为准，HTTP 状态只用于网络层判断。
 
@@ -172,7 +175,7 @@ Authorization: Bearer <judge-key>
 - `400` + `3005`：替换或追加后的测试点总数超过 `ioj.problem.max-testcases`。
 - `415` + `1000`：`Content-Type` 不是 `multipart/form-data`；`405` + `1000`：请求方法不支持。
 
-默认大小和并发限制见 [部署与运维 §3.1](../server/04-deployment.md#31-主服务器环境变量)，完整请求、响应与失败表见 [题目与测试数据 §7](frontend/03-problems.md#7-测试数据)。若部署在 Nginx 后面且代理请求体上限不足，Nginx 可能先返回没有统一信封的 `413`。
+默认大小和并发限制见 [部署与运维 §3.1](../server/04-deployment.md#31-主服务器环境变量)，完整请求、响应与失败表见 [题目与测试数据 §8](frontend/03-problems.md#8-测试数据)。若部署在 Nginx 后面且代理请求体上限不足，Nginx 可能先返回没有统一信封的 `413`。
 
 ## 6. 枚举速查
 
@@ -181,6 +184,7 @@ Authorization: Bearer <judge-key>
 | 用户角色 | `USER` / `ADMIN` | 用户资料、管理后台、权限判断 |
 | 用户状态 | `ACTIVE` / `BANNED` | 管理后台封禁/解封 |
 | 难度 | `EASY` / `MEDIUM` / `HARD` / `UNKNOWN` | 题目、统一题库；本地题不得创建 `UNKNOWN` |
+| 题目类型 | `STANDARD` / `INTERACTIVE` | `POST/PUT /problems` 请求、题目详情；标准题只能配 checker，交互题只能配 interactor |
 | 题目状态 | `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` | 我的题目、审核列表、题目详情、状态接口 |
 | 语言 | `JAVA` / `CPP` / `C` / `PYTHON3` | 提交、语言列表 |
 | 图形验证码用途 | `LOGIN` / `EMAIL_SENDING` | `POST /api/v1/captcha` 的 `purpose` |
@@ -194,15 +198,16 @@ Authorization: Bearer <judge-key>
 
 | 状态 | 含义 | 公开可见 | 说明 |
 | --- | --- | --- | --- |
-| `DRAFT` | 草稿 | 否 | 新题初始状态（所有用户包括管理员）；仅作者和管理员可见；唯一可修改/删除题目、写测试点和判题器的状态；作者/管理员可提交测试 |
+| `DRAFT` | 草稿 | 否 | 新题初始状态（所有用户包括管理员）；仅作者和管理员可见；唯一可修改/删除题目、写测试点和判题器/交互器的状态；作者/管理员可提交测试 |
 | `PENDING_REVIEW` | 待审核 | 否 | 作者提交审核且 `ioj.problem.auto-publish=false` 时进入；仅作者和管理员可见；禁止修改（需先转回 `DRAFT`，否则 `409 + 3006`）；作者/管理员可提交测试 |
-| `PUBLISHED` | 已发布 | 是 | 可公开浏览与题库检索；所有登录用户可提交；禁止修改（需先转回 `DRAFT`，否则 `409 + 3006`） |
+| `PUBLISHED` | 已发布 | 是 | 可公开浏览与题库检索；所有登录用户可提交；交互题发布时必须已配置非空交互器（`400 + 3007`）；禁止修改（需先转回 `DRAFT`，否则 `409 + 3006`） |
 
 状态迁移入口：
 
-- 作者使用 `PATCH /api/v1/problems/{id}/status`：目标 `DRAFT` 可从任意状态转回（幂等）；目标 `PENDING_REVIEW` 仅从 `DRAFT` 提交且要求至少 1 条测试点（`400 + 3003`），`ioj.problem.auto-publish=true` 时实际直接变为 `PUBLISHED`，否则为 `PENDING_REVIEW`；该规则对所有作者（含管理员）统一生效。
-- 管理员使用 `PATCH /api/v1/admin/problems/{id}/status`：可从任意状态切换为任意保留状态；设为 `PUBLISHED` 要求至少 1 条测试点（`400 + 3003`）。
-- 非 `DRAFT` 状态的题目修改/删除、测试点写接口、判题器写接口均返回 `409 + 3006`；作者或管理员需先转回 `DRAFT`。
+- 作者使用 `PATCH /api/v1/problems/{id}/status`：目标 `DRAFT` 可从任意状态转回（幂等）；目标 `PENDING_REVIEW` 仅从 `DRAFT` 提交，先要求至少 1 条测试点（`400 + 3003`），再要求 `INTERACTIVE` 题交互器源码非空白（`400 + 3007`）；通过后 `ioj.problem.auto-publish=true` 时实际直接变为 `PUBLISHED`，否则为 `PENDING_REVIEW`；该规则对所有作者（含管理员）统一生效。
+- 管理员使用 `PATCH /api/v1/admin/problems/{id}/status`：可从任意状态切换为任意保留状态；设为 `PUBLISHED` 要求至少 1 条测试点（`400 + 3003`），且 `INTERACTIVE` 题要求交互器源码非空白（`400 + 3007`，校验顺序为测试点优先）。
+- 非 `DRAFT` 状态的题目修改/删除、测试点写接口、判题器写接口、交互器写接口均返回 `409 + 3006`；作者或管理员需先转回 `DRAFT`。
+- 题目创建与全量更新必须显式传 `problemType`（`STANDARD` / `INTERACTIVE`）；详情同时返回 `hasChecker`、`hasInteractor` 布尔值，不返回两类源码。
 
 ## 7. 可见性与权限
 
@@ -219,13 +224,13 @@ Authorization: Bearer <judge-key>
 | 提交代码（`DRAFT` / `PENDING_REVIEW`） | 不可以 | 不可以 | 可以 | 可以 |
 | 查看提交列表（不含代码和判题信息） | 可以 | 可以 | 可以 | 可以 |
 | 查看提交详情（代码、编译信息、判题信息、逐点结果） | 可以 | 可以 | 可以 | 可以 |
-| 查看隐藏测试点 / 判题器源码 | 不可以 | 不可以 | 可以（任意状态只读） | 可以（任意状态只读） |
-| 写测试点 / 写判题器（仅 `DRAFT`） | 不可以 | 不可以 | 可以（仅 `DRAFT`） | 可以（仅 `DRAFT`） |
+| 查看隐藏测试点 / 判题器源码 / 交互器源码 | 不可以 | 不可以 | 可以（任意状态只读） | 可以（任意状态只读） |
+| 写测试点 / 写判题器 / 写交互器（仅 `DRAFT`） | 不可以 | 不可以 | 可以（仅 `DRAFT`） | 可以（仅 `DRAFT`） |
 | 查看未发布题目详情（`DRAFT` / `PENDING_REVIEW`） | 不可以 | 不可以 | 可以 | 可以 |
 | 管理员设置题目状态、用户管理 | 不可以 | 不可以 | 不可以 | 可以 |
 | 维护标签/Scope 字典、管理判题 key、查看判题节点 | 不可以 | 不可以 | 不可以 | 可以 |
 
-权限判定：`/api/v1/admin/**` 需要 `ADMIN` 角色；题目、测试点、判题器等资源按作者与管理员判断；题目、测试点、判题器的写接口还要求题目处于 `DRAFT`（非草稿 `409 + 3006`）；作者状态接口 `PATCH /api/v1/problems/{id}/status` 只允许题目作者本人（管理员非作者 `403 + 1003`）；提交列表和提交详情是公开接口，不做资源级权限判断。实现架构见 [架构设计](../server/01-architecture.md#6-权限模型)。
+权限判定：`/api/v1/admin/**` 需要 `ADMIN` 角色；题目、测试点、判题器、交互器等资源按作者与管理员判断；题目、测试点、判题器、交互器的写接口还要求题目处于 `DRAFT`（非草稿 `409 + 3006`）；错误类型下上传非空另一类源码或切换 `problemType` 时另一类源码非空返回 `409 + 1005`；作者状态接口 `PATCH /api/v1/problems/{id}/status` 只允许题目作者本人（管理员非作者 `403 + 1003`）；提交列表和提交详情是公开接口，不做资源级权限判断。实现架构见 [架构设计](../server/01-architecture.md#6-权限模型)。
 
 > `GET /api/v1/submissions` 不按题目可见性过滤：`DRAFT` / `PENDING_REVIEW` 题目的提交摘要也可能被公开列出。`GET /api/v1/submissions/{id}` 同样不按题目可见性过滤：未发布题目的提交代码、编译信息和判题信息也对匿名用户公开。未发布题目的“不可见”只约束题面详情；如果业务要求更严格的隔离，需要在服务端补过滤，前端不得依赖列表为空来判断题目未发布。
 
@@ -261,17 +266,18 @@ Authorization: Bearer <judge-key>
 - 普通创建接口不幂等：成功放行的重复提交会创建多条记录（例如间隔结束后的重复提交代码）；普通用户在最小提交间隔内的重复请求返回 `429` + `1006`。图形验证码在最小间隔内的重复申请同样返回 `429` + `1006`，不会创建新记录；间隔结束后再次成功申请仍会创建新验证码记录。
 - 判题结果通过 WS `task_result` 回报，按 `claimToken` 幂等：同一 token 重复回报在 `task_result_ack` 中返回成功但不重复写；旧 token 返回 `success=false` + `code=1005`。在判题结果回报场景中，HTTP `409` 只用于仍走 HTTP 的 testcase 下载等接口；公开 API 的资源冲突仍按错误码表返回 `409` + 对应错误码。
 - 删除接口重复调用可能返回 `404`，调用方必须把“已不存在”视为目标状态。
-- 测试数据 ZIP 导入接口同样不幂等：`POST /archive` 重复提交会重复追加测试点；`PUT /archive` 每次都会替换全部测试点并重新生成 `id`、bundle 和 `createdAt`（内容以最后一次请求为准），网络超时后重试前应先通过 `GET /testcases` 确认。详见 [题目与测试数据](frontend/03-problems.md#7-测试数据)。
+- 测试数据 ZIP 导入接口同样不幂等：`POST /archive` 重复提交会重复追加测试点；`PUT /archive` 每次都会替换全部测试点并重新生成 `id`、bundle 和 `createdAt`（内容以最后一次请求为准），网络超时后重试前应先通过 `GET /testcases` 确认。详见 [题目与测试数据](frontend/03-problems.md#8-测试数据)。
 
 ## 9. 版本策略
 
 - 前端接口使用 `/api/v1` 前缀；新增可选字段视为兼容变更，删除字段、改变字段含义或枚举取值视为不兼容变更。
 - 不兼容变更必须新增版本前缀或提供迁移期。
 - 已废弃：`GET /api/v1/problems`（题目列表）。登录状态下返回 `405` + `1000`，未登录时可能先返回 `401`；替代接口为 `GET /api/v1/catalog`。
-- 不兼容变更（按已确认方案直接修改现有 v1，不新增版本前缀，无新旧类型并存期）：测试点接口响应中的 `id` 由 JSON 数字改为十进制字符串，`GET/DELETE /api/v1/problems/{problemId}/testcases/{testcaseId}` 的 `testcaseId` 路径参数在 OpenAPI 中由 `integer/int64` 改为 `string`（服务端仍解析为 `long`）；内部判题 API 不受影响。前端需重新生成 OpenAPI 类型，并在保存、比较和拼接 URL 时把测试点 id 作为字符串处理，不要使用 `Number(...)`、`parseInt` 或 `parseFloat`；详见 [题目与测试数据](frontend/03-problems.md#7-测试数据)。
+- 不兼容变更（按已确认方案直接修改现有 v1，不新增版本前缀，无新旧类型并存期）：测试点接口响应中的 `id` 由 JSON 数字改为十进制字符串，`GET/DELETE /api/v1/problems/{problemId}/testcases/{testcaseId}` 的 `testcaseId` 路径参数在 OpenAPI 中由 `integer/int64` 改为 `string`（服务端仍解析为 `long`）；内部判题 API 不受影响。前端需重新生成 OpenAPI 类型，并在保存、比较和拼接 URL 时把测试点 id 作为字符串处理，不要使用 `Number(...)`、`parseInt` 或 `parseFloat`；详见 [题目与测试数据](frontend/03-problems.md#8-测试数据)。
 - 不兼容变更（按已确认方案直接修改现有 v1，不新增版本前缀，无新旧类型并存期）：题目状态枚举移除 `HIDDEN`（仅保留 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`）；`POST /api/v1/problems` 对所有用户一律创建为 `DRAFT`；仅 `DRAFT` 可修改/删除题目、写测试点与判题器，非草稿返回 `409 + 3006`；新增作者状态接口 `PATCH /api/v1/problems/{id}/status` 与 `GET /api/v1/problems/mine` 的 `status` 筛选，`GET /api/v1/admin/problems` 的状态枚举同步移除 `HIDDEN`。前端需重新生成 OpenAPI 类型并按新流程适配，详见 [题目与测试数据](frontend/03-problems.md) 与 [管理后台](frontend/05-admin.md)。
-- 内部判题协议使用独立版本号（当前 `7`），详见 [内部判题 API](judge/README.md)。v6 使用 `/internal/judge/ws` 作为控制面；v7 增加 setup 阶段的 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，server 与所有 Agent 必须同时升级，不支持 v6 Agent 混跑。
-- 协议版本不兼容时，Agent 启动拉取 `/config` 会以退出码 `78` 拒绝启动；已运行的旧 Agent 在 WS `hello` 阶段会被 `1008` 关闭并按退避重连，不能领取任务。
+- 不兼容变更（按已确认方案直接修改现有 v1，不新增版本前缀，无新旧类型并存期）：`POST /api/v1/problems` 与 `PUT /api/v1/problems/{id}` 新增必填字段 `problemType`（`STANDARD` / `INTERACTIVE`，缺失或 `null` 返回 `400 + 1001`，非法枚举返回 `400 + 1000`）；题目详情新增 `problemType`、`hasInteractor`；新增 `GET/PUT /api/v1/problems/{id}/interactor` 与错误码 `3007`；checker/interactor 严格互斥，错误类型上传非空源码或切换类型时另一类源码非空返回 `409 + 1005`。前端需重新生成 OpenAPI 类型并按新流程适配，详见 [题目与测试数据](frontend/03-problems.md) 与 [管理后台](frontend/05-admin.md)。
+- 内部判题协议使用独立版本号（当前 `8`），详见 [内部判题 API](judge/README.md)。v6 使用 `/internal/judge/ws` 作为控制面；v7 增加 setup 阶段的 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`；v8 增加 `JudgeTask.problemType`、`JudgeTask.interactorCode`，bootstrap 移除 `checkerEnabled` 并新增 `interactorProbeCommands`；server 与所有 Agent 必须同时升级，不支持 v7/v6 Agent 混跑。
+- 协议版本不兼容时，Agent 启动拉取 `/config` 会以退出码 `78` 拒绝启动；已运行的旧 Agent 在 WS `hello` 阶段会被 `1008` 关闭并按退避重连，不能领取任务。交互题要求 Agent 启动前 `ioj.judge.isolate.box-id-count >= 2`，不足时 Agent 退出 `78` 且不请求 `/config`、不建立 WS（详见 [判题 Agent 部署与运维](../server/07-judge-agent.md)）。
 
 ## 10. 相关文档
 

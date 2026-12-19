@@ -1,6 +1,6 @@
 # 内部判题 API
 
-本文是主服务器与判题 Agent 之间的内部协议契约（v7），读者为 Agent 开发、后端开发和判题机运维人员。协议分为 HTTP 与 WebSocket 两部分：HTTP 只负责启动配置和测试数据下载，任务调度、setup 任务心跳、逐点进度、终态结果、释放/取消和连接层心跳走 WebSocket。Isolate 参数和状态机解释见 [判题设计](../../server/03-judge.md)。
+本文是主服务器与判题 Agent 之间的内部协议契约（v8），读者为 Agent 开发、后端开发和判题机运维人员。协议分为 HTTP 与 WebSocket 两部分：HTTP 只负责启动配置和测试数据下载，任务调度、setup 任务心跳、逐点进度、终态结果、释放/取消和连接层心跳走 WebSocket。v8 支持交互题任务字段和 checker/interactor 探针配置。Isolate 参数和状态机解释见 [判题设计](../../server/03-judge.md)，交互题协议见 [交互题](../../server/11-interactive.md)。
 
 > 返回目录：[内部判题 API 索引](README.md)
 
@@ -61,7 +61,7 @@ WS 不使用该信封，所有消息都是 UTF-8 JSON 文本帧：
 
 ### 1.3 协议版本
 
-当前 `ProtocolVersion.CURRENT = 7`。
+当前 `ProtocolVersion.CURRENT = 8`。
 
 | 版本 | 变更 |
 | --- | --- |
@@ -71,10 +71,11 @@ WS 不使用该信封，所有消息都是 UTF-8 JSON 文本帧：
 | v5 | 删除整题 bundle 和 `bundleSha256`，改为 `testcaseRefs`；每个 testcase 单独下载并校验 SHA-256 |
 | v6 | 删除 HTTP claim/task heartbeat/result/release，新增 `/internal/judge/ws`；任务租约和逐点进度迁到主服务器内存 |
 | v7 | 增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`；首个 `case_progress` 前心跳续租，setup 受总上限约束 |
+| v8 | `JudgeTask` 增加 `problemType`、`interactorCode`；bootstrap 移除 `checkerEnabled`、新增 `interactorProbeCommands`；v8 与 v7 不兼容 |
 
-- Agent 启动时拉取 `/config`，校验 `protocolVersion == 7`；不一致时拒绝启动，退出码 `78`。
-- v7 与 v6 不兼容：主服务器与所有 Agent 必须同时升级，不能让旧 Agent 连接到 v7 主服务器；v7 不支持滚动混跑。
-- 已运行的旧 Agent 不会在重连时重新拉取 `/config`。它向 v7 主服务器发送 `hello` 时会在注册前被 `1008` 关闭，原因写入 close reason（`协议版本不匹配，请升级判题 Agent`）；Agent 按普通断线退避重连，不能领取任务。重启后重新拉取 `/config` 才会以退出码 `78` 退出。
+- Agent 启动时拉取 `/config`，校验 `protocolVersion == 8`；不一致时拒绝启动，退出码 `78`。在请求 `/config` 之前，Agent 先校验 `ioj.judge.isolate.box-id-count >= 2`，不足直接退出 `78`，不建立 WS 或注册节点。
+- v8 与 v7 不兼容：主服务器与所有 Agent 必须同时升级，不能让旧 Agent 连接到 v8 主服务器；v8 不支持与 v7/v6 滚动混跑。
+- 已运行的旧 Agent 不会在重连时重新拉取 `/config`。它向 v8 主服务器发送 `hello` 时会在注册前被 `1008` 关闭，原因写入 close reason（`协议版本不匹配，请升级判题 Agent`）；Agent 按普通断线退避重连，不能领取任务。重启后重新拉取 `/config` 才会以退出码 `78` 退出。
 - 请求中不再有 `protocolVersion` 诊断字段；兼容性由启动校验和 WS `hello` 校验共同保证。
 
 ## 2. 启动配置
@@ -83,7 +84,7 @@ WS 不使用该信封，所有消息都是 UTF-8 JSON 文本帧：
 
 `GET /internal/judge/config` ｜ Bearer judge key
 
-Agent 启动时调用一次，获取协议版本、必须支持的语言、语言命令快照、checker 引导开关和工具链探测命令。checker 的实际执行开关和限制由 Agent 本地配置决定，不在此响应中。
+Agent 启动时调用一次，获取协议版本、必须支持的语言、语言命令快照、checker/interactor 两组工具链探测命令。checker 与 interactor 没有执行开关，其运行限制由 Agent 本地配置决定，不在此响应中。
 
 **请求**：无参数、无请求体。
 
@@ -94,7 +95,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
   "code": 0,
   "message": "ok",
   "data": {
-    "protocolVersion": 7,
+    "protocolVersion": 8,
     "configVersion": "<sha256-hex>",
     "requiredLanguages": ["JAVA", "CPP", "C", "PYTHON3"],
     "languages": {
@@ -143,20 +144,20 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
         "probeCommands": ["python3 --version"]
       }
     },
-    "checkerEnabled": true,
-    "checkerProbeCommands": ["g++ --version"]
+    "checkerProbeCommands": ["g++ --version"],
+    "interactorProbeCommands": ["g++ --version"]
   }
 }
 ```
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `data.protocolVersion` | integer | 内部协议版本，当前 `7` |
-| `data.configVersion` | string | 协议版本、语言配置和 checker 配置的 SHA-256（十六进制），用于诊断 |
+| `data.protocolVersion` | integer | 内部协议版本，当前 `8` |
+| `data.configVersion` | string | 协议版本、语言配置以及 checker/interactor 探针配置的 SHA-256（十六进制），用于诊断 |
 | `data.requiredLanguages` | string[] | Agent 必须支持的全部语言；等于主服务器 `ioj.judge.languages` 的 key 集合 |
 | `data.languages` | object | 按语言名索引的命令快照，见 §9.2 |
-| `data.checkerEnabled` | boolean | 主服务器是否声明 checker 可用并下发 checker 探针命令；**不是远程 Agent 的实际执行开关** |
-| `data.checkerProbeCommands` | string[] | 校验 checker 编译器的命令；主服务器 checker 关闭时为空数组 |
+| `data.checkerProbeCommands` | string[] | 校验 checker 编译器的命令；默认 `["g++ --version"]`；不再有 `checkerEnabled` 开关 |
+| `data.interactorProbeCommands` | string[] | 校验 interactor 编译器的命令；默认 `["g++ --version"]` |
 
 **失败情况**
 
@@ -170,10 +171,10 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 - `requiredLanguages` 是所有 Agent 的“同构”要求：主服务器支持的语言，每台 Agent 都必须具备对应工具链，不得只领部分语言。
 - Agent 必须在启动时逐条执行 `probeCommands`，全部退出码为 0 才算通过；缺任意语言必须拒绝启动，不会建立 WS 或接收任务。
-- 启动校验还包括：`requiredLanguages` 非空；每种语言的 `sourceFile`/`runCommand` 非空、`probeCommands` 非空；`checkerEnabled=true` 时 `checkerProbeCommands` 非空且全部成功；`isolate.binary` 非空并执行 `isolate --version` 与 `--check-config`。任一失败都以退出码 `78` 拒绝启动。
+- 启动校验还包括：启动最前面检查 `ioj.judge.isolate.box-id-count >= 2`（不足直接退出 `78`，不请求 `/config`、不建立 WS/注册节点）；`requiredLanguages` 非空；每种语言的 `sourceFile`/`runCommand` 非空、`probeCommands` 非空；`checkerProbeCommands` 与 `interactorProbeCommands` 都非空且全部命令成功；`isolate.binary` 非空并执行 `isolate --version` 与 `--check-config`。任一失败都以退出码 `78` 拒绝启动。
 - `configVersion` 只用于日志/诊断，不参与权限判断。
-- 语言命令的权威来源是主服务器；Agent 本地只配置 Isolate 路径、box id、额外挂载目录等机器参数。
-- `checkerEnabled` 只表示主服务器的引导开关，不是远程 Agent 的执行开关；checker 的时限、内存或编译限制由 Agent 本地 `ioj.judge.checker.*` 决定。
+- 语言命令的权威来源是主服务器；Agent 本地只配置 Isolate 路径、box id、额外挂载目录、checker/interactor 运行限制等机器参数。
+- checker/interactor 没有远程执行开关；`checkerProbeCommands` 与 `interactorProbeCommands` 均为主服务器下发的必选探针，缺一不可；checker 的时限、内存或编译限制由 Agent 本地 `ioj.judge.checker.*` 决定，交互器由 `ioj.judge.interactor.*` 决定。
 
 ## 3. WebSocket 连接与节点注册
 
@@ -191,7 +192,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `protocolVersion` | integer | 是 | 必须等于 `7` |
+| `protocolVersion` | integer | 是 | 必须等于 `8` |
 | `nodeId` | string | 是 | Agent 实例唯一 id，一台 Agent 一个 |
 | `hostname` | string / null | 否 | 主机名，供运维查看 |
 | `version` | string / null | 否 | Agent 版本 |
@@ -203,7 +204,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 {
   "type": "hello",
   "payload": {
-    "protocolVersion": 7,
+    "protocolVersion": 8,
     "nodeId": "judge-1",
     "hostname": "judge-1.campus",
     "version": "0.0.1",
@@ -218,7 +219,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `protocolVersion` | integer | 服务端协议版本，当前 `7` |
+| `protocolVersion` | integer | 服务端协议版本，当前 `8` |
 | `nodeId` | string | 注册成功的节点 id |
 | `serverTimeEpochMs` | integer | 服务端墙钟时间，Unix epoch 毫秒 |
 | `initialLeaseMs` | integer | 任务下发后的初始内存租约，默认 `20000` |
@@ -231,7 +232,7 @@ Agent 启动时调用一次，获取协议版本、必须支持的语言、语�
 {
   "type": "hello_ack",
   "payload": {
-    "protocolVersion": 7,
+    "protocolVersion": 8,
     "nodeId": "judge-1",
     "serverTimeEpochMs": 1765458000000,
     "initialLeaseMs": 20000,
@@ -362,7 +363,9 @@ Agent 必须原样返回 `nonce`：
 | `timeLimitMs` | integer | 题目基准时限；运行时限 = 基准 × `languageConfig.timeMultiplier` |
 | `memoryLimitMb` | integer | 题目内存限制 |
 | `languageConfig` | object | 主服务器的语言命令快照，见 §9.2 |
-| `checkerCode` | string / null | 自定义判题器源码；`null` 表示使用内置逐行 token 比较 |
+| `problemType` | string | 题目类型：`STANDARD` / `INTERACTIVE`（缺省/`null` 时协议对象回退 `STANDARD`） |
+| `checkerCode` | string / null | 自定义判题器源码；标准题无 checker 时为 `null`（使用内置逐行 token 比较）；交互题应为 `null` |
+| `interactorCode` | string / null | 交互题交互器源码；非交互题或未配置时为 `null`；与 `checkerCode` 在题目接口层严格互斥 |
 | `testcaseRefs` | array | 测试用例引用列表，至少一项；元素字段见 §9.4 |
 
 ```json
@@ -388,7 +391,9 @@ Agent 必须原样返回 `nonce`：
       "copySourceToRun": false,
       "probeCommands": ["javac -version", "java -version"]
     },
+    "problemType": "STANDARD",
     "checkerCode": null,
+    "interactorCode": null,
     "testcaseRefs": [
       { "id": 482910375621, "ordinal": 1, "sha256": "<sha256-hex>", "size": 12345 }
     ]
@@ -400,7 +405,8 @@ Agent 必须原样返回 `nonce`：
 
 - 候选 id 来自主服务器内存待判队列；dispatcher 从队列取候选，按在线节点空闲槽位推送。
 - 领取通过条件更新 CAS 完成：只把仍为 `PENDING` 的任务改为 `JUDGING`，影响 0 行的陈旧候选直接丢弃。
-- claim 成功后，`buildTask` 在事务外读取题目/testcase manifest/checker；构建失败会把提交标记为 `SYSTEM_ERROR`。
+- claim 成功后，`buildTask` 在事务外读取题目、testcase manifest、checker 源码、interactor 源码和 `problemType`；构建失败会把提交标记为 `SYSTEM_ERROR`。
+- 交互题任务（`problemType=INTERACTIVE`）携带 `interactorCode`，标准题任务携带 `checkerCode`（可为 `null`）；两类源码在题目服务层严格互斥。
 - dispatcher 在发送 `task` 前登记内存租约；发送失败时移除租约、释放数据库 claim 并把 id 放回队列。
 - 单节点在途任务数不超过 `hello.maxConcurrency`；服务端以自身 active 计数为准，不信任 Agent 上报。
 - Agent 收到 task 但没有空闲执行槽时，必须立即发送 `task_release`，服务端释放并重新排队。
@@ -458,7 +464,7 @@ Agent 必须原样返回 `nonce`：
 | `timeUsedMs` | integer / null | 否 | `null` | 整体最大耗时（毫秒） |
 | `memoryUsedKb` | integer / null | 否 | `null` | 整体内存峰值（KB） |
 | `compileMessage` | string / null | 否 | `null` | 编译器输出；仅编译错误时有意义 |
-| `judgeMessage` | string / null | 否 | `null` | 整体结果说明；正常终态为最后一条 `cases[].message`，`SYSTEM_ERROR` 和判题器准备失败为系统错误说明，编译错误为 `null` |
+| `judgeMessage` | string / null | 否 | `null` | 整体结果说明；正常终态为最后一条 `cases[].message`，`SYSTEM_ERROR` 和判题器/交互器准备失败为系统或 `CHECKER_ERROR` 说明，编译错误为 `null` |
 | `cases` | array | 否 | `[]` | 逐测试点结果；允许为空 |
 
 `cases` 每一项：
@@ -472,6 +478,8 @@ Agent 必须原样返回 `nonce`：
 | `message` | string / null | 否 | 该点结果说明，最多 1024 字符 |
 
 内置比较器：AC 为 `congratulations!`；WA 为 `Wrong answer at token N: contestant output: <实际>, expected: <期望>`，空 token 显示 `<empty>`，缺失 token 显示 `<missing>`，始终包含 `expected:`（单个 token 超过 200 字符会截断并加 `...`）。运行阶段异常：TLE/MLE/OLE 为固定英文文案；RE 为 stderr 或信号说明，无 stderr 且无信号时为 `Non-zero exit code`。自定义 checker：exit 0/1/2 的 stdout 会去除首尾空白并截断到 `messageLimitBytes`（默认 1024 字符）；exit 2 无输出为 `Presentation Error`，exit 0/1 无输出为 `null`；其他退出码或执行异常使用 stderr 或固定说明。
+
+交互题：交互器退出码 `0/1/2` 的 stdout 规则与自定义 checker 完全一致（含 `Presentation Error`/`null` 回退与截断）；交互器故障（编译/准备失败、超时、OOM、崩溃/信号、非法退出码、交互器向选手输出超限）统一为 `CHECKER_ERROR`，诊断取交互器 stderr 或固定说明，编译/准备失败时 `cases=[]`；交互器退出 `1/2` 为 `WRONG_ANSWER` 且优先于选手后续崩溃/TLE/MLE/OLE；交互器退出 `0` 后要求选手正常退出 `0` 且无异常才 `ACCEPTED`，否则按选手异常状态（宽限超时终止按 TLE）；交互器未判定前选手异常则直接报告选手状态；交互题选手 TLE/MLE/OLE 使用固定英文文案，RE 固定为 `Killed by signal`（有信号）或 `Non-zero exit code`（非零退出），**不得返回选手 stderr**；交互题耗时/内存只统计选手进程 meta。
 
 ```json
 {
@@ -606,7 +614,7 @@ sequenceDiagram
     participant FE as 前端
 
     A->>S: GET /internal/judge/config（HTTP）
-    S-->>A: protocolVersion=7 / languages / probes
+    S-->>A: protocolVersion=8 / languages / checker probes / interactor probes
     A->>A: 工具链 + Isolate 自检
     A->>S: WS 握手 Authorization: Bearer <key>
     S-->>A: 101 Switching Protocols
@@ -682,7 +690,9 @@ sequenceDiagram
 | `timeLimitMs` | integer | 题目基准时限 |
 | `memoryLimitMb` | integer | 题目内存限制 |
 | `languageConfig` | object | 语言命令快照 |
+| `problemType` | string | 题目类型：`STANDARD` / `INTERACTIVE`；缺省/`null` 时按 `STANDARD` 处理 |
 | `checkerCode` | string / null | 判题器源码；无 checker 时为 `null` |
+| `interactorCode` | string / null | 交互器源码；非交互题或未配置时为 `null` |
 | `testcaseRefs` | array | 测试用例引用列表，元素为 `JudgeTestcaseRef` |
 
 `JudgeTask` 不再包含 `leaseSeconds`；Agent 不需要知道服务端租约剩余时间。
@@ -713,7 +723,7 @@ sequenceDiagram
 
 `PENDING` / `JUDGING` 不是合法结果状态；通过 WS 回报它们会返回 ack `code=1000`（结果只通过 WS 回报，当前没有 HTTP 结果接口）。
 
-`CHECKER_ERROR` 表示题目自带判题器失败，不是选手代码错误；`SYSTEM_ERROR` 表示题目/测试数据/语言/沙箱/租约等系统问题。
+`CHECKER_ERROR` 表示题目自带判题器或交互器失败（含交互器编译/准备失败、超时、OOM、崩溃、非法退出码、输出超限），不是选手代码错误；`SYSTEM_ERROR` 表示题目/测试数据/语言/沙箱/租约等系统问题。
 
 ## 10. 内存租约、清理与恢复
 
@@ -763,9 +773,11 @@ sequenceDiagram
 
 | 场景 | 建议 |
 | --- | --- |
+| 启动 `box-id-count < 2` | 在请求 `/config` 前直接退出 `78`；将 `ioj.judge.isolate.box-id-count` / `IOJ_ISOLATE_BOX_ID_COUNT` 设为 `>=2`（并发建议 `>=2*concurrency`）后重启；节点不会注册 |
 | `/config` 网络失败 | 按 `config-fetch-retries` / `config-fetch-retry-delay-ms` 重试；耗尽后退出 `75` |
 | `/config` 401/403 | key 错误/禁用/过期；退出 `78`，不要无限重试 |
 | 启动 `/config` 协议版本不匹配 | 升级 Agent 或回滚主服务器；退出 `78` |
+| checker/interactor 探针缺失或失败 | 安装对应编译器或修正主服务器 `ioj.judge.checker.probe-commands` / `ioj.judge.interactor.probe-commands` 后重启；退出 `78` |
 | WS `hello` 协议版本不匹配 | 服务端以 `1008` 关闭并在 close reason 提示；Agent 按退避重连，不能领取任务。重启后 `/config` 仍不匹配会退出 `78` |
 | 工具链/Isolate 探测失败 | 安装缺失工具链后重启；退出 `78` |
 | WS 握手 401/403 | key 无效或角色不对；退出 `78` |
@@ -790,6 +802,7 @@ sequenceDiagram
 - Agent 以非 root 用户运行；Isolate 的 setuid 位由官方包/系统配置管理。
 - 判题机不保存数据库密码、JWT 密钥、SMTP 凭据或证书；它只需要出站访问主服务器。
 - 主服务器与判题机之间建议使用 TLS 或受控内网；不得用明文 HTTP/WS 穿越不可信网络。
+- 交互器源码属于作者隐藏数据，仅随内部任务下发给判题 Agent，不得出现在公开 API、日志或公开错误消息中；交互题运行时 `input.txt`/`answer.txt`/FIFO 只存在于交互器沙箱目录，选手沙箱不可见；交互题选手 stderr 不进入公开消息。
 
 ## 相关文档
 

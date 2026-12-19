@@ -22,9 +22,9 @@
 ```text
 iOJ/
 ├── pom.xml                 # 父 POM，聚合 judge-protocol / judge-core / judge-agent / server
-├── judge-protocol/         # 主服务器与判题 Agent 共用的协议 DTO / 枚举
-├── judge-core/             # 判题引擎、沙箱、输出比对、Special Judge
-├── judge-agent/            # 独立判题进程：WS 连接、测试数据缓存、Isolate 执行、进度/结果回报
+├── judge-protocol/         # 主服务器与判题 Agent 共用的协议 DTO / 枚举（含 ProblemType）
+├── judge-core/             # 判题引擎、沙箱、输出比对、Special Judge、交互题执行
+├── judge-agent/            # 独立判题进程：WS 连接、测试数据缓存、Isolate 执行（含交互双 box）、进度/结果回报
 ├── server/                 # 主服务器：REST API、数据库、调度
 ├── server-tests/           # Python + pytest 黑盒测试（api / judge / stress）
 ├── client/                 # 正式前端（React，开发中）
@@ -63,9 +63,9 @@ iOJ/
 
 - Linux（Debian/Ubuntu），cgroup v2，内核 ≥ 5.19
 - JDK 21（运行 Agent，也是 Java 评测工具链）
-- `g++`（C++17）、`gcc`（C11）、`python3`（按启用的语言安装）
-- Isolate 沙箱（必需）：`isolate.service` 运行中，运行 Agent 的用户能执行 `/usr/bin/isolate`；Agent 只支持 Isolate 执行
-- 能出站访问主服务器的内部 API
+- `g++`（C++17）、`gcc`（C11）、`python3`（按启用的语言安装）；默认 checker/interactor 探针均执行 `g++ --version`，因此默认需要 `g++`（除非调整探针配置）
+- Isolate 沙箱（必需）：`isolate.service` 运行中，运行 Agent 的用户能执行 `/usr/bin/isolate`；Agent 只支持 Isolate 执行；`ioj.judge.isolate.box-id-count` 默认 `2`、必须 `>= 2`（不足启动退出 `78`），普通题占 1 个 box、交互题占 2 个，并发场景建议 `>= 2 * concurrency`
+- 能出站访问主服务器的内部接口
 
 安装与授权示例（Debian，详见 [Isolate 沙箱运维](06-isolate.md)）：
 
@@ -162,20 +162,21 @@ uv run pytest -m 'not e2e and not stress'
 - 表结构、索引、容量估算与备份说明见 [数据库设计](02-database.md)。
 - 完整环境变量与默认值见 [部署与运维 §3](04-deployment.md#3-配置项)；受版本控制的配置文件是 `server/src/main/resources/application.yaml`。
 
-> `ioj.problem.auto-publish` 只作用于作者提交草稿审核：`POST /api/v1/problems` 对所有用户（包括管理员）一律创建为 `DRAFT`，需先配置至少 1 条测试点（提交代码、提交审核或管理员设为 `PUBLISHED` 前均校验，否则 `400 + 3003`），再由作者调用 `PATCH /api/v1/problems/{id}/status` 提交审核。`auto-publish=true` 时提交审核直接变为 `PUBLISHED`；`false` 时进入 `PENDING_REVIEW`，由管理员通过 `PATCH /api/v1/admin/problems/{id}/status` 审核为 `PUBLISHED` 或设为其他保留状态。该开关对所有作者统一生效，管理员没有直接发布豁免。仅 `DRAFT` 可修改/删除题目、写测试点和判题器（非草稿返回 `409 + 3006`），作者可随时将自己的题目转回 `DRAFT` 再编辑。
+> `ioj.problem.auto-publish` 只作用于作者提交草稿审核：`POST /api/v1/problems` 对所有用户（包括管理员）一律创建为 `DRAFT`，请求体必须显式提交 `problemType`（`STANDARD` / `INTERACTIVE`）；需先配置至少 1 条测试点（提交代码、提交审核或管理员设为 `PUBLISHED` 前均校验，否则 `400 + 3003`），交互题提交审核/管理员发布还要求配置非空交互器（否则 `400 + 3007`，测试点校验优先），再由作者调用 `PATCH /api/v1/problems/{id}/status` 提交审核。`auto-publish=true` 时提交审核直接变为 `PUBLISHED`；`false` 时进入 `PENDING_REVIEW`，由管理员通过 `PATCH /api/v1/admin/problems/{id}/status` 审核为 `PUBLISHED` 或设为其他保留状态。该开关对所有作者统一生效，管理员没有直接发布豁免。仅 `DRAFT` 可修改/删除题目、写测试点、写判题器和写交互器（非草稿返回 `409 + 3006`）；`STANDARD` 只能配置非空 checker、`INTERACTIVE` 只能配置非空 interactor，错误类型上传或切换类型时另一类源码非空返回 `409 + 1005`。作者可随时将自己的题目转回 `DRAFT` 再编辑。
 
 ## 5. 评测概览
 
-- 主服务器只负责任务调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
-- Agent 启动时拉取语言与探测命令，校验全部工具链后建立 WS、发送 `hello`；缺少任意语言会拒绝启动。
+- 主服务器只负责调度和结果落库，不执行用户代码；没有在线 Agent 时提交保持 `PENDING`。
+- Agent 启动时先校验 `box-id-count >= 2`（不足退出 `78`，不请求 `/config`、不注册节点），再拉取语言、协议 v8 与 checker/interactor 两组探测命令，校验全部工具链后建立 WS、发送 `hello`；缺少任意语言或任一探针失败会拒绝启动。
 - 待判任务由内存队列提供候选，`markClaimed ... WHERE id=? AND status='PENDING'` CAS 领取；dispatcher 在发送 `task` 前登记内存租约（发送失败时移除租约、释放 claim 并回队），首个 `case_progress` 前由 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 按进度租约延长；过期由内存版 `JudgeLeaseReaper` 回收，达到最大尝试次数判 `SYSTEM_ERROR`。
 - WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态都保存在主服务器内存中（两类限流状态重启清零）；启动恢复会重排所有 `JUDGING`，并重建 `PENDING` 队列；运行中的 30 秒对账会补入直接 SQL 插入的 `PENDING`。
-- testcase 存在 server 本地文件仓库；WS `task` 消息下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256。
+- testcase 存在 server 本地文件仓库；WS `task` 消息下发 `testcaseRefs`，每个测试用例单独打包为随机命名的 ZIP，并携带各自的 SHA-256；`task` 还携带 `problemType` 与对应源码（`checkerCode` 或 `interactorCode`）。
 - Agent 按 `problemId + testcaseId` 缓存；只下载缺失或哈希变化的测试用例。除当前题目的缓存外，其余缓存按最近修改时间淘汰，总量受 `IOJ_TESTCASE_CACHE_MAX_BYTES` 限制；当前题目的 ZIP 不在本次淘汰中删除。
 - 默认输出比对按逐行 token 比较：统一换行格式，按行、按单个空格拆 token，只忽略行尾空格与文末空行；行首/行中空格、Tab 和行数都敏感。题目带自定义 C++ 判题器时按退出码 0/1/2/其他判定，0/1/2 的 stdout 作为该测试点的结果说明，exit 2 空输出为 `Presentation Error`。
+- 交互题（`problemType=INTERACTIVE`）编译交互器一次，每个测试点原子获取两个 Isolate box，分别运行选手与交互器，通过 `from_contestant`/`to_contestant` FIFO 桥接标准输入/输出；交互器退出码 0/1/2 使用与 checker 相同的判定协议，交互器故障统一 `CHECKER_ERROR`；交互器退出 1/2 的 WA/PE 优先于选手后续异常，交互器退出 0 后还要求选手正常退出 0 才 `ACCEPTED`；交互器 AC 后给予 1000ms 退出宽限，交互器墙钟为 `max(独立墙钟, 选手墙钟 + 3s)`；耗时/内存只统计选手进程，选手 stderr 不公开。
 - 失败即停：某个测试点未通过后不再执行后续测试点，所以 `cases` 可能少于测试点总数。
 
-状态机、沙箱参数、语言配置和 Special Judge 细节见 [判题设计](03-judge.md)；出题者编写判题器的说明见 [自定义判题器](08-special-judge.md)。
+状态机、沙箱参数、语言配置和 Special Judge 细节见 [判题设计](03-judge.md)；出题者编写判题器的说明见 [自定义判题器](08-special-judge.md)，交互题协议与出题说明见 [交互题](11-interactive.md)。
 
 ## 6. 接口
 
@@ -206,7 +207,10 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | 提交一直“评测中” | 检查 Agent WS 连接和节点是否 ONLINE；正常断线会立即回 `PENDING`，半开连接最多等 `node-offline-seconds`；再查 Agent 日志和内存租约 |
 | Agent 启动报 `ioj.agent.key 未配置` | 没有设置管理员创建的 `IOJ_JUDGE_KEY` |
 | Agent WS 握手 / config 返回 `401` | key 错误、被禁用或已过期；重新创建/启用 key |
-| Agent WS `hello` 被 `1008` 关闭或注册后收到 `error` | 查看 close reason：协议版本不一致、缺少主服务器要求的语言、同一 `nodeId` 已绑定其他 key，或一个 key 绑定了另一个 `nodeId`。当前协议版本为 `7`；旧 Agent 启动时 `/config` 不匹配会退出 `78`，已运行 Agent 在 WS `hello` 被关闭后按退避重连，不能领取任务。`nodeId` 冲突时换一个 `IOJ_JUDGE_NODE_ID`，或删除旧 key 后重建 |
+| Agent WS `hello` 被 `1008` 关闭或注册后收到 `error` | 查看 close reason：协议版本不一致、缺少主服务器要求的语言、同一 `nodeId` 已绑定其他 key，或一个 key 绑定了另一个 `nodeId`。当前协议版本为 `8`；旧 Agent 启动时 `/config` 不匹配会退出 `78`，已运行 Agent 在 WS `hello` 被关闭后按退避重连，不能领取任务。`nodeId` 冲突时换一个 `IOJ_JUDGE_NODE_ID`，或删除旧 key 后重建 |
+| Agent 启动退出 `78`，日志提示 `box-id-count` 当前值不足 | `ioj.judge.isolate.box-id-count < 2`（默认 2）；交互题每个测试点需要同时占用 2 个 Isolate box；此时尚未请求 `/config`、节点不会注册 | 将 `IOJ_ISOLATE_BOX_ID_COUNT`（或 `ioj.judge.isolate.box-id-count`）设为 `>= 2`，并发部署建议 `>= 2 * concurrency` 后重启 |
+| Agent 启动 `判题机能力校验失败`，日志含 `CHECKER` 或 `INTERACTOR` | checker/interactor 探针缺失或失败，默认均执行 `g++ --version`；也可能是语言工具链或 Isolate 探针失败 | 按日志安装对应编译器或调整主服务器 `ioj.judge.checker.probe-commands` / `ioj.judge.interactor.probe-commands`；确认 `g++`/Isolate 可用后重启 |
+| 交互题提交显示 `CHECKER_ERROR` | 交互器编译/准备失败、运行超时、OOM、崩溃/信号、非法退出码、向选手输出超限，或题目是交互题但缺少交互器 | 查看 `judgeMessage`/Agent 日志中的 interactor 诊断；用 `GET /api/v1/problems/{id}/interactor` 复核源码与 `ioj.judge.interactor.*` 配置，并通知出题者 |
 | 注册返回 `2009` / 收不到验证码邮件 | 看日志中的 `验证码邮件发送失败`：检查 `IOJ_MAIL_HOST`、端口/加密方式（465 用 SSL，587 用 STARTTLS）以及 `IOJ_MAIL_FROM` 是否与 SMTP 账号匹配 |
 | 注册返回 `2008` | 同邮箱 60 秒冷却 / 每小时上限默认 5 次；按 `message` 提示用户等待 |
 | 本地开发不想配 SMTP | 设 `IOJ_EMAIL_CODE_ENABLED=false`，注册不再校验验证码 |
@@ -220,8 +224,9 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | JVM 报 `pthread_create failed (EAGAIN)` | `isolate-processes` 太小：Java 建议 64 |
 | 评测报编译错误但代码没问题 | 评测机缺少工具链：`apt install -y g++ gcc python3`；Java 代码需使用 `public class Main` |
 | `schema.sql` 执行报“表已存在” | 该脚本不是幂等的；请在空库执行，不要对已有库重复执行 |
-| 题目编辑/删除/写测试点返回 `409 + 3006` | 题目当前不是 `DRAFT` | 作者调用 `PATCH /api/v1/problems/{id}/status` 转回 `DRAFT`，或管理员通过 `PATCH /api/v1/admin/problems/{id}/status` 设置后再操作；只读接口不受影响 |
-| 创建题目后题库看不到/提交审核直接发布 | `POST /problems` 恒为 `DRAFT`；`auto-publish` 只控制提交审核结果 | 读响应 `status`；配置至少 1 条测试点后提交审核，详见 [题目与测试数据](../api/frontend/03-problems.md) |
+| 题目编辑/删除/写测试点/写判题器或交互器返回 `409 + 3006` | 题目当前不是 `DRAFT` | 作者调用 `PATCH /api/v1/problems/{id}/status` 转回 `DRAFT`，或管理员通过 `PATCH /api/v1/admin/problems/{id}/status` 设置后再操作；只读接口不受影响 |
+| 写判题器/交互器或切换 `problemType` 返回 `409 + 1005` | 标准题上传非空交互器、交互题上传非空判题器，或切换类型时另一类源码非空 | 先在 `DRAFT` 状态下用对应源码接口清空另一类源码，再切换/配置；清空操作不受互斥限制 |
+| 创建题目后题库看不到/提交审核直接发布 | `POST /problems` 恒为 `DRAFT`；`auto-publish` 只控制提交审核结果 | 读响应 `status`；配置至少 1 条测试点（交互题还须配置非空交互器）后提交审核，详见 [题目与测试数据](../api/frontend/03-problems.md) |
 | 上传较大的测试数据失败 | 按错误码和日志区分：`1000`/`1001`/`3005`/`415` 与字段、ZIP/JSON、数量、请求格式有关；`413` 是代理上限；同时检查堆、导入并发和磁盘空间。完整对照见本节表下说明 |
 | 测试环境与线上行为不一致 | 测试默认启动 MySQL 8 容器；需要与线上版本一致时用 `IOJ_TEST_DB_HOST`、`IOJ_TEST_DB_PORT`、`IOJ_TEST_DB_USER`、`IOJ_TEST_DB_PASSWORD` 指向外部 MySQL，详见 [后端测试](10-testing.md) |
 
@@ -231,7 +236,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 > - `400` + `3005`：测试点数量超过 `IOJ_PROBLEM_MAX_TESTCASES`。
 > - `415` + `1000`：ZIP 接口必须使用 `multipart/form-data`，JSON 接口必须使用 `application/json`。
 > - `413`：调大 Nginx `client_max_body_size`，默认 1 GiB ZIP 至少按 `1100m` 配置（允许 multipart 开销）。
-> - 同时检查 JVM 堆、`IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY`（默认 2）、上传临时目录以及 `${IOJ_TESTCASE_ROOT}`/`.staging` 的磁盘空间；配置默认值见 [部署与运维 §3.1](04-deployment.md#31-主服务器环境变量)，容量与代理要求见 [部署与运维 §5](04-deployment.md#5-nginx-反向代理) 与 [§7](04-deployment.md#7-备份与恢复)，完整接口失败表见 [题目与测试数据](../api/frontend/03-problems.md#7-测试数据)。
+> - 同时检查 JVM 堆、`IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY`（默认 2）、上传临时目录以及 `${IOJ_TESTCASE_ROOT}`/`.staging` 的磁盘空间；配置默认值见 [部署与运维 §3.1](04-deployment.md#31-主服务器环境变量)，容量与代理要求见 [部署与运维 §5](04-deployment.md#5-nginx-反向代理) 与 [§7](04-deployment.md#7-备份与恢复)，完整接口失败表见 [题目与测试数据](../api/frontend/03-problems.md#8-测试数据)。
 
 ## 9. 文档索引与阅读顺序
 
@@ -240,7 +245,7 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 | [后端总览](README.md) | 后端、运维、新成员 | 技术栈、模块结构、快速启动、测试入口、常见问题 |
 | [架构设计](01-architecture.md) → [数据库设计](02-database.md) → [判题设计](03-judge.md) | 后端 | 目标约束、模块边界、数据模型、分布式判题与状态机 |
 | [部署与运维](04-deployment.md) → [Isolate 沙箱运维](06-isolate.md) → [判题 Agent 部署与运维](07-judge-agent.md) | 运维 | 建库、环境变量、systemd/Nginx、备份回滚、Isolate 与 Agent 部署 |
-| [开发指南](05-development.md) → [自定义判题器](08-special-judge.md) | 开发、出题者 | 分层约定、扩展步骤、数据库脚本规则、Checker 协议与示例 |
+| [开发指南](05-development.md) → [自定义判题器](08-special-judge.md) → [交互题](11-interactive.md) | 开发、出题者 | 分层约定、扩展步骤、数据库脚本规则、Checker 协议与示例、交互题协议与示例 |
 | [外部题库数据维护](09-catalog-sync.md) → [后端测试](10-testing.md) | 后端、运维 | 外部题库表与查看方式、pytest 测试与 CI 门禁 |
 
 ## 相关文档
@@ -255,5 +260,6 @@ curl -s "localhost:8080/api/v1/catalog?page=1&size=5" | jq
 - [自定义判题器](08-special-judge.md)
 - [外部题库数据维护](09-catalog-sync.md)
 - [后端测试](10-testing.md)
+- [交互题](11-interactive.md)
 - [前端 API 文档](../api/frontend/README.md)
 - [内部判题 API](../api/judge/README.md)

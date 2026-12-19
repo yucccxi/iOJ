@@ -62,7 +62,8 @@ erDiagram
 | `users.status` | `ACTIVE` / `BANNED` | 封禁后 JWT 仍有效但请求会被判为未登录 |
 | `problems.difficulty` | `EASY` / `MEDIUM` / `HARD` | 难度筛选 |
 | `external_problems.difficulty` | `EASY` / `MEDIUM` / `HARD` / `UNKNOWN` | 外部题由 rating 推导的档位；无 rating 为 `UNKNOWN` |
-| `problems.status` | `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` | 草稿 / 待审核 / 已发布；新题初始为 `DRAFT`，仅 `DRAFT` 可修改/删除题目、写测试点和判题器 |
+| `problems.problem_type` | `STANDARD` / `INTERACTIVE` | 题目类型；既有行默认 `STANDARD`，新题由 `ProblemSaveRequest.problemType` 显式指定 |
+| `problems.status` | `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` | 草稿 / 待审核 / 已发布；新题初始为 `DRAFT`，仅 `DRAFT` 可修改/删除题目、写测试点、写判题器和写交互器 |
 | `submissions.language` | `JAVA` / `CPP` / `C` / `PYTHON3` | 与 `ioj.judge.languages` 的 key 一致 |
 | `submissions.status` | `PENDING` / `JUDGING` / `ACCEPTED` / `WRONG_ANSWER` / `TIME_LIMIT_EXCEEDED` / `MEMORY_LIMIT_EXCEEDED` / `OUTPUT_LIMIT_EXCEEDED` / `RUNTIME_ERROR` / `COMPILATION_ERROR` / `CHECKER_ERROR` / `SYSTEM_ERROR` | 提交总状态 |
 | `submission_cases.status` | 同上（不含 `PENDING`/`JUDGING`） | 单测试点状态 |
@@ -119,7 +120,9 @@ erDiagram
 | output_format | MEDIUMTEXT | NULL | 输出格式说明 |
 | hint | MEDIUMTEXT | NULL | 提示 |
 | scope_id | BIGINT | NULL, FK → scopes.id | 题目 scope；本地题固定为 `LOCAL` 的 id，由服务端在创建/更新时写入（请求体不接收 `scopeId`）。见 4.2 |
-| checker_code | MEDIUMTEXT | NULL | 自定义判题器（Special Judge）源码，C++（兼容 C 风格）；`NULL` 或空白表示用内置的 `OutputComparator` 逐行 token 比较：按行、按单个空格拆 token，只忽略行尾空格和文末空行，行首/行中空格、Tab 和行数敏感 |
+| checker_code | MEDIUMTEXT | NULL | 自定义判题器（Special Judge）源码，C++（兼容 C 风格）；仅 `STANDARD` 题可配置非空值；`NULL` 或空白表示用内置的 `OutputComparator` 逐行 token 比较：按行、按单个空格拆 token，只忽略行尾空格和文末空行，行首/行中空格、Tab 和行数敏感 |
+| problem_type | VARCHAR(16) | NOT NULL, DEFAULT `'STANDARD'` | 题目类型：`STANDARD` / `INTERACTIVE`；已有行默认 `STANDARD`；切换类型时若被切走类型对应源码非空返回 `409 + 1005`，不自动删除源码 |
+| interactor_code | MEDIUMTEXT | NULL | 交互题交互器源码（C++17，`g++` 编译）；`NULL` 或空白表示未配置；与 `checker_code` 严格互斥（`STANDARD` 只能有 checker、`INTERACTIVE` 只能有 interactor）；接口层限制 65536 字符；不进入公开查询，详情只返回 `hasInteractor` |
 | time_limit_ms | INT | NOT NULL DEFAULT 1000 | 时间限制（毫秒，基准值） |
 | memory_limit_mb | INT | NOT NULL DEFAULT 256 | 内存限制 |
 | author_id | BIGINT | FK → users.id | 上传者 |
@@ -128,12 +131,13 @@ erDiagram
 | accepted_count | INT | NOT NULL DEFAULT 0 | 通过次数（冗余计数） |
 | created_at / updated_at | DATETIME | NOT NULL | |
 
-`checker_code` 的几条约定：
+`checker_code` / `interactor_code` / `problem_type` 的几条约定：
 
-- 判题器是**出题者上传的 C++ 源码**，判题时在 Isolate 沙箱里用 `g++` 编译后逐测试点运行（见 `03-judge.md` §9）。
-- 判题器的时限与内存**不在数据库里**，而由运行判题器的进程配置：远程判题使用 Agent 本地 `ioj.judge.checker.*`；主服务器只下发 checker 源码、bootstrap 的 `checkerEnabled` 与 `checkerProbeCommands` 探针命令，实际是否执行 checker 由 Agent 本地配置决定。原因是判题器需要的内存通常比选手程序大一个量级，而“某道题需要更久的判题器”这种需求在俱乐部规模下可以直接整体调大。
-- 该列**不会**出现在 `ProblemMapper.findById` 的查询里：公开的 `GET /problems/{id}` 与判题取数是两条不同的查询，避免判题逻辑通过公开接口泄漏。列表接口同样不返回，详情接口只返回 `hasChecker` 布尔值。
-- 修改判题器走独立端点 `PUT /problems/{id}/checker`，**不并入** `PUT /problems/{id}`：后者是整体替换，客户端漏传一次就会静默退回内置比对。
+- 判题器与交互器都是**出题者上传的 C++（C++17）源码**，判题时在 Isolate 沙箱里用 `g++` 编译后运行（见 `03-judge.md` §9、`11-interactive.md`）。`STANDARD` 题只允许非空 `checker_code`，`INTERACTIVE` 题只允许非空 `interactor_code`；错误类型上传非空另一类源码返回 `409 + 1005`，清空操作在任意类型下允许（但仍要求 `DRAFT`）。
+- 判题器/交互器的时限、内存、编译限制**不在数据库里**，而由运行它们的 Agent 本地配置：`ioj.judge.checker.*` / `ioj.judge.interactor.*`（两套均无 `enabled` 开关）；主服务器只下发源码、`problemType`、bootstrap 的 `checkerProbeCommands` 与 `interactorProbeCommands` 探针命令。探针缺失或失败 Agent 启动退出 `78`，Agent 始终支持 checker/interactor。原因是判题器/交互器需要的内存通常比选手程序大一个量级，而“某道题需要更久的交互器”这类需求可以在俱乐部规模下直接整体调大 Agent 配置。
+- `checker_code` 与 `interactor_code` **不会**出现在 `ProblemMapper.findById` 的查询里：公开的 `GET /problems/{id}` 与判题取数是不同的查询（独立 `findCheckerCode` / `findInteractorCode`），避免判题逻辑通过公开接口泄漏。列表接口同样不返回，详情接口只返回 `hasChecker` / `hasInteractor` 布尔值。
+- 修改判题器/交互器分别走独立端点 `PUT /problems/{id}/checker`、`PUT /problems/{id}/interactor`，**不并入** `PUT /problems/{id}`：后者是整体替换，客户端漏传一次就会静默清空源码；`PUT /problems/{id}` 只更新 `problem_type` 并做互斥校验，不修改两类源码。
+- 交互题提交审核或管理员设为 `PUBLISHED` 时，除至少 1 条测试点（`400 + 3003`）外还要求 `interactor_code` 去空白后非空（`400 + 3007`，测试点校验优先）。
 
 `submit_count` / `accepted_count` 是冗余字段：列表页要展示通过率，如果每次都 `COUNT(submissions)` 会拖慢列表。计数只在题目当前为 `PUBLISHED` 时更新：
 
@@ -174,7 +178,7 @@ ${IOJ_TESTCASE_ROOT}/
 - `ordinal` 从 1 开始，仅用于展示和判题结果编号；删除中间 testcase 后不重排，后续新增使用 `max(ordinal) + 1`；`PUT /testcases` 全量替换会重置为 `1..N`。
 - 写入先落到临时文件，再原子移动到目标文件；`manifest.json` 也通过临时文件原子替换。失败或崩溃可能留下孤立 bundle，但 manifest 不会指向不存在的文件。
 - ZIP 批量导入（`/testcases/archive`）：解析阶段不持有题目写锁，在根目录 `.staging/<uuid>/` 下生成新 bundle；全部校验完成后在题目写锁内原子移动 bundle、原子替换 `manifest.json`（`PUT` 替换重置 `ordinal` 为 `1..N`，`POST` 追加在锁内检查数量上限并使用 `max(ordinal) + 1`），失败时删除本次已移动的新 bundle、旧 manifest 保持不变；替换提交完成后才删除旧 bundle，因此提交瞬间新旧 bundle 同时存在；staging 在成功/失败后清理，启动时清理残留 `.staging`。
-- testcase 不在数据库中；原有 JSON 测试数据 HTTP API 的 URL 与请求字段保持不变，但响应中的测试点 `id` 与 `testcaseId` 路径参数对外为十进制字符串（内部存储与 manifest 仍为 `long`）；ZIP 批量导入接口与完整契约见 [题目与测试数据 API](../api/frontend/03-problems.md#7-测试数据)。
+- testcase 不在数据库中；原有 JSON 测试数据 HTTP API 的 URL 与请求字段保持不变，但响应中的测试点 `id` 与 `testcaseId` 路径参数对外为十进制字符串（内部存储与 manifest 仍为 `long`）；ZIP 批量导入接口与完整契约见 [题目与测试数据 API](../api/frontend/03-problems.md#8-测试数据)。
 
 ### 4.6 tags / problem_tags —— 标签
 
@@ -197,7 +201,7 @@ ${IOJ_TESTCASE_ROOT}/
 | time_used_ms | INT | NULL | 已执行测试点的最大耗时 |
 | memory_used_kb | INT | NULL | 内存峰值（Agent 从 Isolate meta 的 `cg-mem` 写入；meta 未提供该字段时为 `null`，见 03-judge.md） |
 | compile_message | MEDIUMTEXT | NULL | 编译错误输出 |
-| judge_message | TEXT | NULL | 整体结果说明。正常终态为最后一条 `submission_cases.message`（可能为 `null`，AC 可能为 `congratulations!`，WA 可能包含首个不一致的期望 token）；`SYSTEM_ERROR` 和判题器编译/准备失败为系统错误说明；编译错误为 `null`，编译输出见 `compile_message`。不含完整测试数据或完整标准答案 |
+| judge_message | TEXT | NULL | 整体结果说明。正常终态为最后一条 `submission_cases.message`（可能为 `null`，AC 可能为 `congratulations!`，WA 可能包含首个不一致的期望 token；交互题可能为交互器 stdout 或选手异常固定文案）；`SYSTEM_ERROR` 和判题器/交互器编译或准备失败为顶层错误说明；编译错误为 `null`，编译输出见 `compile_message`。不含完整测试数据或完整标准答案 |
 | judge_key_id | BIGINT | FK → judge_keys.id, SET NULL | 领取任务的 Agent key；用于审计和历史 |
 | judge_node_id | VARCHAR(64) | NULL | 领取任务的节点 id |
 | claim_token | VARCHAR(64) | NULL | 当前 claim 的 fencing token；WS 进度/结果写入时校验 |
@@ -207,7 +211,7 @@ ${IOJ_TESTCASE_ROOT}/
 | created_at | DATETIME | NOT NULL | 提交时间 |
 | judged_at | DATETIME | NULL | 判题完成时间 |
 
-> 任务租约不再存数据库：`JudgeActiveTaskRegistry` 在内存维护 deadline，reaper 只对真正过期的条目做一次 DB 条件更新。v7 的 setup `task_heartbeat` 同样只修改内存 deadline，不写数据库；`lease_expires_at`/`idx_submissions_lease` 仍仅为回滚保留，后续手动删除时再同步本文与 `schema.sql`。
+> 任务租约不再存数据库：`JudgeActiveTaskRegistry` 在内存维护 deadline，reaper 只对真正过期的条目做一次 DB 条件更新。v7 引入的 setup `task_heartbeat`（当前协议 v8 仍使用）同样只修改内存 deadline，不写数据库；`lease_expires_at`/`idx_submissions_lease` 仍仅为回滚保留，后续手动删除时再同步本文与 `schema.sql`。
 
 ### 4.8 submission_cases —— 逐测试点结果
 
@@ -219,11 +223,11 @@ ${IOJ_TESTCASE_ROOT}/
 | status | VARCHAR(24) | NOT NULL | 单点状态 |
 | time_used_ms | INT | NULL | |
 | memory_used_kb | INT | NULL | |
-| message | VARCHAR(1024) | NULL | 该测试点的结果说明，最多 1024 字符。内置比较器 AC 为 `congratulations!`，WA 为首个不一致 token 的说明（可能包含首个期望 token）；自定义 checker 取 exit 0/1/2 的 stdout（会去除首尾空白并按 1024 字符截断；exit 0/1 空输出为 `null`，exit 2 空输出为 `Presentation Error`）。提交详情和 progress 接口对所有调用方返回 |
+| message | VARCHAR(1024) | NULL | 该测试点的结果说明，最多 1024 字符。内置比较器 AC 为 `congratulations!`，WA 为首个不一致 token 的说明（可能包含首个期望 token）；自定义 checker 取 exit 0/1/2 的 stdout（会去除首尾空白并按 1024 字符截断；exit 0/1 空输出为 `null`，exit 2 空输出为 `Presentation Error`）；交互题交互器退出 0/1/2 的消息规则同 checker，交互器故障为 `CHECKER_ERROR` 诊断，交互题选手 TLE/MLE/OLE 使用固定文案、RE 固定为 `Killed by signal`/`Non-zero exit code`（**不写入选手 stderr**）；交互器编译/准备失败不产生逐点记录。提交详情和 progress 接口对所有调用方返回 |
 
 唯一键 `uk_submission_cases_ordinal (submission_id, case_ordinal)`。`SubmissionCaseWriter` 使用“按 `(submission_id, case_ordinal)` upsert + 删除本次结果中不存在的旧序号”的方式写入，避免重判时先删后插产生的间隙锁死锁；重复回报或重判都幂等。
 
-`compileMessage`、`judge_message` 和逐点 `message` 在提交详情接口中对所有调用方公开；progress 接口公开逐点 `cases` 和 `message`，但不返回代码、`compileMessage` 和顶层 `judge_message`。WA 的 `judge_message` / 逐点 `message` 可能包含首个不一致的期望 token，公开后任何人都能借此推断部分测试数据。
+`compileMessage`、`judge_message` 和逐点 `message` 在提交详情接口中对所有调用方公开；progress 接口公开逐点 `cases` 和 `message`，但不返回代码、`compileMessage` 和顶层 `judge_message`。WA 的 `judge_message` / 逐点 `message` 可能包含首个不一致的期望 token，公开后任何人都能借此推断部分测试数据。交互题选手 stderr 仅内部诊断，绝不写入上述公开字段，避免选手通过 stderr 泄露交互中收到的数据/答案。
 
 ### 4.9 external_problems —— 外部 OJ 题目（仅元数据）
 
@@ -400,7 +404,7 @@ WHERE id = ?
 
 ## 6. 事务与一致性
 
-- 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成。
+- 创建/更新题目：`problems` + `problem_samples` + `problem_tags` 在同一个事务内完成；`ProblemService.update`（类型切换/全量更新）、`updateChecker`、`updateInteractor`、`updateStatus`、`updateStatusByAuthor`、`delete` 均先在事务内通过 `ProblemMapper.findByIdForUpdate` 执行 `SELECT ... FOR UPDATE` 锁定题目行，再校验互斥/发布不变量并写入；只锁单题行、事务内不做文件或网络 I/O，防止并发绕过 checker/interactor 互斥与交互题发布校验。
 - testcase 文件写入：按 `problemId` 获取读写锁，先写 bundle 临时文件并原子移动，最后原子替换 `manifest.json`；ZIP 批量导入先解析到 `.staging/<uuid>/`，再在题目写锁内提交（失败回滚本次移动的新 bundle），不参与数据库事务。
 - 提交：全部业务校验通过后，先在内存中做普通用户最小提交间隔检查（管理员跳过；`SubmissionRateLimiter` / `IntervalRateLimiter`，不访问数据库、不参与数据库事务），通过后再在题目当前为 `PUBLISHED` 时条件更新 `problems.submit_count`（否则跳过计数更新，仅检查题目仍存在）、插入 `submissions`，同一事务；校验失败请求不调用限流器、不占配额、不刷新冷却时间，被限流拒绝的请求不写数据库、不增加 `submit_count`。放行后如果数据库写入异常回滚，已记录的限流时间戳不会退还。提交、release、断线重排、租约回收和启动恢复都会发布 `SubmissionPendingEvent`（或直接加入队列），由监听器把 id 加入内存队列。回滚最多留下陈旧 id，由 claim 的 CAS 丢弃。
 - 图形验证码签发：先检查功能开关并规范化 IP，再在内存中做按 IP 最小间隔检查并记录放行时间，之后插入 `captcha_challenges`；限流状态不参与数据库事务，也不随插入失败回滚；被限流拒绝的请求不插入记录；放行后数据库插入失败时已记录的时间戳不退还（保守行为，避免并发绕过）。

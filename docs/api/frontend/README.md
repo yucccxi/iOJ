@@ -10,8 +10,8 @@
 | --- | --- | --- |
 | 1 | [账号与用户](01-auth.md) | 图形验证码、邮箱验证码、注册、登录、找回密码、个人资料 |
 | 2 | [统一题库与参考数据](02-catalog.md) | 本地题 + 外部 OJ 的统一搜索、语言、标签、scope |
-| 3 | [题目与测试数据](03-problems.md) | 题目详情/CRUD、判题器、隐藏测试点（含 ZIP 批量导入）、我的题目 |
-| 4 | [提交与评测](04-submissions.md) | 提交代码、提交列表/详情、实时逐点进度、评测状态 |
+| 3 | [题目与测试数据](03-problems.md) | 题目详情/CRUD、判题器、交互器、隐藏测试点（含 ZIP 批量导入）、我的题目 |
+| 4 | [提交与评测](04-submissions.md) | 提交代码、提交列表/详情、实时逐点进度、评测状态、交互题消息规则 |
 | 5 | [管理后台](05-admin.md) | 题目审核、用户角色/封禁、标签、scope、判题 key、判题节点 |
 | 6 | [参考与排障](06-reference.md) | 可能为 `null` 的字段、状态补充、常见现象与处理、枚举补充 |
 
@@ -34,12 +34,12 @@
 | 找回密码 | `POST /captcha`、`POST /auth/password-reset-codes`、`POST /auth/password-resets` |
 | 题库首页 | `GET /catalog?scopeId={LOCAL id}`、`GET /meta/tags`、`GET /meta/scopes` |
 | 统一搜索（本地 + 外部） | `GET /catalog`、`GET /meta/tags`、`GET /meta/scopes` |
-| 题目详情 | `GET /problems/{id}`、`GET /submissions?problemId={id}`、`POST /submissions` |
+| 题目详情 | `GET /problems/{id}`（含 `problemType`、`hasChecker`、`hasInteractor`）、`GET /submissions?problemId={id}`、`POST /submissions` |
 | 提交结果 | `GET /submissions/progress?ids=...`（轮询）、终态后 `GET /submissions/{id}`、`GET /submissions?userId={id}` |
 | 我的题目 | `GET /problems/mine`（支持 `status` 筛选）、`PUT /problems/{id}`、`DELETE /problems/{id}`、`PATCH /problems/{id}/status`（作者提交审核 / 转回草稿） |
-| 上传 / 编辑题目 | `GET /meta/tags`、`GET /meta/languages`、`POST /problems`（创建为 `DRAFT`）、`PUT /problems/{id}`（仅 `DRAFT`） |
+| 上传 / 编辑题目 | `GET /meta/tags`、`GET /meta/languages`、`POST /problems`（创建为 `DRAFT`，必须传 `problemType`）、`PUT /problems/{id}`（仅 `DRAFT`，必须显式传 `problemType`） |
 | 测试数据管理 | `GET/POST/PUT /problems/{problemId}/testcases`、`POST/PUT /problems/{problemId}/testcases/archive`（ZIP 追加/替换）、`GET/DELETE /problems/{problemId}/testcases/{testcaseId}`；读接口任意状态可用，写接口仅 `DRAFT`（否则 `409 + 3006`） |
-| 判题器管理 | `GET /problems/{id}/checker`（任意状态可读）、`PUT /problems/{id}/checker`（仅 `DRAFT`，`409 + 3006`） |
+| 判题器与交互器管理 | `GET/PUT /problems/{id}/checker`、`GET/PUT /problems/{id}/interactor`：读接口任意状态可读，写接口仅 `DRAFT`（否则 `409 + 3006`）；`STANDARD` 只能配 checker、`INTERACTIVE` 只能配 interactor，错误类型上传非空源码或切换类型时另一类源码非空返回 `409 + 1005` |
 | 个人主页 | `GET /users/by-id/{id}`、`GET /users/by-username/{username}`、`GET /submissions?userId={id}` |
 | 账号设置 | `PATCH /users/me`、`PUT /users/me/password`、`POST /auth/logout-all` |
 | 后台 · 审核 | `GET /admin/problems?status=PENDING_REVIEW`（状态仅 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`）、`GET /problems/{id}`、`PATCH /admin/problems/{id}/status`（可设置任意保留状态） |
@@ -58,13 +58,13 @@
 
 ### 4.2 出题与测试数据
 
-1. 从 `GET /meta/tags` 取已有标签 id，调用 `POST /problems` 创建题目；无论身份和 `ioj.problem.auto-publish` 配置如何，新题一律创建为 `DRAFT`（仅作者和管理员可见，不进入统一题库）。
-2. 草稿状态下配置内容、测试数据和判题器（只有 `DRAFT` 可写；非草稿写接口返回 `409 + 3006`）：
+1. 从 `GET /meta/tags` 取已有标签 id，调用 `POST /problems` 创建题目；请求体必须提交 `problemType`（`STANDARD` / `INTERACTIVE`）。无论身份和 `ioj.problem.auto-publish` 配置如何，新题一律创建为 `DRAFT`（仅作者和管理员可见，不进入统一题库）。
+2. 草稿状态下配置内容、测试数据和判题器/交互器（只有 `DRAFT` 可写；非草稿写接口返回 `409 + 3006`）：
    - 小数据可用 JSON 的 `PUT /problems/{problemId}/testcases` 一次性上传或替换隐藏测试点（空数组会清空）；批量大测试数据用 `PUT`（替换）或 `POST`（追加）`/problems/{problemId}/testcases/archive` 上传只含根目录 `testcases.json` 的 ZIP 包（`multipart/form-data` 的 `file` 部分；`POST` 空数组是无操作）。
-   - 自定义判题器使用独立接口 `PUT /problems/{id}/checker` 维护，不要塞进题目整体更新；`GET /problems/{id}/checker` 任意状态可读（仅作者/管理员）。
-   - 提交代码或提交审核前题目至少需要一个测试点，否则 `400 + 3003`。
-3. 配置完测试点后，作者调用 `PATCH /problems/{id}/status`（`{"status":"PENDING_REVIEW"}`）提交审核：`ioj.problem.auto-publish=true` 时实际直接变为 `PUBLISHED`，否则进入 `PENDING_REVIEW` 等待管理员审核；提交成功与否以响应中的 `status` 为准。管理员通过 `PATCH /admin/problems/{id}/status` 在 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` 间设置任意保留状态（设为 `PUBLISHED` 同样要求至少 1 条测试点）。
-4. 非 `DRAFT` 状态禁止修改题目、删除题目、写测试点和判题器（返回 `409 + 3006`）；作者可随时调用 `PATCH /problems/{id}/status` 将自己的题目转回 `DRAFT` 后再修改，管理员也可通过管理端点转回 `DRAFT`。完整字段与失败情况见 [题目与测试数据](03-problems.md) 与 [管理后台](05-admin.md)。
+   - 自定义判题器使用独立接口 `PUT /problems/{id}/checker` 维护，交互器使用 `PUT /problems/{id}/interactor` 维护，不要塞进题目整体更新；`GET /problems/{id}/checker` 和 `GET /problems/{id}/interactor` 任意状态可读（仅作者/管理员）。`STANDARD` 题只能配置非空 checker，`INTERACTIVE` 题只能配置非空 interactor；错误类型上传返回 `409 + 1005`，清空不受限；通过 `PUT /problems/{id}` 切换类型时若另一类源码非空也会返回 `409 + 1005`，需先清空源码。
+   - 提交代码或提交审核前题目至少需要一个测试点，否则 `400 + 3003`；提交审核/管理员发布交互题还要求交互器源码非空白，否则 `400 + 3007`（测试点校验优先）。
+3. 配置完测试点后，作者调用 `PATCH /problems/{id}/status`（`{"status":"PENDING_REVIEW"}`）提交审核：`ioj.problem.auto-publish=true` 时实际直接变为 `PUBLISHED`，否则进入 `PENDING_REVIEW` 等待管理员审核；提交成功与否以响应中的 `status` 为准。管理员通过 `PATCH /admin/problems/{id}/status` 在 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED` 间设置任意保留状态（设为 `PUBLISHED` 同样要求至少 1 条测试点和交互题非空交互器）。
+4. 非 `DRAFT` 状态禁止修改题目、删除题目、写测试点、写判题器和写交互器（返回 `409 + 3006`）；作者可随时调用 `PATCH /problems/{id}/status` 将自己的题目转回 `DRAFT` 后再修改，管理员也可通过管理端点转回 `DRAFT`。完整字段与失败情况见 [题目与测试数据](03-problems.md) 与 [管理后台](05-admin.md)。
 
 ### 4.3 提交与轮询
 
@@ -77,9 +77,10 @@
 易错点的权威说明统一维护在对应领域文档中，本文不重复复制：
 
 - 旧接口废弃/删除及替代路径、整体响应/认证/限流约定见 [API 通用约定](../README.md) 与 [本文 §3 页面与接口对照](#3-页面与接口对照)。
-- 新题恒为草稿、仅 `DRAFT` 可编辑/删除/写测试点/改判题器（非草稿 `409 + 3006`）、提交审核是否直接发布取决于 `ioj.problem.auto-publish` 等见 [题目与测试数据](03-problems.md) 与 [管理后台](05-admin.md)。
+- 新题恒为草稿、仅 `DRAFT` 可编辑/删除/写测试点/改判题器/改交互器（非草稿 `409 + 3006`）、提交审核是否直接发布取决于 `ioj.problem.auto-publish` 等见 [题目与测试数据](03-problems.md) 与 [管理后台](05-admin.md)。
+- `POST/PUT /problems` 必填 `problemType`（`STANDARD` / `INTERACTIVE`）；checker 与 interactor 严格互斥，错误类型上传或切换类型时另一类源码非空返回 `409 + 1005`；交互题提交审核/发布缺交互器返回 `400 + 3007`，详见 [题目与测试数据](03-problems.md)。
 - `PUT /problems/{id}` 整体替换、`rating=-1`、统一题库不返回 `kind` 等见 [题目与测试数据](03-problems.md)、[统一题库与参考数据](02-catalog.md)。
-- 提交详情/progress 的公开字段、轮询保留时间、管理员用户列表字段限制等见 [提交与评测](04-submissions.md)、[管理后台](05-admin.md) 与 [参考与排障](06-reference.md)。
+- 提交详情/progress 的公开字段、交互题结果消息与 stderr 隔离规则、轮询保留时间、管理员用户列表字段限制等见 [提交与评测](04-submissions.md)、[管理后台](05-admin.md) 与 [参考与排障](06-reference.md)。
 
 ## 6. 相关文档
 

@@ -117,7 +117,8 @@ Checker 在评测沙箱里运行，和选手程序**分属两个不同的目录�
 
 | 项 | 配置项 / 行为 | 说明 |
 | --- | --- | --- |
-| CPU 时间 | `ioj.judge.checker.time-limit-ms` | 由 Agent 配置，**与题目时限无关**；默认值见 [部署与运维 §3.3](04-deployment.md#33-判题器配置归属) |
+| 适用题型 | `problemType=STANDARD` | Checker 仅用于标准题；交互题必须使用交互器（Interactor），两类源码严格互斥 |
+| CPU 时间 | `ioj.judge.checker.time-limit-ms` | 由 Agent 配置，**与题目时限无关**；默认值见 [部署与运维 §3.3](04-deployment.md#33-判题器与交互器配置归属) |
 | 内存 | `ioj.judge.checker.memory-limit-mb` | 由 Agent 配置；默认值见部署文档 §3.3 |
 | 编译 | `ioj.judge.checker.compile-timeout-ms` / `compile-command` | 每条提交编译一次，失败判 `CHECKER_ERROR`，`g++` 报错记录在提交详情顶层 `judgeMessage`；默认值见部署文档 §3.3 |
 | 网络 | 无 | 沙箱内不得访问外网，也不得依赖任何本地文件 |
@@ -126,7 +127,7 @@ Checker 在评测沙箱里运行，和选手程序**分属两个不同的目录�
 由此带来两条实践规则：
 
 1. Checker 超时或内存超限会判 `CHECKER_ERROR`（评测侧问题），**不会**算成选手的 TLE / MLE。所以 Checker 必须足够快、足够省内存。
-2. Checker 在 Agent 的 Isolate 沙箱中执行，并要求 **该 Agent 本地** `ioj.judge.checker.enabled=true`。若 Agent 本地关闭了 checker，带 Checker 的题目会统一返回 `CHECKER_ERROR`，这属于环境限制而非你的代码问题。主服务器的 `IOJ_JUDGE_CHECKER_ENABLED` 不是远程执行开关。
+2. Checker 在 Agent 的 Isolate 沙箱中执行，始终支持；没有 `ioj.judge.checker.enabled`、`checkerEnabled` 或 `IOJ_JUDGE_CHECKER_ENABLED` 开关。若 Agent 启动时 checker 探针未配置或失败，会以退出码 `78` 拒绝启动；运行/编译限制由 Agent 本地 `ioj.judge.checker.*` 配置决定，这属于环境配置而非题目代码问题。
 
 ## 6. 编写建议
 
@@ -160,7 +161,7 @@ printf 'exit code: %s\n' "$?"
 
 ## 8. 上传和管理 Checker
 
-Checker 是题目设置的一部分，需要由题目作者或管理员管理。它和题面、测试数据是**互相独立**的两套设置：编辑题面或测试数据都不会清空 Checker，反之亦然。
+Checker 是题目设置的一部分，需要由题目作者或管理员管理。它和题面、测试数据是**互相独立**的两套设置：编辑题面、测试数据或交互器都不会清空 Checker，反之亦然。Checker 仅适用于 `problemType=STANDARD`；`INTERACTIVE` 题不能配置非空 Checker（上传非空 `code` 返回 `409 + 1005`），标准题也不能配置非空交互器；切换 `problemType` 时若被切走类型源码非空同样返回 `409 + 1005`，需先清空另一类源码（清空操作不受类型限制，但仍需 `DRAFT`）。
 
 查看、上传、清空 Checker 分别使用：
 
@@ -170,7 +171,7 @@ Checker 是题目设置的一部分，需要由题目作者或管理员管理。
 | 上传 / 替换 | `PUT /api/v1/problems/{id}/checker`，请求体 `{ "code": "..." }` |
 | 清空 | `PUT /api/v1/problems/{id}/checker`，请求体 `{ "code": "" }` |
 
-两个接口都只对题目作者与管理员开放；`GET /api/v1/problems/{id}/checker` 在任意题目状态可读，`PUT /api/v1/problems/{id}/checker` 仅题目为 `DRAFT` 时可写（非草稿返回 `409 + 3006`，需先转回 `DRAFT`）。完整字段与错误码见 [题目与测试数据](../api/frontend/03-problems.md#6-判题器special-judge)。上传前请先在本地编译并测试。清空 Checker 后，该题会恢复使用默认 token 比较。
+两个接口都只对题目作者与管理员开放；`GET /api/v1/problems/{id}/checker` 在任意题目状态可读，`PUT /api/v1/problems/{id}/checker` 仅题目为 `DRAFT` 时可写（非草稿返回 `409 + 3006`，需先转回 `DRAFT`）。完整字段与错误码见 [题目与测试数据](../api/frontend/03-problems.md#6-判题器special-judge)。创建标准题调用 `POST/PUT /problems` 时必须显式传 `problemType: "STANDARD"`。上传前请先在本地编译并测试。清空 Checker 后，该题会恢复使用默认 token 比较。交互题对应的交互器说明见 [交互题](11-interactive.md) 与 [题目与测试数据 §7](../api/frontend/03-problems.md#7-交互器interactor)。
 
 更换测试数据后建议复查一遍 Checker：`answer.txt` 的内容会随测试数据一起变化，依赖标准答案的 Checker 需要重新验证。
 
@@ -184,12 +185,14 @@ Checker 是题目设置的一部分，需要由题目作者或管理员管理。
 | `judgeMessage` 为 `the checker compile command did not produce a file named checker` | 编译命令没有产出名为 `checker` 的文件 | 保持默认 `-o checker` 或修正 Agent 配置 | 本地执行同一命令后 `ls checker` 存在且 Agent 日志无该错误 |
 | `submission_cases.message` 出现 `the checker exceeded the time limit` | Checker 运行过慢或内存超限 | 优化 Checker 或在 Agent 本地调大 `ioj.judge.checker.time-limit-ms` / `memory-limit-mb` 后重启 Agent | 重跑样例耗时低于限制；提交返回 `ACCEPTED`/`WRONG_ANSWER` 而非 `CHECKER_ERROR` |
 | 答案正确却返回 `WRONG_ANSWER`，且 `message` 是 Checker 输出 | Checker 退出码/逻辑错误 | 检查退出码是否严格为 `0`/`1`/`2`，其他退出码表示 Checker 自身错误 | 本地正确样例退出码为 0，错误样例为 1 或 2；提交结果符合预期 |
-| 带 Checker 的题全部返回 `CHECKER_ERROR`，本地运行正常 | Agent 本地 `ioj.judge.checker.enabled=false` | 在 Agent 配置中启用 checker 并重启 Agent | 提交后不再出现 `CHECKER_ERROR`，Agent 日志无相应错误 |
+| 带 Checker 的题全部返回 `CHECKER_ERROR`，本地运行正常 | Agent 启动 checker 探针失败/缺少编译器，或历史配置不生效；无 `checker.enabled` 开关 | 检查主服务器 `ioj.judge.checker.probe-commands`、Agent 启动日志（退出 78）及本地 `ioj.judge.checker.*` 后重启 | 提交后不再出现 `CHECKER_ERROR`，Agent 日志无相应错误 |
+| 上传 Checker 返回 `409 + 1005` | 题目为 `INTERACTIVE`，或切换 `problemType` 时另一类源码非空 | 确认题型为 `STANDARD`；交互题改用交互器，切换题型前先清空另一类源码 | 返回成功或清空后保存成功 |
 
 相关日志关键字：`CHECKER_ERROR`、`the checker compile command did not produce a file named checker`、`the checker exceeded the time limit`、`judgeMessage`。
 
 ## 相关文档
 
 - [判题设计](03-judge.md)
+- [交互题](11-interactive.md)
 - [题目与测试数据 API](../api/frontend/03-problems.md)
 - [Isolate 沙箱运维](06-isolate.md)

@@ -67,9 +67,9 @@ WS 会话、租约、逐点进度、普通用户提交限流状态和图形验�
 
 ```text
 iOJ/
-├── judge-protocol/  SubmissionStatus、Language、JudgeTask / JudgeResult 等内部协议 DTO
-├── judge-core/      JudgeContext、JudgeOutcome、JudgeProperties、engine / sandbox / answer
-├── judge-agent/     Agent 启动、WS 连接/重连、任务执行、进度/结果回报
+├── judge-protocol/  ProblemType、SubmissionStatus、Language、JudgeTask / JudgeResult 等内部协议 DTO
+├── judge-core/      JudgeContext、JudgeOutcome、JudgeProperties（含 Interactor）、engine / sandbox（含 InteractiveCommand/Result）/ answer（含 ProgramMessages）；交互题分支在 IsolateJudgeEngine
+├── judge-agent/     Agent 启动、WS 连接/重连、任务执行（含交互双 box/FIFO 取消清理）、进度/结果回报
 └── server/          主服务器：Web API、数据库、调度
     └── me.iynotuo.judge
         ├── common/        统一响应 ApiResponse、分页、ErrorCode、全局异常、业务枚举
@@ -77,7 +77,7 @@ iOJ/
         ├── security/      JwtTokenProvider、JwtAuthenticationFilter、JudgeKeyAuthenticationFilter、LoginUser
         ├── captcha/       图形验证码签发、校验、图片生成、尝试次数与按 IP 限流/清理
         ├── user/          entity / mapper / service / controller / dto / mail（邮箱验证码发信）
-        ├── problem/       entity / mapper / service / controller / dto（题目、样例、testcase API 编排、ZIP 导入服务、标签、scope、外部题库元数据与统一搜索）
+        ├── problem/       entity / mapper / service / controller / dto（题目、样例、testcase API 编排、checker/interactor 源码、ZIP 导入服务、标签、scope、外部题库元数据与统一搜索）
         ├── testcase/      testcase 文件仓库与 ZIP 批量导入
         │   ├── archive/   TestcaseArchiveParser（ZIP/JSON 流式导入解析）
         │   ├── bundle/    TestcaseZipReader / TestcaseZipWriter / StagedTestcaseWriter / StagedTestcase
@@ -97,7 +97,7 @@ iOJ/
 - Controller 只做参数绑定、权限注解和 VO 组装，不写业务分支。
 - Service 持有事务边界（`@Transactional`），负责权限校验与领域规则。
 - Mapper 只写 SQL；动态查询条件用 `Criteria` POJO 承载；列表行用 `*Row` POJO 接收 join 结果。
-- 数据库实体（entity）与对外模型（dto/VO）分离，避免把 `password_hash`、隐藏测试数据、判题器源码等敏感数据泄露给前端；选手提交代码按公开的提交详情契约返回。
+- 数据库实体（entity）与对外模型（dto/VO）分离，避免把 `password_hash`、隐藏测试数据、判题器源码、交互器源码等敏感数据泄露给前端；选手提交代码按公开的提交详情契约返回。
 
 ## 4. 请求链路（以"提交代码"为例）
 
@@ -187,7 +187,8 @@ sequenceDiagram
 - **发送前登记租约**：dispatcher 在发送 WS `task` 前把 active task 登记到 `JudgeActiveTaskRegistry`；发送失败时移除租约、释放 DB claim 并把 id 放回队列。
 - **启动恢复**：启动时先将所有节点标记 `OFFLINE`，重排**所有** `JUDGING`（内存租约已丢失），再扫描 `PENDING` 重建队列；队列 ready 前不下发任务。运行期按 `reconcile-interval-ms`（默认 30 秒）对账 `PENDING`。
 - **单实例前提**：主服务器只会有一个实例；dispatcher、reaper 和启动恢复均在该实例内运行。WS session、租约、队列、普通用户提交限流状态和图形验证码申请限流状态都保存在该实例内存中，两类限流状态重启清零。
-- **启动校验**：Agent 先拉取 `/internal/judge/config`，校验 `protocolVersion`（当前 `7`），再按 `probeCommands` 校验全部 `requiredLanguages`；任一失败就拒绝启动，不会建立 WS。v7 与 v6 不兼容，server 和所有 Agent 必须同时升级；旧 Agent 启动时在 `/config` 退出 `78`，已运行 Agent 在 WS `hello` 被 `1008` 关闭后按退避重连，不能领取任务。
+- **启动校验**：Agent 最前面先校验 `ioj.judge.isolate.box-id-count >= 2`（不足直接退出 `78`，不请求 `/config`、不建立 WS、不注册节点），再拉取 `/internal/judge/config` 校验 `protocolVersion`（当前 `8`）、按 `probeCommands` 校验全部 `requiredLanguages`，并始终校验 `checkerProbeCommands` 与 `interactorProbeCommands` 两组探针及 Isolate `--version`/`--check-config`；任一失败就拒绝启动，不会建立 WS。v8 与 v7 不兼容（v8 增加 `JudgeTask.problemType`/`interactorCode`，bootstrap 移除 `checkerEnabled` 并新增 `interactorProbeCommands`），server 和所有 Agent 必须同时升级；旧 Agent 启动时在 `/config` 退出 `78`，已运行 Agent 在 WS `hello` 被 `1008` 关闭后按退避重连，不能领取任务。
+- **交互题执行**：`problemType=INTERACTIVE` 时每个测试点原子获取两个 Isolate box（选手 + 交互器），交互器编译一次，双进程通过交互器目录的 `from_contestant`/`to_contestant` FIFO 桥接标准输入/输出；交互器 stdout 为判定说明、stderr 为故障诊断，退出码 0/1/2 同 checker，交互器故障统一 `CHECKER_ERROR`；交互器退出 1/2 的 WA/PE 优先于选手后续异常，退出 0 后给选手 1000ms 退出宽限，只有选手正常退出 0 才 `ACCEPTED`；交互器墙钟取 `max(独立墙钟, 选手墙钟 + 3s)`；耗时/内存只统计选手 meta，选手 stderr 不进入公开消息。取消轮询覆盖等待双 box、FIFO open、转发读写、进程退出与宽限期，并清理两个 box/FIFO/线程/临时目录。详细说明见 [判题设计](03-judge.md) 与 [交互题](11-interactive.md)。
 - **短事务**：每个 claim 的 `markClaimed` 和结果落库都是短事务；`buildTask` 在 claim 事务外读取 testcase manifest，判题过程不持有数据库连接。
 - **测试数据缓存**：Agent 按 `problemId + testcaseId` 缓存单个测试用例 ZIP，用 `testcaseRefs[].sha256` 判断是否失效；主服务器不主动推送缓存失效通知。
 - **过期回收**：`JudgeLeaseReaper` 扫描内存过期租约，把任务重新变回 `PENDING` 并入队；达到 `max-attempts` 后判 `SYSTEM_ERROR`。首个 `case_progress` 前，`task_heartbeat` 只能把 setup deadline 延长到“注册时刻 + `max(initialLeaseMs, setupMaxMs)`”（默认 600s），不能把卡死任务永久保活。
@@ -205,15 +206,16 @@ sequenceDiagram
 
 题目状态只保留 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`（`HIDDEN` 已删除）；新题由 `POST /api/v1/problems` 一律创建为 `DRAFT`（所有用户包括管理员）。
 
-| 状态 | 公开题面/题库 | 查看题面 | 修改/删除题目、写测试点、写判题器 | 提交代码评测 |
+| 状态 | 公开题面/题库 | 查看题面 | 修改/删除题目、写测试点、写判题器/交互器 | 提交代码评测 |
 | --- | --- | --- | --- | --- |
 | `DRAFT` | 否 | 作者、管理员 | 作者、管理员（仅此状态可写） | 作者、管理员 |
 | `PENDING_REVIEW` | 否 | 作者、管理员 | 禁止，需先转 `DRAFT`（`409 + 3006`） | 作者、管理员 |
 | `PUBLISHED` | 是 | 所有人 | 禁止，需先转 `DRAFT`（`409 + 3006`） | 所有登录用户 |
 
-- 任意状态 0 条测试点提交代码均返回 `400 + 3003`；测试点/判题器只读接口（列表、单条详情、`GET /checker`）在任意状态仅作者和管理员可读。
-- 状态迁移：作者调用 `PATCH /api/v1/problems/{id}/status`，目标 `DRAFT` 可从任意状态转回（幂等），目标 `PENDING_REVIEW` 仅从 `DRAFT` 且至少 1 条测试点（`auto-publish=true` 实际变为 `PUBLISHED`，否则 `PENDING_REVIEW`；管理员作为作者同样无直接发布豁免）；管理员调用 `PATCH /api/v1/admin/problems/{id}/status` 可从任意状态切换为任意保留状态，设为 `PUBLISHED` 需至少 1 条测试点。
-- 非 `DRAFT` 状态调用题目/测试点/判题器写接口返回 `409 + 3006`（`PROBLEM_NOT_DRAFT`）。
+- 任意状态 0 条测试点提交代码均返回 `400 + 3003`；测试点/判题器/交互器只读接口（列表、单条详情、`GET /checker`、`GET /interactor`）在任意状态仅作者和管理员可读。题目详情只返回 `hasChecker`/`hasInteractor` 布尔值，不返回两类源码。
+- 题目类型 `problemType` 为 `STANDARD` / `INTERACTIVE`，创建和全量更新均必填；`STANDARD` 只能配置非空 checker、`INTERACTIVE` 只能配置非空 interactor，错误类型上传非空源码或切换类型时另一类源码非空返回 `409 + 1005`（清空不受限制）。
+- 状态迁移：作者调用 `PATCH /api/v1/problems/{id}/status`，目标 `DRAFT` 可从任意状态转回（幂等），目标 `PENDING_REVIEW` 仅从 `DRAFT`，先校验至少 1 条测试点（`400 + 3003`），交互题再校验非空交互器（`400 + 3007`）；通过后 `auto-publish=true` 实际变为 `PUBLISHED`，否则 `PENDING_REVIEW`（管理员作为作者同样无直接发布豁免）；管理员调用 `PATCH /api/v1/admin/problems/{id}/status` 可从任意状态切换为任意保留状态，设为 `PUBLISHED` 使用相同校验（测试点 `3003` 优先于交互器 `3007`）。
+- 非 `DRAFT` 状态调用题目/测试点/判题器/交互器写接口返回 `409 + 3006`（`PROBLEM_NOT_DRAFT`）；非法类型上传/切换返回 `409 + 1005`。
 
 ### 6.2 身份权限总表
 
@@ -229,23 +231,23 @@ sequenceDiagram
 | 查看提交列表（不含代码和判题信息） | ✅ | ✅ | ✅ | ✅ |
 | 查看提交详情（代码、编译信息、判题信息、逐点结果） | ✅ | ✅ | ✅ | ✅ |
 | 查看实时逐点进度（progress 接口） | ✅ | ✅ | ✅ | ✅ |
-| 查看隐藏测试点 / 判题器源码（任意状态只读） | ❌ | ❌ | ✅ | ✅ |
-| 写测试点 / 写判题器（仅 `DRAFT`） | ❌ | ❌ | ✅（仅 `DRAFT`） | ✅（仅 `DRAFT`） |
+| 查看隐藏测试点 / 判题器源码 / 交互器源码（任意状态只读） | ❌ | ❌ | ✅ | ✅ |
+| 写测试点 / 写判题器 / 写交互器（仅 `DRAFT`） | ❌ | ❌ | ✅（仅 `DRAFT`） | ✅（仅 `DRAFT`） |
 | 查看未发布题目详情（`DRAFT` / `PENDING_REVIEW`） | ❌ | ❌ | ✅ | ✅ |
 | 管理员设置题目状态、用户管理 | ❌ | ❌ | ❌ | ✅ |
 | 维护标签/Scope 字典、管理 judge key、查看 judge node | ❌ | ❌ | ❌ | ✅ |
 
 实现位置：
 
-- URL 级：`SecurityConfig`（公开接口白名单、`/api/v1/admin/**` 需要 ADMIN）。
+- URL 级：`SecurityConfig`（公开接口白名单、`/api/v1/admin/**` 需要 ADMIN；`/api/v1/problems/*/checker`、`/api/v1/problems/*/interactor` 要求登录）。
 - 方法级：`@PreAuthorize("hasRole('ADMIN')")` 在管理员 Controller 上。
-- 资源级：`ProblemService#assertCanManage`；写接口使用 `ProblemService#requireEditable` / `assertEditable`（仅 `DRAFT`，非草稿 `409 + 3006`）；作者状态接口 `ProblemService#updateStatusByAuthor` 校验当前用户必须是题目作者本人（管理员非作者 `403 + 1003`）。提交列表和提交详情是公开接口，不做资源级权限判断。
+- 资源级：`ProblemService#assertCanManage`；写接口使用 `ProblemService#requireEditable` / `assertEditable`（仅 `DRAFT`，非草稿 `409 + 3006`）；题目类型切换、checker/interactor 写入、提交审核、管理员发布与删除在事务内通过 `ProblemMapper.findByIdForUpdate` 锁定题目行后再校验/写入，串行化 checker/interactor 互斥与发布不变量（只锁单题行、不做文件/网络 I/O）；作者状态接口 `ProblemService#updateStatusByAuthor` 校验当前用户必须是题目作者本人（管理员非作者 `403 + 1003`）。提交列表和提交详情是公开接口，不做资源级权限判断。
 
 ## 7. 安全设计
 
 - 密码：BCrypt（strength 10），只存哈希；登录失败统一提示"用户名或密码错误"。
 - JWT：HS256，密钥必须 ≥ 32 字节（启动时校验，太短直接启动失败）；默认 7 天过期；校验 `iss` 与签名。
-- 隐藏数据：测试点内容、判题器源码等仍不进入公共响应。提交代码、编译信息、判题信息和逐点结果通过提交详情接口对所有调用方公开，包括匿名用户和 `DRAFT` / `PENDING_REVIEW` 未发布题目的提交；progress 接口同样公开逐点结果，但只读内存、不返回代码、编译信息和顶层判题信息（详见 [前端 API 文档](../api/frontend/README.md)）。
+- 隐藏数据：测试点内容、判题器源码、交互器源码等仍不进入公共响应；交互器源码只随内部任务下发给判题 Agent，交互题运行时 `input.txt`/`answer.txt`/FIFO 只在交互器沙箱目录、选手沙箱不可见，且交互题选手 stderr 不进入公开消息。提交代码、编译信息、判题信息和逐点结果通过提交详情接口对所有调用方公开，包括匿名用户和 `DRAFT` / `PENDING_REVIEW` 未发布题目的提交；progress 接口同样公开逐点结果，但只读内存、不返回代码、编译信息和顶层判题信息（详见 [前端 API 文档](../api/frontend/README.md)）。
 - 判题：在独立 Judge Agent 的 Isolate 沙箱内编译与运行（独立 box、cgroup 限制、CPU/墙钟/内存/文件大小/进程数）；主服务器不执行用户代码。详见 03-judge.md。
 - 判题 Agent 认证：管理员创建的 API key；数据库只存 SHA-256 hash；`/internal/judge/**`（含 `/internal/judge/ws` 握手）使用独立认证过滤器，不接触用户 JWT。禁用/删除 key 会关闭已有 WS 连接。
 - 判题 Agent 网络：只需要出站访问主服务器的 HTTP 与 WS，不需要公网入站端口，也不连接 MySQL；跨不可信网络必须使用 HTTPS/WSS。
@@ -265,6 +267,7 @@ sequenceDiagram
 | 图形验证码申请最小间隔进程内限流 | 每次签发不再做数据库统计查询，去掉 `StripedLock`，单 key `compute` 原子检查与记录 | 状态只保存在主服务器内存，重启清零；`LOGIN` / `EMAIL_SENDING` 共用间隔；共享 NAT 可调大间隔或关闭 |
 | 测试数据存本地文件仓库 | 不占数据库、单测试用例 bundle 可独立替换/校验 | 备份必须同时覆盖数据库和 testcase 目录；容量受磁盘限制，超大测试集可改对象存储 |
 | 测试数据 ZIP 批量导入采用流式解析 + staging + 写锁内原子提交 | 大测试数据不整包/整 JSON 载入内存，失败不破坏旧数据，解析阶段不阻塞判题读取 manifest | 需要额外临时磁盘（上传临时文件、staging 与替换期间新旧 bundle 共存）；导入并发由进程内信号量限制（默认 2） |
+| 交互题双 box + pool 原子分配 | 交互器目录与选手目录完全隔离，交互器/选手有独立 UID、cgroup、资源和 stderr；一次原子借还两个 box 避免并发交互任务 hold-and-wait 死锁 | 每道交互题占用 2 个 box，部署需要 `box-id-count >= 2`（并发建议 `>= 2 * concurrency`）；FIFO 与取消清理复杂度转移给 Agent |
 | 每次请求查用户表 | 封禁/提权立即生效 | 多一次主键查询；QPS 上千再考虑缓存 |
 | 提交异步、前端轮询 progress | 前端无需 WebSocket；批量接口只读内存 | 每 500-1000 ms 轮询 progress，终态后查详情；completed 默认保留 60 秒（周期清理最长约 70 秒） |
 | 输出比对按逐行 token 比较，只忽略行尾空格与文末空行 | 减少"格式错误"类无效 WA | 需要严格/自定义判定的题，作者上传 C++ 判题器（Special Judge，见 03-judge.md §9） |

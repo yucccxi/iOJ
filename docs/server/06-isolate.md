@@ -16,17 +16,21 @@
 判题 Agent **不链接任何 Isolate 库**，只通过命令行调用 `/usr/bin/isolate`。一次评测的生命周期：
 
 ```text
-每次 sandbox.exec 独立借还一个 box id（池区间由 `box-id-start` / `box-id-count` 决定）：
+普通题：每次 sandbox.exec 独立借还一个 box id（池区间由 `box-id-start` / `box-id-count` 决定）：
 取 box → 建临时工作目录 → isolate --init → isolate --run -- <命令> → isolate --cleanup → 归还 box
 
-一次提交包含多次独立的 sandbox.exec：
+交互题：sandbox.execInteractive 原子获取 2 个 box（选手 + 交互器）：
+取 2 个 box → 建 contestant/interactor 目录 → 分别 isolate --init → 并行 isolate --run → FIFO 桥接/双向计数 → 取消/退出协调 → 分别 isolate --cleanup → 归还 2 个 box
+
+一次提交包含多次独立的 sandbox.exec / execInteractive：
 ├── 编译（仅编译型语言）
-├── 判题器编译（仅当题目带 checker_code 且 Agent 本地 checker.enabled=true）
-├── 每个测试点：选手运行
-└── 有判题器时：每个测试点的 checker 运行
+├── 判题器编译（仅标准题带 checker_code；始终支持，无 enabled 开关）
+├── 交互器编译（仅交互题，每次提交一次）
+├── 每个测试点（标准题）：选手运行 + 有判题器时 checker 运行
+└── 每个测试点（交互题）：2 个 box 中选手与交互器并发运行
 ```
 
-一次命令执行抛异常时也会在 `finally` 中执行 `--cleanup` 并归还 box；命令之间不复用同一个 box。
+一次命令执行抛异常时也会在 `finally` 中执行 `--cleanup` 并归还 box；命令之间不复用同一个 box。交互题等待双 box 时可被取消（`acquireBoxes(2, cancelled)` 每 50ms 检查），获取失败/取消/准备失败会完整归还已获取的 box 并清理两 box 与临时目录；池采用 `synchronized` 原子借还，避免 hold-and-wait 死锁。
 
 | 组件 | 职责 |
 | --- | --- |
@@ -164,19 +168,21 @@ Add the service user to the 'isolate' group and log in again: sudo usermod -aG i
 
 工作目录策略：
 
-- 每次判题在 `/tmp` 下建 `ioj-isolate-XXXX`，编译产物放 `compile/`，每个测试点放 `run-<ordinal>/`；
+- 每次判题在 `/tmp` 下建 `ioj-isolate-XXXX`，编译产物放 `compile/`，交互题交互器编译产物放 `interactor-build/`；
+- 标准题每个测试点放 `run-<ordinal>/`；交互题每个测试点分 `run-<ordinal>/contestant/` 与 `run-<ordinal>/interactor/`：选手目录只有编译产物与 `stderr.txt`（没有 `input.txt`/`answer.txt`/FIFO/交互器二进制），交互器目录包含 `interactor`、`input.txt`、`answer.txt`、`from_contestant`、`to_contestant`（FIFO，权限 `0666`）、`stdout.txt`、`stderr.txt`、`empty.txt`；
 - 测试点之间**复制**编译产物，前一个测试点无法污染后一个；
-- `finally` 中删除整个目录并归还 box id，异常路径也不会泄漏。
+- 交互题协调器在取消/超时/异常时终止双方进程，使用临时 `O_RDWR` 打开对端 FIFO 唤醒阻塞 `open`，中断/关闭 NIO `FileChannel` 唤醒阻塞读写，join 转发线程（超时记录告警）并删除 FIFO/工作目录；
+- `finally` 中删除整个目录并归还 box id，异常路径也不会泄漏；交互题在 finally 回收两个 box。
 
 ## 5. Agent 配置位置
 
 以下只说明与沙箱行为直接相关的配置来源；完整 Agent 环境变量、类型、默认值和说明见 [部署与运维 §3.2](04-deployment.md#32-判题-agent-环境变量)，受跟踪的默认配置是 `judge-agent/src/main/resources/application.yaml`，不要在其他文档重复维护默认值。
 
-- Isolate 二进制、box id 区间、额外挂载目录、编译限制、并发、checker 执行开关/限制由 Agent 本地配置（`ioj.agent.*`、`ioj.judge.isolate.*`、`ioj.judge.checker.*`）控制。
+- Isolate 二进制、box id 区间、额外挂载目录、编译限制、并发、checker/interactor 运行与编译限制由 Agent 本地配置（`ioj.agent.*`、`ioj.judge.isolate.*`、`ioj.judge.checker.*`、`ioj.judge.interactor.*`）控制；checker/interactor 两套均无 `enabled` 开关。
 - 语言命令（`source-file` / `compile-command` / `run-command` / `time-multiplier` 等）由主服务器随启动 `/config` 和 WS `task` 消息下发，不在 Agent 本地配置。
-- `box-id-start` / `box-id-count`：同一台机器多个 Agent 必须分段，`box-id-count` 必须不小于本机并发；池空时判题线程会阻塞等待归还，不会报错或丢任务。
+- `box-id-start` / `box-id-count`：同一台机器多个 Agent 必须分段；`box-id-count` 默认 `2`、必须 `>= 2`（小于 2 时 Agent 启动退出 `78`，不请求 `/config`、不建立 WS）。普通题每次占 1 个 box，交互题每个测试点原子占 2 个 box；并发场景建议 `box-id-count >= 2 * concurrency`。普通任务池空时阻塞等待，交互任务等待两个同时可用，池采用原子借还且等待可取消，不会报告资源不足或丢任务。
 - `check-on-startup`：只控制构造时的可执行性检查；Agent 启动 bootstrap 的 `isolate --version` / `--check-config` 探测独立执行，失败仍以 `78` 退出。
-- `checker.enabled` 是 Agent 本地执行 checker 的开关；主服务器的 `checkerEnabled` 只影响 bootstrap 声明和探针命令，不覆盖该值。
+- 主服务器只通过 bootstrap 下发 `checkerProbeCommands` / `interactorProbeCommands` 探针；Agent 启动时始终探测两组探针，缺失或失败退出 `78`；不存在 `checker.enabled`/`checkerEnabled` 开关。
 
 ## 6. 实际下发的命令
 
@@ -282,7 +288,7 @@ Add the service user to the 'isolate' group and log in again: sudo usermod -aG i
 
 ### 6.5 判题器阶段（Special Judge）
 
-题目带 `problems.checker_code` 且 Agent 本地 `ioj.judge.checker.enabled=true` 时，每个测试点会多跑一次 isolate：先跑选手程序（6.2），再在**另一个目录**里跑判题器。
+题目为 `STANDARD` 且带 `problems.checker_code` 时（交互题与 checker 严格互斥；checker 始终支持，无 `enabled` 开关），每个测试点会多跑一次 isolate：先跑选手程序（6.2），再在**另一个目录和 box**里跑判题器。
 
 判题器目录（`/tmp/ioj-isolate-XXXX/check-1`，绑定为 `/box`）内容：
 
@@ -319,6 +325,40 @@ Add the service user to the 'isolate' group and log in again: sudo usermod -aG i
 | 结论来源 | meta + 输出内容 | **退出码**（0/1/2/其他） |
 
 > 为什么不用同一个目录：`answer.txt` 一旦出现在选手的工作目录里，选手程序可以直接读走标准答案；把 `checker` 放进去则可以被选手覆写。分两个目录是最省事且没有额外挂载参数的解法。
+
+### 6.6 交互题阶段（Interactor）
+
+题目为 `INTERACTIVE` 且带 `interactor_code` 时，每个测试点原子占用两个 box：选手 box 与交互器 box，同时运行并通过 FIFO 桥接。交互器编译一次放到 `interactor-build/`，每个测试点复制到 `interactor/` 目录；交互器目录包含：
+
+| 文件 | 来源/说明 |
+| --- | --- |
+| `interactor` | 交互器编译产物，权限可执行 |
+| `input.txt` | 当前测试点的输入 |
+| `answer.txt` | 当前测试点的标准输出/答案（可为空字符串） |
+| `from_contestant` / `to_contestant` | host 用 `mkfifo` 预创建的 FIFO，权限 `0666`；交互器读 `from_contestant`（选手 stdout）、写 `to_contestant`（作为选手 stdin），支持任意打开顺序 |
+| `stdout.txt` / `stderr.txt` / `empty.txt` | Isolate 管理的捕获/空输入文件 |
+
+选手 box 目录 `contestant/` 只有编译产物和 `stderr.txt`，没有 `input.txt`/`answer.txt`/FIFO/交互器二进制。
+
+**命令差异**：选手的 isolate 命令**不传 `--stdin`/`--stdout`**，由 `ProcessBuilder` 管道继承 stdin/stdout（仅 `--stderr=/box/stderr.txt`）；交互器 isolate 命令沿用文件重定向：
+
+```bash
+/usr/bin/isolate --cg --box-id=<interactorBoxId> \
+  --processes=1 --time=<interactorCpuSec> --wall-time=<interactorWallSec> \
+  --cg-mem=<interactorMemKb> --fsize=16384 \
+  --env=PATH=/usr/bin:/bin --env=TMPDIR=/box --env=LANG=C.UTF-8 \
+  --dir=/box=<interactorDir>:rw \
+  --dir=/etc/java-21-openjdk=/etc/java-21-openjdk \
+  --chdir=/box --stdin=/box/empty.txt \
+  --stdout=/box/stdout.txt --stderr=/box/stderr.txt \
+  --meta=<interactor.meta> \
+  --run -- /box/interactor
+```
+
+- **资源限制**：交互器 CPU 为 `max(100 ms, ioj.judge.interactor.time-limit-ms)`；独立墙钟为 `ceil(CPU 秒) + 3s`，实际操作墙钟为 `max(独立墙钟, 选手墙钟 + 3s)`；内存为 `max(16, ioj.judge.interactor.memory-limit-mb) MB`；`--fsize=16384 KB`；进程数 1；编译限制由 `ioj.judge.interactor.compile-*` 控制。选手限制沿用题限 × 语言系数与语言内存额外 MB。
+- **通信与计数**：JVM 两条转发线程（NIO `FileChannel` 可中断）在选手进程管道与 FIFO 之间搬运字节；选手 stdout → `from_contestant`，交互器 `to_contestant` → 选手 stdin；双侧都以 `ioj.judge.max-output-bytes` 计数，选手超限判 `OUTPUT_LIMIT_EXCEEDED`，交互器输出超限按 `CHECKER_ERROR`；EOF 按关闭对应端点传递。
+- **取消与清理**：协调器每轮 ≤20ms 检查取消谓词/线程中断；中止时终止双方协议（先 `destroy` 短暂等待再 `destroyForcibly`）、用临时 `O_RDWR` 对端唤醒阻塞在 FIFO `open` 的 lane（状态机 `OPENING`→`OPENED`→`CLOSED` + 锁保护）、中断/关闭 `FileChannel` 与进程管道、join lane 线程（2s 超时记录告警），`finally` 回收两个 box、删除 FIFO/目录/临时目录；外层还有 `max(双墙钟)+10s` 兜底。
+- **判定**：交互器 stdout 为判定说明（退出码 0/1/2 同 checker，exit 2 空输出 `Presentation Error`），stderr 仅故障诊断；交互器其他异常/超时/OOM/输出超限统一 `CHECKER_ERROR`；交互器退出 1/2 的 WA/PE 不被选手后续异常覆盖；退出 0 后给选手 1000ms 退出宽限，仅选手正常退出 0 且无异常才 AC；选手 stderr 写入自己的 `stderr.txt` 但只作内部诊断、不进入任何公开消息。详见 [交互题](11-interactive.md)。
 
 ## 7. 手工验证（不经过后端）
 
@@ -456,13 +496,13 @@ curl -s "$BASE/submissions/$ID" -H "Authorization: Bearer $TOKEN"
 | 项 | 建议 | 原因 |
 | --- | --- | --- |
 | `ioj.agent.concurrency` | 4–8（20 核机器） | 每个评测会占满 1 核跑用户程序，同时还要跑编译 |
-| `box-id-count` | ≥ `ioj.agent.concurrency` | 小于并发只会让判题排队，不会报错 |
+| `box-id-count` | ≥ 2，并发场景建议 `>= 2 * ioj.agent.concurrency` | 普通题占 1 个 box、交互题占 2 个；小于 2 Agent 启动退出 `78`，不足并发会让判题排队等待但不会报错或丢任务 |
 | `compile-processes` | 64 不动 | `javac` 线程多 |
 | `compile-cg-mem-kb` | 512 MB 起 | 实测一个 `Main.java` 编译峰值约 64 MB，大工程更高 |
 | Java 的 `isolate-memory-extra-mb` | 256 | 实测空跑的 JVM `cg-mem` 就有 61–66 MB，还要留 metaspace/线程栈 |
 | 磁盘 | `/tmp` 与 `/var/lib/isolate` 同盘时留足空间 | 每次评测会复制产物到每个测试点目录 |
 
-多实例（同一台机器跑两个 Agent）时 `box-id-start` 必须分段，例如 A 实例 `1..8`、B 实例 `9..16`；
+多实例（同一台机器跑两个 Agent）时 `box-id-start` 必须分段，例如 A 实例 `1..8`、B 实例 `9..16`（每个实例至少 2 个 box，交互题按并发翻倍）；
 重叠会互相抢同一个 box，表现为 `isolate --init` 失败或结果串台。跨机器则无需分段。
 
 `--cg-mem` 是按**单次运行**限制的，不是整机配额：并发 8 且每题 512 MB 时，峰值可能吃掉 4 GB，
@@ -473,7 +513,10 @@ curl -s "$BASE/submissions/$ID" -H "Authorization: Bearer $TOKEN"
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | 启动即退出，`isolate binary is not executable` | 路径不对，或运行用户没有执行权限（非 setuid 打包时） | 确认 `isolate --version` 可执行；必要时 `sudo usermod -aG isolate <user>` 后重新登录 |
+| Agent 启动退出 `78`，日志提示 `box-id-count` 当前值不足 | `ioj.judge.isolate.box-id-count < 2` | 将 `IOJ_ISOLATE_BOX_ID_COUNT` 设为 `>=2`（并发建议 `>=2*concurrency`）后重启；检查节点重新注册 |
 | 所有提交都 `SYSTEM_ERROR`，日志有 `isolate --init failed for box N` | `isolate.service` 停了（cgroup 没委派），或 box 被别的用户占用 | `systemctl status isolate.service`；`isolate --cg --box-id=N --cleanup` 后再试 |
+| 交互题判 `CHECKER_ERROR` 且日志指向交互器 | 交互器编译失败/未产出 `interactor`、FIFO 打开失败/超时/OOM/非法退出码/输出超限 | 检查交互器源码与 `ioj.judge.interactor.*` 编译/运行配置、`judgeMessage`；确认交互器目录 FIFO 与双 box 清理正常 |
+| 交互题结束后残留 box/FIFO/转发线程告警 | 取消/异常路径清理未完成或进程被强杀 | 查看 `isolate --cleanup failed`、`FIFO forwarding thread did not stop` 等日志；用 `--cleanup` 清理残留 box 并重启 Agent |
 | `This box belongs to a different user` | 该编号被其他用户（常见是 root 手工测试）创建过 | 换 `box-id-start`，或让原用户执行 `--cleanup` |
 | 手工调用报 `Options related to control groups require --cg to be set` | 参数里缺 `--cg` | 后端已默认带 `--cg`，只影响手工调试 |
 | `status:XX` | Isolate 自身失败（box 状态异常、cgroup 写入失败） | 看日志里 isolate 的 stderr，清理 box 后重试 |
@@ -504,8 +547,9 @@ curl -s "$BASE/submissions/$ID" -H "Authorization: Bearer $TOKEN"
 | 二进制是 setuid root | 任何本机用户都能建沙箱；不得把判题机当作多租户共享机器 |
 | 默认无网络（实测 `Errno 101`） | 用户程序无法外联，也拿不到数据库；除排障外不得加 `--share-net` |
 | 沙箱 UID 来自 `/etc/subuid` | 与宿主机用户不同，因此工作目录被放开为 `777`；该目录只放源码/输入/输出 |
-| 判题器是出题者上传的代码 | 同样是不可信代码，因此只在沙箱里编译与运行，独立时限；`answer.txt` 只出现在判题器目录，选手目录里没有（见 §6.5） |
-| 资源限制是逐次的 | `--cg-mem`、`--time`、`--processes` 只约束单次运行，整机容量靠 `concurrency` 控制 |
+| 判题器/交互器是出题者上传的代码 | 同样是不可信代码，因此只在沙箱里编译与运行，独立时限；`answer.txt`/`input.txt` 只出现在判题器或交互器目录，选手目录里没有（见 §6.5、§6.6）；交互题选手 stderr 不进入公开消息 |
+| 交互题双 box 隔离 | 选手 box 与交互器 box 独立 UID、cgroup、目录和资源限制；只有交互器目录含 `input.txt`/`answer.txt`/FIFO；选手无法读取测试数据或答案，也无法访问/覆写交互器 |
+| 资源限制是逐次的 | `--cg-mem`、`--time`、`--processes` 只约束单次运行，整机容量靠 `concurrency` 控制；`box-id-count >= 2` 且并发场景建议 `>=2*concurrency` |
 
 其它约定：
 

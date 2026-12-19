@@ -31,8 +31,8 @@ docs/
 | [api/frontend/README.md](api/frontend/README.md) | 前端开发、外部调用方 | 阅读顺序、调用方与认证、页面与接口对照、关键流程、契约易错点 |
 | [api/frontend/01-auth.md](api/frontend/01-auth.md) | 前端 | 图形验证码、邮箱验证码、注册/登录、找回密码、个人资料 |
 | [api/frontend/02-catalog.md](api/frontend/02-catalog.md) | 前端 | 统一题库搜索、语言/标签/scope 参考数据 |
-| [api/frontend/03-problems.md](api/frontend/03-problems.md) | 前端、出题者 | 题目详情/创建/编辑/删除、判题器、隐藏测试点 |
-| [api/frontend/04-submissions.md](api/frontend/04-submissions.md) | 前端 | 提交代码、提交列表/详情、实时逐点进度、评测状态、轮询示例 |
+| [api/frontend/03-problems.md](api/frontend/03-problems.md) | 前端、出题者 | 题目详情/创建/编辑/删除、判题器、交互器、隐藏测试点 |
+| [api/frontend/04-submissions.md](api/frontend/04-submissions.md) | 前端 | 提交代码、提交列表/详情、实时逐点进度、评测状态、交互题消息规则、轮询示例 |
 | [api/frontend/05-admin.md](api/frontend/05-admin.md) | 前端、管理员 | 题目审核、用户角色/封禁、标签、scope、判题 key、判题节点 |
 | [api/frontend/06-reference.md](api/frontend/06-reference.md) | 前端 | 可能为 `null` 的字段、状态补充、常见现象与处理 |
 
@@ -59,7 +59,7 @@ docs/
 | [server/README.md](server/README.md) | 后端、运维 | 技术栈、模块结构、快速启动、测试、配置入口、常见问题 |
 | [server/01-architecture.md](server/01-architecture.md) | 后端 | 目标与约束、模块边界、请求链路、分布式评测、权限模型、安全与设计取舍 |
 | [server/02-database.md](server/02-database.md) | 后端、运维 | ER 图、表结构、枚举、索引、事务、容量估算、初始化与备份 |
-| [server/03-judge.md](server/03-judge.md) | 后端、运维、出题者 | 状态机、执行位置、沙箱参数、语言配置、Special Judge 实现 |
+| [server/03-judge.md](server/03-judge.md) | 后端、运维、出题者 | 状态机、执行位置、沙箱参数、语言配置、Special Judge 与交互题实现 |
 | [server/04-deployment.md](server/04-deployment.md) | 运维 | 环境要求、建库、环境变量总表、systemd/Nginx、备份恢复、升级回滚、上线检查 |
 | [server/05-development.md](server/05-development.md) | 开发 | 分层约定、新增接口/语言、替换沙箱或判题流程、数据库脚本规则、测试入口、框架注意事项、已知简化 |
 | [server/06-isolate.md](server/06-isolate.md) | 运维 | Isolate 安装、cgroup、权限、实际命令、手工验证、容量与排障 |
@@ -67,6 +67,7 @@ docs/
 | [server/08-special-judge.md](server/08-special-judge.md) | 出题者、后端 | Checker 适用场景、文件协议、退出码、限制、本地测试、上传 |
 | [server/09-catalog-sync.md](server/09-catalog-sync.md) | 运维、后端 | 外部题库数据模型、读取接口与当前手工维护方式 |
 | [server/10-testing.md](server/10-testing.md) | 后端、运维 | Python pytest 黑盒测试：目录、前置条件、fixture、标记、CI、排障 |
+| [server/11-interactive.md](server/11-interactive.md) | 出题者、后端、运维 | 交互题通信协议、文件与退出码、双 box/FIFO、限制、安全边界、示例与本地测试 |
 
 ## 4. 文档规范
 
@@ -91,7 +92,7 @@ docs/
 | 前端开发 | [根 README](../README.md) 了解功能 → [API 通用约定](api/README.md) → [前端 API 索引](api/frontend/README.md) → 按页面跳转领域文档 |
 | 后端开发 | [后端总览](server/README.md) 跑起来 → [架构设计](server/01-architecture.md) → [数据库设计](server/02-database.md) → [判题设计](server/03-judge.md) → [开发指南](server/05-development.md) → [后端测试](server/10-testing.md) |
 | 判题机运维 | [部署与运维](server/04-deployment.md) → [Isolate 沙箱运维](server/06-isolate.md) → [判题 Agent 部署与运维](server/07-judge-agent.md) → [内部判题 API](api/judge/README.md)（含 WS 控制面、setup 心跳与断线重连） |
-| 出题者 | [自定义判题器](server/08-special-judge.md) → [题目与测试数据 API](api/frontend/03-problems.md) |
+| 出题者 | [自定义判题器](server/08-special-judge.md) → [交互题](server/11-interactive.md) → [题目与测试数据 API](api/frontend/03-problems.md) |
 | 外部题库维护 | [外部题库数据维护](server/09-catalog-sync.md) → [数据库设计](server/02-database.md) |
 | 文档编写与评审 | [通用文档规范](spec/README.md) → 按章节阅读；后端再读 [后端文档规范](spec/server/README.md)，前端再读 [前端文档规范](spec/client/README.md)；提交前用 [维护与评审](spec/05-maintenance.md) 的清单自查 |
 
@@ -103,7 +104,7 @@ docs/
 - 架构或模块边界变化时，更新 [架构设计](server/01-architecture.md) 和 [开发指南](server/05-development.md)。
 - 部署方式、依赖或端口变化时，更新 [部署与运维](server/04-deployment.md) 和根 `README.md` 的快速开始。
 - 外部题库数据模型、读取或维护流程变化时，更新 [外部题库数据维护](server/09-catalog-sync.md) 与 [数据库设计](server/02-database.md)。
-- 核心流程、状态机或协议变化时，更新 [判题设计](server/03-judge.md) 与 [内部判题 API](api/judge/01-internal-api.md)。
+- 核心流程、状态机或协议变化时，更新 [判题设计](server/03-judge.md) 与 [内部判题 API](api/judge/01-internal-api.md)；涉及交互题时同步更新 [交互题](server/11-interactive.md)。
 - 测试目录、依赖、fixture、标记或 CI 测试流程变化时，更新 [后端测试](server/10-testing.md)。
 - 新增、重命名或删除文档时，在同一次修改中更新本索引和所有相对链接。
 - 文档规范变化时，同步更新 `docs/spec/` 各章节（含 `server/`、`client/` 子目录）、[文档规范索引](spec/README.md) 与本索引，并检查现有文档是否与新规范冲突。

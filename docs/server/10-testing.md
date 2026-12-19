@@ -12,11 +12,11 @@
 
 | 类别 | 目录 | 启动的进程 | 外部依赖 | 覆盖内容 |
 | --- | --- | --- | --- | --- |
-| 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、ZIP 测试点批量导入、提交、管理员、公开用户资料、限额、权限矩阵、OpenAPI |
-| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、setup 心跳、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
-| 压力 | `stress/` | server | MySQL | 热点读接口、公开用户资料查询、提交突发、验证码/提交限流并发、ZIP 测试点并发导入、草稿生命周期与计数并发 |
+| 公开 API | `api/` | server | MySQL | 注册登录、JWT、图形/邮箱验证码、统一题库、题目与测试点、ZIP 测试点批量导入、交互器与类型互斥、提交、管理员、公开用户资料、限额、权限矩阵、OpenAPI |
+| 内部判题 | `judge/` | server；e2e 用例另启动 agent | MySQL；e2e 另需 Isolate | WS 握手/任务下发、setup 心跳、逐点进度、内存租约、队列、恢复、Agent 启动自检、真实 Isolate 判题、判题器/交互器、双 box/FIFO/取消清理、逐行 token 比较、AC/WA 消息、并发消息隔离、缓存 |
+| 压力 | `stress/` | server；`test_interactor_concurrency.py` 另启动 agent | MySQL；交互题混合并发另需 Isolate | 热点读接口、公开用户资料查询、提交突发、验证码/提交限流并发、ZIP 测试点并发导入、草稿生命周期与计数并发、题目类型/源码互斥并发、交互题与标准题混合并发 |
 
-压力组还包含 4 个位于 `judge/` 的脚本：`judge/test_token_comparison_concurrency.py` 标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 标记 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 标记 `judge` / `slow` / `stress`，使用 `stress_server`，只启动 server。`stress/` 目录本身只启动 server；除 `test_token_comparison_concurrency.py` 外，其余压力用例不需要 Isolate。
+压力组还包含 4 个位于 `judge/` 的脚本：`judge/test_token_comparison_concurrency.py` 标记 `stress` / `isolate` / `slow`，启动真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 标记 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 标记 `judge` / `slow` / `stress`，使用 `stress_server`，只启动 server。`stress/` 目录大多只启动 server；`stress/test_interactor_concurrency.py` 启动真实 Agent 和 Isolate（`stress` / `e2e` / `isolate`），`stress/test_problem_type_concurrency.py` 只启动 server。
 
 设计原则：
 
@@ -43,7 +43,7 @@ server-tests/
 | --- | --- |
 | `api/` | 通过公开 API 和数据库验证接口契约、权限和状态；不启动 Agent |
 | `judge/` | 验证 WS 判题协议、Agent 启动、任务下发/setup 心跳/内存租约/队列、逐点进度、缓存和真实 Isolate 判题 |
-| `stress/` | 用线程并发验证热点接口、公开用户资料查询、提交突发和限流；不启动 Agent |
+| `stress/` | 用线程并发验证热点接口、公开用户资料查询、提交突发和限流；除 `test_interactor_concurrency.py` 启动 Agent/Isolate 外，其余脚本只启动 server |
 | `support/` | 启动/停止进程、管理 MySQL、封装 HTTP、构造测试数据、捕获邮件和验证码 |
 | `conftest.py` | 建立会话级 MySQL、假 SMTP、`ServerFactory` 和常用 fixture |
 | `docker-compose.yml` | 没有外部 MySQL 时启动 MySQL 8 容器 |
@@ -54,11 +54,12 @@ server-tests/
 | 模块 | 作用 |
 | --- | --- |
 | `support/server.py` | 生成 server 临时 YAML，启动/停止 server jar，等待就绪，提供管理员登录和 judge key 创建；`ServerOptions` 还控制测试点上限、ZIP 导入限制、租约和 setup 心跳参数 |
-| `support/agent.py` | 生成 agent 临时 YAML，启动/停止 agent jar，等待节点上线；`AgentOptions.server_url` 可指向 throttle proxy |
+| `support/agent.py` | 生成 agent 临时 YAML，启动/停止 agent jar，等待节点上线；`AgentOptions` 支持 `server_url`（可指向 throttle proxy）、`box_id_start` / `box_id_count` 等覆盖，并默认配置 `checker: {}` / `interactor: {}` 探针 |
 | `support/docker_mysql.py` / `support/database.py` | 启动 MySQL 容器或连接外部 MySQL；建库、执行 `schema.sql` / `seed.sql`、查询和清库 |
 | `support/http.py` | `ApiClient` / `ApiResponse`，提供 `assert_ok` / `assert_error` 和统一错误描述 |
 | `support/jwt.py` | 使用标准库构造与 `JwtTokenProvider` 兼容的 HS256 token（`make_hs256_token`），供 JWT 测试在不启动额外 server 的情况下构造有效、过期和跨密钥 token |
-| `support/factories.py` | 唯一后缀、注册登录、题目（`create_problem` 返回 `DRAFT`、`create_problem_with_case` 建草稿→写测试点→提交审核）、状态操作（`set_problem_status` / `submit_problem` / `admin_set_problem_status`）、测试点、提交、等待判题和管理员操作 |
+| `support/factories.py` | 唯一后缀、注册登录、题目（`create_problem` 默认传 `problemType: "STANDARD"` 并返回 `DRAFT`、`create_interactive_problem` 创建交互题并配置交互器/测试点、`create_problem_with_case` 建草稿→写测试点→提交审核）、状态操作（`set_problem_status` / `submit_problem` / `admin_set_problem_status`）、测试点、提交、等待判题和管理员操作 |
+| `support/interactor.py` | 共享交互器 C++ 源码/场景（`MODE_INTERACTOR` 等）及 `interactive_problem(server, interactor_source, ...)` 工厂辅助 |
 | `support/testcase_archive.py` | 构造测试数据 ZIP 包（`build_archive` / `make_testcases_archive`）并封装 `/testcases/archive` 的 `upload_archive` 上传请求 |
 | `support/smtp.py` | 进程内 `aiosmtpd` 捕获邮件，支持按收件人等待邮件和读取验证码 |
 | `support/captcha.py` / `support/email_flow.py` | 插入已知答案的图形验证码，驱动邮箱验证码和找回密码流程 |
@@ -77,16 +78,19 @@ server-tests/
 | `api/test_testcase_archive_upload.py` | ZIP 测试点导入：替换/追加/UTF-8 内容、权限与 HTTP 状态、JSON 接口兼容、ZIP 结构错误、JSON 语法/schema 错误、大小/数量/zip bomb 边界、失败原子性与 staging 清理、multipart 层限额错误信封 |
 | `api/test_testcase_default_limits.py` | 真实上传 32 MiB 字段，验证默认单条测试点上限 |
 | `api/test_testcase_id_string.py` | 测试点 id 字符串契约：列表/详情/创建/JSON 替换/ZIP 追加与替换返回字符串 id；超过 JS 安全整数 `2^53-1` 的 id 无损查询/追加/删除；非法/溢出的 `testcaseId` 返回 `400` + `1000`，合法但不存在（含负数）返回 `404` + `3004` |
-| `api/test_problem_draft_lifecycle.py` | 创建恒为草稿、草稿/待审核/已发布可见性、`mine` 状态筛选、作者状态迁移与权限/校验、`auto-publish` 开/关、管理员任意状态切换与校验、所有写接口仅草稿可操作（题面/删除/测试点/ZIP/判题器）、非草稿只读接口可用 |
+| `api/test_problem_draft_lifecycle.py` | 创建恒为草稿、草稿/待审核/已发布可见性、`mine` 状态筛选、作者状态迁移与权限/校验、`auto-publish` 开/关、管理员任意状态切换与校验、所有写接口仅草稿可操作（题面/删除/测试点/ZIP/判题器，请求体显式传 `problemType`）、非草稿只读接口可用 |
+| `api/test_problem_interactor.py` | `problemType` 必填/校验/详情字段、`GET/PUT /problems/{id}/interactor` 权限/大小/清空/DRAFT 锁、checker/interactor 互斥与类型切换 `409 + 1005`、发布/提交审核 `3007`（测试点校验优先）及标准题回归 |
 | `api/test_problem_status_submission.py` | 各状态提交权限、0 测试点 `3003`、草稿/待审核提交不计 `submit_count`、发布后提交计入、转回草稿后继续提交不计数 |
 | `api/test_submission_rate_limit.py` | 提交最小间隔拒绝及恢复、被拒绝不延长冷却、用户隔离、管理员豁免、校验失败不计数、关闭配置 |
 | `api/test_submission_detail_public.py` | `DRAFT` / `PENDING_REVIEW` 等非 `PUBLISHED` 题目的提交详情对匿名/其他用户公开；所有身份的公开详情和列表省略代码/判题字段由 `api/test_submissions.py` 覆盖 |
-| `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比（含测试点 DTO `id` 与 `testcaseId` 路径参数为 `string` 的 schema 断言），以及静态契约可访问性 |
-| `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release；`PROTOCOL_VERSION` 断言为 7。鉴权失败用例见 `api/test_admin_judge_access.py` |
+| `api/test_openapi.py` | `/v3/api-docs` 与 `openapi/ioj-api-v1.json` 对比（含测试点 DTO `id` 与 `testcaseId` 路径参数为 `string` 的 schema 断言、交互器路径/`problemType` 必填/`hasInteractor` 断言），以及静态契约可访问性 |
+| `judge/test_internal_protocol.py` | WS hello/task、测试用例下载与 SHA-256、逐点进度、结果/ack、旧 token 1005、release；`PROTOCOL_VERSION` 断言为 8。鉴权失败用例见 `api/test_admin_judge_access.py` |
+| `judge/test_interactive_protocol.py` | 协议 v8：bootstrap 无 `checkerEnabled` 且有 `checkerProbeCommands`/`interactorProbeCommands`；标准/交互任务分别携带 `problemType`、`checkerCode`/`interactorCode`；v7 hello 被 `1008` 拒绝 |
 | `judge/test_task_heartbeat.py` | 协议级用例：`hello_ack` 心跳间隔、心跳延长 setup 租约、错误 token 拒绝、首个 `case_progress` 后忽略、setup 上限、畸形心跳、跨任务 token、v6 `hello` 被拒绝 |
 | `judge/test_task_heartbeat_e2e.py` | 真实 Agent：慢测试用例下载（`throttle_proxy` 限速）和慢编译在首个 `case_progress` 前不被误取消 |
 | `judge/test_task_heartbeat_stress.py` | 20 个任务并发发送 setup 心跳，断言无重复下发/错误重排；标记 `judge` / `stress`，假 WS 客户端 |
 | `judge/test_agent_bootstrap.py` | 工具链探测、缺少 Isolate 时拒绝启动（假 Isolate） |
+| `judge/test_interactor_agent_startup.py` | `box-id-count=1` 退出 `78` 且不注册节点；checker/interactor 探针缺失/失败退出 `78`；移除 `checker.enabled`/`interactor.enabled` 后仍执行（e2e/isolate） |
 | `judge/test_claim_concurrency.py` | 20 个并发 WS 连接，确认同一提交不会重复下发、无死锁；标记 `judge` / `slow` / `stress`，由 `stress-tests` 执行 |
 | `judge/test_lease_reaper.py`、`test_pending_queue.py`、`test_queue_recovery.py` | 内存租约回收、队列顺序/去重、server 重启后重排所有 JUDGING 并恢复 PENDING |
 | `judge/test_progress_polling.py` | progress 公开逐点结果、纯内存过滤、completed 按配置清理（测试 server 为 1 秒保留/100 毫秒清理，生产默认见部署文档）、去重、100 个 id 上限 |
@@ -97,6 +101,12 @@ server-tests/
 | `api/test_admin_judge_access.py` | key 生命周期、WS 握手 401、key 禁用关闭连接、节点注册/离线 |
 | `judge/test_output_comparator.py` | 逐行 token 比较；AC/WA message；首个期望 token；所有调用方看到相同消息；多条 AC case 都有 message |
 | `judge/test_program_checker.py` | checker 的 AC/WA/PE 消息取 stdout；AC 空输出为 `null`；PE 空输出为 `Presentation Error`；WA 只用 stdout；超长消息截断；编译/超时错误 |
+| `judge/test_interactor_verdicts_e2e.py` | 交互题 AC/WA/PE 与消息规则、1024 字符截断、stderr 隔离、WA 优先于选手后续崩溃/TLE、交互器 AC 要求选手正常退出（RE 固定文案）、选手 stderr 泄漏回归、多测试点 fail-fast |
+| `judge/test_interactor_errors_e2e.py` | 交互器编译失败无 cases、非法退出码 stderr 诊断（stdout 不用于故障）、崩溃、超时、OOM 均 `CHECKER_ERROR` |
+| `judge/test_interactor_failure_modes_e2e.py` | 交互器不开/只开一个/逆序打开 FIFO、不输出超时、选手忽略 stdio、选手无法读取 `input.txt`/`answer.txt`、失败后清理且 Agent 保持健康 |
+| `judge/test_interactor_player_limits_e2e.py` | 交互题选手 CE/RE（固定文案且无 stderr 泄漏）/TLE/MLE/OLE、多测试点输入/答案读取、C/PYTHON3/JAVA、实时进度 |
+| `judge/test_interactor_output_limits_e2e.py` | 低 `max-output-bytes` 下交互器输出超限 `CHECKER_ERROR`、选手输出超限 `OUTPUT_LIMIT_EXCEEDED` |
+| `judge/test_interactor_cancel_e2e.py` | 租约取消（`max-attempts=1` 判 `SYSTEM_ERROR`、无 cases）与 WS 断线期间清理两个 box、后续任务可用 |
 | `judge/test_token_comparison_concurrency.py` | 并发提交下 token message 隔离；位于 `judge/`，标记 `stress` / `isolate` / `slow` |
 | `stress/test_hot_endpoints.py`、`test_submission_burst.py`、`test_profile_lookup_concurrency.py` | 热点接口并发、提交突发、公开用户资料查询并发 |
 | `stress/test_rate_limits.py` | 图形验证码限流并发：同 IP 10 并发仅 1 个成功且数据库仅 1 条记录，不同 IP 10 并发全部成功 |
@@ -104,6 +114,8 @@ server-tests/
 | `stress/test_public_submission_detail_stress.py` | 60 KB 代码、40 并发 × 5 轮匿名读取提交详情；校验内容、无 5xx，输出 p50/p95 |
 | `stress/test_testcase_archive_upload_stress.py` | ZIP 测试点并发压力：并发追加与并行读取、并发数量上限与混合替换/追加/删除、失败上传清理以及上传与删除题目竞争 |
 | `stress/test_problem_draft_concurrency.py` | 并发草稿提交不计数、发布后并发提交计数准确、已发布题目并发写入全部 `409 + 3006`、并发状态切换与公开读取无 5xx |
+| `stress/test_problem_type_concurrency.py` | 并发类型切换与 checker/interactor 上传保持互斥不变量、清空与类型切换串行化、发布与清空交互器并发永不发布缺交互器的交互题 |
+| `stress/test_interactor_concurrency.py` | 有限 box（并发 4、box 8）下交互题与标准题混合并发提交全部 AC、无死锁、box 全部归还、Agent 保持健康；标记 `stress` / `e2e` / `isolate` |
 
 ## 3. 前置条件
 
@@ -113,8 +125,8 @@ server-tests/
 | Python / uv | 运行测试 | Python 3.12+；`uv` 会按 `uv.lock` 创建虚拟环境 |
 | Docker | 默认启动测试 MySQL | Docker 可用，当前用户能执行 `docker` |
 | MySQL | 数据库 | MySQL 8；外部实例需允许测试账号建库、删库和建表 |
-| Isolate | `e2e` / `isolate` 用例 | 真实 Isolate，当前验证版本 2.7；安装见 [Isolate 沙箱运维](06-isolate.md) |
-| 编译工具 | `e2e` 用例 | `g++`、`gcc`、`javac` / `java`、`python3` |
+| Isolate | `e2e` / `isolate` 用例 | 真实 Isolate，当前验证版本 2.7；交互题 e2e 验证双 box/FIFO，Agent 默认 `box-id-count=2`（至少 2），安装见 [Isolate 沙箱运维](06-isolate.md) |
+| 编译工具 | `e2e` 用例 | `g++`（默认 checker/interactor 探针也需要）、`gcc`、`javac` / `java`、`python3` |
 | 操作系统 | 完整套件 | Linux；CI 使用 Ubuntu 24.04 |
 
 带 `e2e` / `isolate` 标记的用例在 Isolate 缺失或不可执行时会失败，不会自动跳过。`judge/test_agent_bootstrap.py` 使用假 Isolate 验证启动失败路径，属于 `judge` 用例，不需要真实沙箱。
@@ -197,6 +209,7 @@ uv run pytest -m 'not e2e and not stress'
 
 - 运行 `e2e` / `isolate` 用例前，按 [Isolate 沙箱运维](06-isolate.md) 安装 Isolate，并确认 `isolate --check-config` 通过。
 - 需要固定 Isolate 路径时设置 `IOJ_TEST_ISOLATE_BINARY`（默认值见 §4.1）。
+- 交互题 e2e 需要 Agent 至少有 2 个 box（受跟踪默认 `box-id-count=2`）；测试 Agent 夹具默认 `checker: {}`/`interactor: {}` 并使用主服务器下发的两组探针，输出上限/取消/并发用例会通过 `AgentOptions.box_id_start` / `box_id_count` 指定独立 box 区间（如 `301/2`、`401/2`、`501/8`）。
 - 测试辅助 `support/agent.py` 在启动测试 Agent 子进程前会把 `PATH` 重写为 `JAVA_HOME/bin`、`/usr/local/bin`、`/usr/bin` 和 `/bin`，避免 uv 创建的 Python 路径进入 Isolate；需要额外目录时用 `IOJ_TEST_AGENT_PATH` 覆盖，格式为冒号分隔的路径列表。沙箱内部 `PATH` 由 `IsolateSandbox` 固定为 `/usr/bin:/bin`。
 - Isolate 只挂载允许的宿主目录；`g++`、`gcc`、`python3`、`javac`、`java` 不在上述系统目录时，先修正路径或 `IOJ_TEST_AGENT_PATH`，否则 e2e 会在编译或探测阶段失败。
 
@@ -232,7 +245,7 @@ uv run pytest -m 'not e2e and not stress'
 
 `support/server.py` 生成的测试 YAML 默认设置 `ioj.captcha.rate-limit.enabled=false`，关闭图形验证码限流，避免 `auth_server` 等 session 级共享 server 跨测试累积内存限流状态；需要使用图形验证码限流的场景通过 `ServerOptions.extra_yaml` 覆盖 `ioj.captcha.rate-limit`（如 `captcha_limit_server`）。生产默认配置以部署文档 §3.1 为准。
 
-`support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、WS 连接/重连/ack 超时和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、缓存目录、`server_url` 和额外 YAML / 环境变量；`server_url` 不传时使用 `server.base_url`，慢下载 e2e 会把它指向 `ThrottleProxy.base_url`。
+`support/agent.py` 的 `Agent` 启动 `judge-agent` jar，写入 `agent.yaml`（server URL、judge key、node id、并发、WS 连接/重连/ack 超时和 Isolate 路径），然后等待节点出现在 `GET /api/v1/admin/judge-nodes` 中。`AgentOptions` 可以覆盖 `node_id`、并发、Isolate 路径、`box_id_start`、`box_id_count`、缓存目录、`server_url` 和额外 YAML / 环境变量；`server_url` 不传时使用 `server.base_url`，慢下载 e2e 会把它指向 `ThrottleProxy.base_url`。服务器测试 YAML 默认配置 `checker.probe-commands` 与 `interactor.probe-commands` 均为 `["g++ --version"]`。
 
 心跳测试不依赖新的 session fixture；`test_task_heartbeat*.py` 在用例内通过 `server_factory` 创建专用 server，以便单独设置租约、心跳和 setup 上限参数。
 
@@ -297,7 +310,7 @@ uv run pytest -m 'not e2e and not stress'
 | `slow` | 耗时明显较长 | 不单独增加依赖 |
 | `mysql` | 保留标记，当前用例未使用 | MySQL |
 
-`stress` 标记不绑定目录：`judge/test_token_comparison_concurrency.py` 位于 `judge/`，使用 `stress` / `isolate` / `slow`，需要真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 位于 `judge/`，使用 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 使用 `judge` / `slow` / `stress`，使用 `stress_server`，不需要 Isolate。
+`stress` 标记不绑定目录：`judge/test_token_comparison_concurrency.py` 位于 `judge/`，使用 `stress` / `isolate` / `slow`，需要真实 Agent 和 Isolate；`stress/test_interactor_concurrency.py` 位于 `stress/`，使用 `stress` / `e2e` / `isolate`，也需要真实 Agent 和 Isolate；`judge/test_task_heartbeat_stress.py` 位于 `judge/`，使用 `judge` / `stress`，只使用假 WS 客户端；`judge/test_claim_concurrency.py` 和 `judge/test_result_delete_race.py` 使用 `judge` / `slow` / `stress`，使用 `stress_server`，不需要 Isolate。
 
 以下筛选命令在 `server-tests` 目录执行：
 
@@ -371,7 +384,7 @@ uv run pytest -m 'not e2e and not stress'
 | `e2e` | 下载 jar，执行 `uv run pytest -m e2e` |
 | `stress` | 下载 jar，执行 `uv run pytest -m stress` |
 
-三个测试 job 都运行在 `ubuntu-24.04`，使用 Temurin JDK 21、uv、Docker 和仓库内的 `install-isolate` action；测试前执行 `uv sync --frozen`，并用 `sg isolate -c` 运行 pytest、以 `--junitxml=reports/<job>.xml` 输出报告。三个 job 都会执行 `install-isolate`，其中 `api` job 不需要真实 Isolate，`e2e` job 需要；`stress` job 中 `judge/test_token_comparison_concurrency.py` 标记 `stress`/`isolate` 并启动真实 Agent/Isolate，其余 stress 用例不需要真实 Isolate。`api`、`e2e`、`stress` 在 `build` 之后并行执行；测试报告写入 `server-tests/reports/`，日志目录 `.artifacts/` 和报告会以 `if: always()` 上传为 artifact。
+三个测试 job 都运行在 `ubuntu-24.04`，使用 Temurin JDK 21、uv、Docker 和仓库内的 `install-isolate` action；测试前执行 `uv sync --frozen`，并用 `sg isolate -c` 运行 pytest、以 `--junitxml=reports/<job>.xml` 输出报告。三个 job 都会执行 `install-isolate`，其中 `api` job 不需要真实 Isolate，`e2e` job 需要；`stress` job 中 `judge/test_token_comparison_concurrency.py`（`stress`/`isolate`）与 `stress/test_interactor_concurrency.py`（`stress`/`e2e`/`isolate`）启动真实 Agent/Isolate，其余 stress 用例不需要真实 Isolate。`api`、`e2e`、`stress` 在 `build` 之后并行执行；测试报告写入 `server-tests/reports/`，日志目录 `.artifacts/` 和报告会以 `if: always()` 上传为 artifact。
 
 `deploy-server.yml` 和 `deploy-judge.yml` 都在 `main` 分支相关路径变化或手动触发时运行，先通过 `workflow_call` 调用 `backend-tests.yml`；`deploy` job 使用 `needs: test`，只有 `api`、`e2e`、`stress` 全部通过才会在部署机构建并部署（server 或 judge-agent）；工作流会跳过落后于最新 main 的 commit，健康检查失败且存在 `.bak` 时恢复上一版 jar。PR 和手动运行 `backend-tests.yml` 只跑测试，不部署。部署步骤和 Secrets 见 [部署与运维 §9.1](04-deployment.md#91-ci-部署)。
 
@@ -468,7 +481,7 @@ uv run pytest api/test_openapi.py -q
 ## 10. 维护约定
 
 - 测试目录、依赖、fixture、标记、环境变量或 CI 测试流程变化时，同步更新本文档。
-- 修改 `ProtocolVersion.CURRENT` 或 WS 消息类型时，同步更新 `server-tests/support/settings.py` 的 `PROTOCOL_VERSION`、`judge/test_internal_protocol.py` 的版本断言、`docs/api/judge/` 和部署升级说明。
+- 修改 `ProtocolVersion.CURRENT` 或 WS 消息类型时，同步更新 `server-tests/support/settings.py` 的 `PROTOCOL_VERSION`、`judge/test_internal_protocol.py` 的版本断言、`judge/test_interactive_protocol.py` 的 v8 协议/旧版本拒绝断言、`docs/api/judge/`、`docs/server/11-interactive.md` 和部署升级说明。
 - 修改 `pyproject.toml` 依赖后在 `server-tests` 目录运行 `uv lock` 并提交 `uv.lock`；CI 使用 `uv sync --frozen`，锁文件不一致会失败。
 - 测试专用环境变量以本文档为准；部署和运行时环境变量见 [部署与运维](04-deployment.md)，不要在两处重复维护默认值。
 - `schema.sql` / `seed.sql` 变化时，除了更新 [数据库设计](02-database.md)，还要跑一遍 API/judge 用例，因为测试会在真实 MySQL 8 上执行它们。

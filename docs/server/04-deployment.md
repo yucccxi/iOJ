@@ -11,8 +11,8 @@
 | JDK | 21 | 主服务器和 Agent 都运行 Java 21 |
 | MySQL | 8.0+ | 主服务器使用；必须支持 `FOR UPDATE`、`utf8mb4` |
 | Maven | 3.9+（或用仓库自带 `./mvnw`） | 构建 |
-| 判题工具链 | `g++`（C++17）、`gcc`（C11）、`python3` | **仅判题机**按需要的语言安装 |
-| 判题沙箱 | Isolate | **仅判题机，必需**：`isolate.service` 运行中，Agent 用户可执行 `/usr/bin/isolate`；Agent 没有无沙箱回退 |
+| 判题工具链 | `g++`（C++17）、`gcc`（C11）、`python3` | **仅判题机**按需要的语言安装；默认 checker/interactor 探针均执行 `g++ --version`，因此默认还需要 `g++`（除非调整探针配置） |
+| 判题沙箱 | Isolate | **仅判题机，必需**：`isolate.service` 运行中，Agent 用户可执行 `/usr/bin/isolate`；Agent 没有无沙箱回退；`box-id-count` 默认 `2`、必须 `>= 2`（不足启动退出 `78`） |
 | 主服务器磁盘 | 持久化磁盘 | testcase 文件仓库默认 `./data/testcases`；ZIP 上传临时文件（默认单次最多 1 GiB）、staging 和替换期间旧 bundle 共存需要额外磁盘；生产建议使用独立分区/磁盘并纳入备份 |
 | 系统 | Linux | 主服务器可用 Linux；判题机依赖 cgroup v2、`/bin/bash` |
 
@@ -56,7 +56,7 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 
 ### 3.1 主服务器环境变量
 
-主服务器的判题配置分为 `ioj.judge.dispatch.*`、`ioj.judge.ws.*`、`ioj.judge.languages.*` 和 `ioj.judge.checker.enabled` / `probe-commands`。主服务器没有引擎、沙箱、编译超时或 checker 运行限制配置。
+主服务器的判题配置分为 `ioj.judge.dispatch.*`、`ioj.judge.ws.*`、`ioj.judge.languages.*`、`ioj.judge.checker.probe-commands` 和 `ioj.judge.interactor.probe-commands`。主服务器没有引擎、沙箱、编译超时或 checker/interactor 运行限制配置；checker 与 interactor 均无 `enabled` 开关，两组探针默认均为 `["g++ --version"]`，作为 YAML/Spring 配置键配置（不是 `IOJ_JUDGE_CHECKER_ENABLED` 之类的环境变量占位符）。
 
 | 环境变量 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -94,7 +94,6 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_JUDGE_WS_SEND_BUFFER_BYTES` | integer | 否 | `4194304` | 出站 WS 缓冲区上限 |
 | `IOJ_JUDGE_WS_SEND_TIME_LIMIT_MS` | integer | 否 | `10000` | 单次出站发送的最长阻塞时间 |
 | `IOJ_JUDGE_WS_HELLO_TIMEOUT_MS` | integer | 否 | `5000` | 连接建立后等待 `hello` 的时间 |
-| `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | 主服务器是否在 bootstrap 中声明 checker 可用并下发 checker 探针命令；**不控制远程 Agent 是否执行 checker** |
 | `IOJ_MAIL_HOST` / `IOJ_MAIL_PORT` | string / integer | 启用邮箱验证时是 | `smtp.localhost.invalid` / `25` | SMTP 服务器；默认值来自受跟踪配置，生产环境必须覆盖 |
 | `IOJ_MAIL_USERNAME` / `IOJ_MAIL_PASSWORD` | string | 视 SMTP 服务而定 | 空 | SMTP 认证信息 |
 | `IOJ_MAIL_SMTP_AUTH` / `IOJ_MAIL_SSL` / `IOJ_MAIL_STARTTLS` | boolean | 否 | `false` / `false` / `false` | 加密与认证开关：465 用 SSL，587 用 STARTTLS |
@@ -155,28 +154,30 @@ mysql -uioj -p ioj < server/src/main/resources/db/seed.sql   # admin / admin1234
 | `IOJ_TESTCASE_CACHE_DIR` | string | 否 | `./cache/testcases` | 缓存根目录，测试用例保存为 `{problemId}/{testcaseId}.zip`；相对路径按 Agent 工作目录解析，生产建议指向持久化磁盘 |
 | `IOJ_TESTCASE_CACHE_MAX_BYTES` | integer | 否 | `2147483648` | 缓存 ZIP 总量上限（2 GiB）；`0` 或负数表示不限制；当前题目的 ZIP 不会被本次淘汰删除 |
 | `IOJ_ISOLATE_BINARY` | string | 否 | `/usr/bin/isolate` | Isolate 可执行文件路径 |
-| `IOJ_ISOLATE_BOX_ID_START` / `IOJ_ISOLATE_BOX_ID_COUNT` | integer | 否 | `1` / `1` | Agent 本机 box 编号区间；`count` 必须不小于 Agent 并发数 |
-| `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | **Agent 本地实际执行 checker 的开关**；`false` 时带 checker 的题目返回 `CHECKER_ERROR` |
+| `IOJ_ISOLATE_BOX_ID_START` / `IOJ_ISOLATE_BOX_ID_COUNT` | integer | 否 | `1` / `2` | Agent 本机 box 编号区间；`count` 必须 `>= 2`（不足启动退出 `78`），普通题占 1 个、交互题每测试点原子占 2 个；并发部署建议 `>= 2 * concurrency`。旧的 `IOJ_JUDGE_CHECKER_ENABLED`/`ioj.judge.checker.enabled`/`interactor.enabled` 已移除，旧配置不再生效 |
 
 Agent 的语言列表和语言命令不来自本地配置：启动时从主服务器拉取 `requiredLanguages`、`languages` 和 `probeCommands`，全部探测通过后才建立 WS 并发送 `hello`。
 
 生产环境建议把 `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘（例如 `/var/lib/ioj-agent/cache`），不要使用容器临时层或默认的相对目录；缓存布局、LRU 和权限见 [判题 Agent 部署与运维 §5](07-judge-agent.md#5-配置来源)。
 
-Agent 的 YAML 顶层判题参数是 `ioj.judge.max-output-bytes`、`ioj.judge.max-compile-output-bytes`、`ioj.judge.isolate.*` 和 `ioj.judge.checker.*`。判题器编译超时只由 `ioj.judge.checker.compile-timeout-ms` 配置，Agent 没有外层编译超时参数。
+Agent 的 YAML 顶层判题参数是 `ioj.judge.max-output-bytes`、`ioj.judge.max-compile-output-bytes`、`ioj.judge.isolate.*`、`ioj.judge.checker.*` 和 `ioj.judge.interactor.*`。判题器/交互器编译超时分别由 `ioj.judge.checker.compile-timeout-ms` / `ioj.judge.interactor.compile-timeout-ms` 配置，Agent 没有外层编译超时参数；两套配置均无 `enabled` 开关。`ioj.judge.isolate.box-id-count` 默认 `2`，必须 `>=2`（`<2` 时 Agent 启动退出 `78`，不请求 `/config`、不建立 WS/不注册节点）。
 
-### 3.3 判题器配置归属
+### 3.3 判题器与交互器配置归属
 
-判题器配置分属两个进程，不得只改主服务器：
+判题器/交互器配置分属两个进程，不得只改主服务器：
 
 | 进程 | 配置项 | 类型 | 必填 | 默认值 | 作用 |
 | --- | --- | --- | --- | --- | --- |
-| 主服务器 | `IOJ_JUDGE_CHECKER_ENABLED` | boolean | 否 | `true` | 决定 bootstrap 中的 `checkerEnabled` 是否置位和是否下发探针命令；**不阻止远程 Agent 执行 checker** |
-| Agent | `ioj.judge.checker.enabled`（YAML） | boolean | 否 | `true` | Agent 实际是否执行题目自带的 checker |
+| 主服务器 | `ioj.judge.checker.probe-commands` | string[] | 否 | `["g++ --version"]` | bootstrap 下发的 checker 探针命令；无 `enabled` 开关 |
+| 主服务器 | `ioj.judge.interactor.probe-commands` | string[] | 否 | `["g++ --version"]` | bootstrap 下发的 interactor 探针命令；无 `enabled` 开关 |
 | Agent | `ioj.judge.checker.time-limit-ms` / `memory-limit-mb` | integer | 否 | `2000` / `512` | Agent 执行 checker 时的 CPU / 内存限制 |
 | Agent | `ioj.judge.checker.compile-timeout-ms` / `compile-memory-mb` | integer | 否 | `30000` / `512` | Agent 编译 checker 时的 CPU / 内存限制；墙钟为 CPU 秒向上取整 + 3 |
 | Agent | `ioj.judge.checker.source-file` / `compile-command` / `message-limit-bytes` | string / integer | 否 | `checker.cpp` / `g++ -O2 -std=c++17 -pipe -o checker checker.cpp` / `1024` | Agent 编译 checker 的文件名、命令和消息上限 |
+| Agent | `ioj.judge.interactor.time-limit-ms` / `memory-limit-mb` | integer | 否 | `2000` / `512` | Agent 执行 interactor 时的 CPU / 内存限制 |
+| Agent | `ioj.judge.interactor.compile-timeout-ms` / `compile-memory-mb` | integer | 否 | `30000` / `512` | Agent 编译 interactor 时的 CPU / 内存限制；墙钟为 CPU 秒向上取整 + 3 |
+| Agent | `ioj.judge.interactor.source-file` / `compile-command` / `message-limit-bytes` | string / integer | 否 | `interactor.cpp` / `g++ -O2 -std=c++17 -pipe -o interactor interactor.cpp` / `1024` | Agent 编译 interactor 的文件名、命令和消息上限 |
 
-> 结论：远程判题的 checker 开关和限制以 **Agent 本地 YAML** 为准。只改主服务器的 `IOJ_JUDGE_CHECKER_ENABLED` 不会阻止或限制远程 Agent 执行 checker；必须同时配置每台 Agent。
+> 结论：远程判题的 checker/interactor 运行限制以 **Agent 本地 YAML**（`ioj.judge.checker.*` / `ioj.judge.interactor.*`）为准；两类程序始终支持，均已移除 `enabled` 开关及 `IOJ_JUDGE_CHECKER_ENABLED`。主服务器只下发源码和两组探针命令；checker 或 interactor 探针缺失/失败时 Agent 启动退出 `78`，必须同时配置每台 Agent。
 
 ### 3.4 SMTP 与发件配置
 
@@ -359,7 +360,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ioj-judge-agent
 sudo journalctl -u ioj-judge-agent -f
 ```
 
-Agent 启动时会先拉取 `/internal/judge/config`，按主服务器的 `requiredLanguages` 逐项探测工具链；缺少任意一种语言会以退出码 `78` 拒绝启动，不会建立 WS 或接收任务。安装对应工具包后重启即可。
+Agent 启动时会在请求 `/internal/judge/config` 之前先校验 `ioj.judge.isolate.box-id-count >= 2`，不足直接以退出码 `78` 拒绝启动（不请求配置、不建立 WS、不注册节点）；随后拉取配置，按主服务器的 `requiredLanguages` 逐项探测语言工具链，并始终探测 `checkerProbeCommands` 与 `interactorProbeCommands`（默认 `g++ --version`）及 Isolate；缺任意语言或任一探针失败都会以退出码 `78` 拒绝启动。安装对应工具包或调整探针配置后重启即可。
 
 - 一个 Agent 进程使用一个 key 和一个 `nodeId`
 - 同一台机器跑多个 Agent 时，给每个进程分配不同的 `IOJ_ISOLATE_BOX_ID_START` / `IOJ_ISOLATE_BOX_ID_COUNT`
@@ -448,7 +449,7 @@ flowchart LR
 - 主服务器只负责任务调度和结果落库，不加载 Isolate，也不执行用户代码。
 - 主服务器的 WS session、内存租约、pending queue、普通用户提交限流状态、图形验证码申请限流状态和 ZIP 导入解析并发信号量都保存在主服务器进程内存中；两类限流状态重启清零，重启后由启动恢复重排任务并重建队列。运行约束见 [架构设计 §5](01-architecture.md#5-判题流程分布式异步)。
 - Agent 不需要对外开放端口，只需要能出站访问主服务器的 HTTP 与 WS。
-- 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠。
+- 同一台机器多个 Agent 的 `box-id-start` / `box-id-count` 不得重叠；每个 Agent 的 `box-id-count` 至少为 2（默认 2），普通题占 1 个 box、交互题每个测试点占 2 个，并发场景建议 `box-id-count >= 2 * concurrency`。
 - 任务租约由主服务器的内存版 `JudgeLeaseReaper` 回收；首个 `case_progress` 前 Agent 可发 `task_heartbeat` 延长 setup 租约（受 `setup-max-ms` 上限约束），之后由 `case_progress` 的进度租约接管。WS 断线/连接层心跳超时会立即重排该连接的任务，不等租约到期。
 - 重启时启动恢复会重排**所有** `JUDGING`（内存租约和 WS 连接已丢失），并重建 `PENDING` 队列。
 - 运行时直接执行 SQL 插入 `PENDING` 会在下一个 30 秒对账周期进入内存队列，不需要重启 server。
@@ -498,7 +499,7 @@ testcase 目录建议使用独立持久化磁盘，权限仅允许运行 server 
 
 ## 9. 升级与回滚
 
-> 本版本将 `problems.status` 枚举缩减为 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`（移除 `HIDDEN`），`schema.sql` 中该列默认值改为 `DRAFT`。升级已有数据库前，需确认存量 `HIDDEN` 题目已转换为 `DRAFT`（已有库不会由 `schema.sql` 自动修改）；新库直接用 `schema.sql` 初始化即可。升级前先备份数据库和当前 jar：
+> 本版本将 `problems.status` 枚举缩减为 `DRAFT` / `PENDING_REVIEW` / `PUBLISHED`（移除 `HIDDEN`），`schema.sql` 中该列默认值改为 `DRAFT`；同时 `problems` 表新增 `problem_type VARCHAR(16) NOT NULL DEFAULT 'STANDARD'` 和 `interactor_code MEDIUMTEXT NULL` 两列。升级已有数据库前，需确认存量 `HIDDEN` 题目已转换为 `DRAFT`，并确保已有库已补上 `problem_type`/`interactor_code` 两列（`schema.sql` 不用于修改已有库；按 `docs/spec/01-directory.md` 仓库文档不维护完整迁移脚本，但升级前必须完成这两项数据库前置变更，既有行默认视为 `STANDARD`，旧 server 可忽略新列）。新库直接用 `schema.sql` 初始化即可。升级前先备份数据库和当前 jar：
 
 ```bash
 mysqldump -uioj -p'<db-password>' --single-transaction --routines --triggers ioj \
@@ -516,7 +517,8 @@ sudo systemctl stop ioj
 sudo cp server/target/server-0.0.1-SNAPSHOT.jar /opt/ioj/server.jar
 sudo systemctl start ioj
 
-# 判题机（v7 不兼容 v6：需在维护窗口升级所有 Agent；旧 Agent 启动会退出 78）
+# 判题机（v8 不兼容 v7：需在维护窗口升级所有 Agent；旧 Agent 启动会退出 78）
+# 升级前同步配置：box-id-count >= 2（并发建议 >= 2*concurrency），移除 IOJ_JUDGE_CHECKER_ENABLED/checker.enabled
 ./mvnw -B -pl judge-agent -am clean package
 sudo systemctl stop ioj-judge-agent
 sudo cp judge-agent/target/judge-agent-0.0.1-SNAPSHOT.jar /opt/ioj-agent/judge-agent.jar
@@ -540,11 +542,16 @@ sudo chown -R ioj:ioj /var/lib/ioj/testcases
 sudo systemctl start ioj ioj-judge-agent
 ```
 
-> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。v7 不兼容 v6：升级方案必须是维护窗口内同时升级 server 和所有 Agent，或先停掉所有旧 Agent，再升级 server 并逐台启动 v7 Agent。
+> 恢复数据库会覆盖升级后产生的数据；只有在确认数据可以丢弃或已另行备份时才能执行。v8 不兼容 v7：升级方案必须是维护窗口内同时升级 server 和所有 Agent，或先停掉所有旧 Agent，再升级 server 并逐台启动 v8 Agent。
 >
 > 新启动/重启的旧 Agent 会在 `/config` 校验时发现版本不匹配，以退出码 `78` 拒绝启动；已运行的旧 Agent 不会重新拉 `/config`，它会在 WS `hello` 阶段被 `1008` 关闭（reason 为“协议版本不匹配，请升级判题 Agent”），按退避重连且不能领取任务。排障先看 `ProtocolVersion` 和发布说明。
 >
-> 当前协议版本为 `7`。v6 删除 HTTP claim/task heartbeat/result/release 并新增 `/internal/judge/ws`；v7 在 WS 控制面上增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，任务租约和逐点进度仍在主服务器内存。`lease_expires_at`/`idx_submissions_lease` 暂时保留但代码不使用，不需要执行删除迁移。回滚必须同时回滚主服务器和所有 Agent 到 v6；只回滚 server 会让 v7 Agent 在 `/config`（重启时）或 WS `hello`（已运行时）因协议不匹配被拒绝。
+> 当前协议版本为 `8`。v6 删除 HTTP claim/task heartbeat/result/release 并新增 `/internal/judge/ws`；v7 在 WS 控制面上增加 setup 阶段 `task_heartbeat` 和 `hello_ack.taskHeartbeatIntervalMs`，任务租约和逐点进度仍在主服务器内存；v8 增加 `JudgeTask.problemType`/`interactorCode`，bootstrap 移除 `checkerEnabled` 并新增 `interactorProbeCommands`，server 与所有 Agent 必须同时升级。`lease_expires_at`/`idx_submissions_lease` 暂时保留但代码不使用，不需要执行删除迁移。回滚必须同时回滚主服务器和所有 Agent 到同一旧协议版本（v7 或更早）；只回滚 server 会让 v8 Agent 在 `/config`（重启时）或 WS `hello`（已运行时）因协议不匹配被拒绝。
+>
+> **本次 v8 配置与客户端升级前置条件**：
+> - 所有 Agent 的 `ioj.judge.isolate.box-id-count`（`IOJ_ISOLATE_BOX_ID_COUNT`）必须 `>= 2`，并发场景建议 `>= 2 * concurrency`；小于 2 的 Agent 会以退出码 `78` 拒绝启动。
+> - 移除已废弃的 `IOJ_JUDGE_CHECKER_ENABLED`、`ioj.judge.checker.enabled`、`interactor.enabled` 设置；主服务器与 Agent 的 checker/interactor 探针默认均为 `g++ --version`，需确保判题机装有相应编译器或同步调整探针配置。
+> - `POST/PUT /api/v1/problems` 新增必填 `problemType`（`STANDARD` / `INTERACTIVE`），题目详情新增 `problemType`/`hasInteractor`，新增 `GET/PUT /api/v1/problems/{id}/interactor` 与错误码 `3007`。旧前端不传 `problemType` 会得到 `400 + 1001`，需同步发布前端更新（建议前端更新先于或与后端同窗口上线，后端上线前避免旧前端写题目）；前端需重新生成 OpenAPI 类型并适配交互器与 `409 + 1005` 互斥规则。
 
 ### 9.1 CI 部署
 
@@ -567,18 +574,20 @@ sudo systemctl start ioj ioj-judge-agent
 - [ ] 数据库密码已替换，MySQL 只监听内网/本机
 - [ ] 管理员密码已从 `admin123456` 改掉
 - [ ] `IOJ_PROBLEM_AUTO_PUBLISH` 按开放程度设置（仅影响作者提交草稿审核的结果，创建题目始终为 `DRAFT`）
-- [ ] 已有数据库升级时，存量 `HIDDEN` 题目已按运维流程转为 `DRAFT`（新库无需处理）
+- [ ] 已有数据库升级时，存量 `HIDDEN` 题目已按运维流程转为 `DRAFT`，且已有库已补上 `problems.problem_type`、`problems.interactor_code` 两列（新库无需处理）
 - [ ] 主服务器未配置本地判题，仅负责调度；至少有一个 Agent 在线
+- [ ] Agent 的 `box-id-count >= 2`（并发建议 `>=2*concurrency`），且已移除 `IOJ_JUDGE_CHECKER_ENABLED`/`checker.enabled`/`interactor.enabled`；判题机已安装 checker/interactor 默认探针所需的 `g++`（或已调整探针配置）
 - [ ] 已在 `/api/v1/admin/judge-keys` 为每台判题机创建独立 key，旧 key 已禁用
 - [ ] 判题机已安装 Isolate，`isolate.service` 为 active，运行用户能执行 `isolate --version`，`isolate --check-config` 通过
 - [ ] Agent 配置的 `IOJ_JUDGE_SERVER_URL` 使用内网地址；公网 Nginx 未暴露 `/internal/judge/**` 或 `/internal/judge/ws`；内网代理已配置 WebSocket upgrade 和足够的 `proxy_read_timeout`
-- [ ] 主服务器与所有 Agent 的 `ProtocolVersion.CURRENT` 一致（当前 `7`）；v7 不支持 v6 Agent 混跑，升级/回滚在维护窗口内同时处理
+- [ ] 主服务器与所有 Agent 的 `ProtocolVersion.CURRENT` 一致（当前 `8`）；v8 不支持 v7/v6 Agent 混跑，升级/回滚在维护窗口内同时处理
+- [ ] 前端已同步本次破坏性契约：`POST/PUT /problems` 必填 `problemType`，题目详情包含 `problemType`/`hasInteractor`，并使用新的交互器接口与错误码 `3007`/`409 + 1005` 规则
 - [ ] Agent 配置的 key 只出现在权限 `0640`（属主 `root`、属组为运行服务组）的环境文件中，没有写进仓库
 - [ ] `IOJ_TESTCASE_ROOT` 指向持久化磁盘，目录属主为运行 server 的用户且权限为 `0700`；数据库和 testcase 目录都已纳入备份
 - [ ] `IOJ_PROBLEM_MAX_TESTCASE_BYTES`（默认 32 MiB）、`IOJ_PROBLEM_MAX_TESTCASE_ARCHIVE_BYTES`（默认 1 GiB）、`IOJ_PROBLEM_MAX_TESTCASE_JSON_BYTES`（默认 1 GiB）和 `IOJ_PROBLEM_MAX_TESTCASE_IMPORT_CONCURRENCY`（默认 2）符合预期；调大 ZIP 上限时已同步调整 Spring multipart 和 Nginx
 - [ ] 上传临时目录和 `${IOJ_TESTCASE_ROOT}`（含 `.staging`）磁盘空间充足；JVM 堆大小已按测试数据导入上限与并发评估
 - [ ] `IOJ_TESTCASE_CACHE_DIR` 指向持久化磁盘，目录属主为运行 Agent 的用户且权限为 `0700`；`IOJ_TESTCASE_CACHE_MAX_BYTES` 符合磁盘容量
-- [ ] 同一台机器多个 Agent 的 `box-id-start/count` 已分段
+- [ ] 同一台机器多个 Agent 的 `box-id-start/count` 已分段，且每个 Agent 的 `count >= 2`（并发部署按 `>= 2 * concurrency` 评估）
 - [ ] Nginx 已开启 HTTPS；`client_max_body_size` 覆盖测试数据 ZIP 上限加 multipart 开销（默认至少 `1100m`），代理超时足够大文件上传与解析
 - [ ] 备份任务已配置并验证过一次恢复
 - [ ] SMTP 已配置并实测过一封验证码邮件（`IOJ_MAIL_HOST` / `IOJ_MAIL_FROM` 必填，凭据不得写入受版本控制的文件）

@@ -9,6 +9,7 @@
 ```text
 iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / judge-agent / server
 ├── judge-protocol/          # 主服务器与判题 Agent 共用
+│   ├── ProblemType
 │   ├── SubmissionStatus
 │   ├── Language
 │   ├── JudgeTask / JudgeTestcaseRef / JudgeLanguageConfig
@@ -22,12 +23,12 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 ├── judge-core/              # 判题执行核心
 │   ├── JudgeContext / JudgeSubmission / JudgeProblem / JudgeTestcase
 │   ├── JudgeOutcome / OutputComparator / LanguageCommands
-│   ├── config               JudgeProperties / LanguageConfig / Isolate / Checker
+│   ├── config               JudgeProperties / LanguageConfig / Isolate / Checker / Interactor
 │   ├── sandbox              Sandbox（接口）/ IsolateSandbox / SandboxCommand / SandboxResult
-│   │                        SandboxFiles / Limits / Commands / IsolateMeta / StreamCollector
+│   │                        InteractiveCommand / InteractiveResult / SandboxFiles / Limits / Commands / IsolateMeta / StreamCollector
 │   ├── answer               AnswerChecker（接口）/ TextAnswerChecker / ProgramAnswerChecker
-│   │                        DisabledAnswerChecker / AnswerCheckerFactory
-│   └── engine               JudgeEngine（接口）/ IsolateJudgeEngine
+│   │                        ProgramMessages / AnswerCheckerFactory
+│   └── engine               JudgeEngine（接口）/ IsolateJudgeEngine（含交互题分支）
 ├── judge-agent/             # 独立判题进程
 │   ├── AgentRunner / AgentBootstrap / DefaultAgentBootstrap / AgentTaskMapper / AgentProperties
 │   ├── JudgeAgentWebSocketClient / JudgeAgentEvent
@@ -57,7 +58,7 @@ iOJ/                         # 父 POM，聚合 judge-protocol / judge-core / ju
 
 `server` 只依赖 `judge-protocol`，不依赖 `judge-core`；`judge-core` 的 `JudgeProperties` 是 Agent/Core 的执行配置。`server-tests` 是独立的 Python 测试工程，不参与 Maven 构建。
 
-> v7 的 Agent 本地任务状态以 `claimToken` 为作用域：`AgentRunner` 的 `runningTasks` 用 token 作为 key，收到 `task_cancelled` 只取消匹配 token 的 `RunningTask`；同一 submission 的新 claim 不受旧 claim 取消状态影响。`TestcaseCache` / `HttpJudgeAgentClient` 在下载过程中检查取消并抛 `TaskCancelledException`，`execute` 捕获后不发送 release、不回报结果；HTTP 409/测试用例哈希变化仍走 `TestcaseChangedException` 并发送 `task_release`。
+> v7 引入并被当前 v8 沿用的 Agent 本地任务状态以 `claimToken` 为作用域：`AgentRunner` 的 `runningTasks` 用 token 作为 key，收到 `task_cancelled` 只取消匹配 token 的 `RunningTask`；同一 submission 的新 claim 不受旧 claim 取消状态影响。`TestcaseCache` / `HttpJudgeAgentClient` 在下载过程中检查取消并抛 `TaskCancelledException`，`execute` 捕获后不发送 release、不回报结果；HTTP 409/测试用例哈希变化仍走 `TestcaseChangedException` 并发送 `task_release`。v8 交互题执行期间轮询 `cancelled`（及线程中断），取消时终止双方进程、唤醒阻塞 FIFO open、关闭 NIO 通道/管道并在 `finally` 清理两个 box、FIFO 与临时目录。
 
 分层职责：
 
@@ -153,13 +154,13 @@ ioj:
 见 `03-judge.md` 的「判题执行位置与引擎」与 §2.1「代码分层」。要点：
 
 - 当前只有 `IsolateJudgeEngine` 一个引擎，固定驱动 `IsolateSandbox`；没有按配置切换引擎的机制。
-- 优先只写一个 `Sandbox` 实现（`me.iynotuo.judge.core.sandbox` 包）：把"起进程、加限额、读回输出"做完，然后在 `IsolateJudgeEngine` 中替换 `new IsolateSandbox(...)`。新沙箱应保持与 Isolate 相同的限额语义和 `SandboxResult` 字段。
+- 优先只写一个 `Sandbox` 实现（`me.iynotuo.judge.core.sandbox` 包）：把"起进程、加限额、读回输出"做完，然后在 `IsolateJudgeEngine` 中替换 `new IsolateSandbox(...)`。新沙箱应保持与 Isolate 相同的限额语义和 `SandboxResult` 字段；若需支持交互题，还必须实现 `Sandbox.execInteractive(InteractiveCommand)`（默认实现抛 `UnsupportedOperationException`），保证双 box 原子借还、FIFO 桥接、双向输出计数、取消唤醒和清理，否则交互题任务会失败。
 - 真要替换整条流程时，实现 `JudgeEngine`（放在 `me.iynotuo.judge.core.engine` 包，与现有实现同级）并替换 `IsolateJudgeEngine` 的 Bean 注册。两个实现同时标注 `@Component` 会导致 `JudgeEngine` 注入冲突，必须先移除或停用旧实现。
-- 返回的 `JudgeOutcome` 语义要与现有引擎一致：`status` 取第一个失败测试点的状态，`cases` 按执行顺序，失败即停。
-- **不得自己判断"答案对不对"**：把选手输出交给 `AnswerChecker`（由 `AnswerCheckerFactory` 创建），这样文本比对与作者判题器对新引擎自动生效。
+- 返回的 `JudgeOutcome` 语义要与现有引擎一致：`status` 取第一个失败测试点的状态，`cases` 按执行顺序，失败即停；交互器/判题器编译或准备失败返回 `CHECKER_ERROR` 且不产生 cases，交互题判定优先级与消息规则见 `03-judge.md` §3 与 `11-interactive.md`。
+- **不得自己判断"答案对不对"**：标准题把选手输出交给 `AnswerChecker`（由 `AnswerCheckerFactory` 创建），这样文本比对与作者判题器对新引擎自动生效；交互题由引擎调用 `Sandbox.execInteractive` 按交互器退出码/消息协议判定，不要绕开 `ProgramMessages` 的截断与消息规则。
 - `MEMORY_LIMIT_EXCEEDED` 通过沙箱的 `SandboxResult.outOfMemory()` 判定，同时写入 `memoryUsedKb`（`IsolateSandbox` 已提供参考实现）。
-- 题目有 `checkerCode` 且 Agent 本地 `checker.enabled=true` 时使用 `ProgramAnswerChecker`；`checker.enabled=false` 时 `AnswerCheckerFactory` 返回 `DisabledAnswerChecker`（判 `CHECKER_ERROR`）。
-- 修改后确认 Agent 启动日志/失败信息符合预期，并在真实 Isolate 环境验证编译、运行、超时、内存超限和清理路径。
+- 标准题有 `checkerCode` 时使用 `ProgramAnswerChecker`，没有则使用 `TextAnswerChecker`；checker 始终启用、无 `enabled` 开关（Agent 启动阶段探针失败会退出 `78`）；checker/interactor 严格互斥由题目接口层保证，交互题不走 `AnswerChecker`。
+- 修改后确认 Agent 启动日志/失败信息符合预期，并在真实 Isolate 环境验证编译、运行、超时、内存超限、交互题双 box/FIFO 与清理路径。
 
 ## 5. 数据库脚本规则
 
@@ -223,7 +224,7 @@ Vite 开发服务器默认监听 `5173` 端口（`host: true`，局域网可访�
 | 枚举写入数据库 | MyBatis 默认 `EnumTypeHandler` 存 `name()`，读取按名字映射，所以枚举改名等于要重建数据，**不得随意重命名** |
 | LocalDateTime | MyBatis 自动映射 `DATETIME`；Jackson 3 序列化为 ISO-8601，前端按字符串处理即可 |
 | 自增主键 | `<insert useGeneratedKeys="true" keyProperty="id">`，插入后实体 id 会被回填；但 **`insertBatch`（`<foreach>`）不会回填**，需要生成键时按业务唯一键重新查询 |
-| 事务 + 长任务 | `JudgeTaskClaimer.claimOne` 的 CAS 和 `JudgeResultService.apply` 都使用短事务；`buildTask` 在 claim 事务外读取 testcase manifest，dispatcher 在发送前登记内存租约并在发送失败时回滚。`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
+| 事务 + 长任务 | `JudgeTaskClaimer.claimOne` 的 CAS 和 `JudgeResultService.apply` 都使用短事务；`buildTask` 在 claim 事务外读取 testcase manifest，dispatcher 在发送前登记内存租约并在发送失败时回滚。`ProblemService.update`（类型切换）、`updateChecker`、`updateInteractor`、`updateStatus`、`updateStatusByAuthor`、`delete` 均在事务内先通过 `ProblemMapper.findByIdForUpdate` 锁定单题行（事务内不做文件/网络 I/O），串行化 checker/interactor 互斥、发布校验与删除；`ProblemService.delete` 用 `TransactionTemplate` 先提交数据库删除，再清理 testcase 目录，避免长事务持锁 |
 | 事务 + 抛异常 | 想让"失败也要留痕"的写入（例如验证码输错次数）不被外层事务回滚，必须走**另一个 Bean** 的 `@Transactional(propagation = REQUIRES_NEW)`（见 `EmailCodeAttemptRecorder`）。同一个类里自调用不会经过代理，`REQUIRES_NEW` 等于没写 |
 | 邮件 | `spring-boot-starter-mail` 只在设置了 `spring.mail.host` 时才会创建 `JavaMailSender`；`ioj.email-code.enabled=true` 的上下文必须有这个 Bean，否则启动即失败（有意的 fail-fast）。默认 `application.yaml` 提供占位 host `smtp.localhost.invalid`，因此未配置真实 SMTP 时应用可启动但发信失败（`503` / `2009`）；发信逻辑藏在 `EmailCodeSender` 接口后面，测试使用本地假 SMTP 服务接收邮件，不连真实邮箱 |
 
