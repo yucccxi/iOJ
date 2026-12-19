@@ -8,6 +8,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import io.swagger.v3.oas.annotations.media.Schema;
 import me.iynotuo.judge.common.enums.Difficulty;
+import me.iynotuo.judge.protocol.ProblemType;
 
 import java.util.List;
 
@@ -26,6 +27,9 @@ public record ProblemSaveRequest(
 
         @NotNull(message = "难度不能为空")
         Difficulty difficulty,
+
+        @NotNull(message = "题目类型不能为空")
+        ProblemType problemType,
 
         @Min(value = 0, message = "难度分不能小于 0")
         @Max(value = 5000, message = "难度分不能超过 5000")

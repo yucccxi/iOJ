@@ -3,6 +3,7 @@ package me.iynotuo.judge.problem.entity;
 import lombok.Data;
 import me.iynotuo.judge.common.enums.Difficulty;
 import me.iynotuo.judge.common.enums.ProblemStatus;
+import me.iynotuo.judge.protocol.ProblemType;
 
 import java.time.LocalDateTime;
 
@@ -52,6 +53,14 @@ public class Problem {
      * source itself is never loaded into this entity, so it cannot leak through a detail response.
      */
     private boolean hasChecker;
+
+    /**
+     * Whether the problem ships an interactor. Computed read-only flag; the source itself is never
+     * loaded into this entity by public detail queries.
+     */
+    private boolean hasInteractor;
+
+    private ProblemType problemType;
 
     private Integer timeLimitMs;
 

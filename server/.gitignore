@@ -5,6 +5,7 @@ target/
 !**/src/test/**/target/
 
 src/main/resources/application-deployment.yml
+src/main/resources/application-test.yml
 
 agents/agent-maintained/
 

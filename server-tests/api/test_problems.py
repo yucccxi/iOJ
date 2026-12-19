@@ -46,6 +46,7 @@ def test_problem_crud_and_public_detail(default_server):
         json={
             "title": "A+B Problem v2",
             "difficulty": "MEDIUM",
+            "problemType": "STANDARD",
             "rating": 1200,
             "description": "new statement",
             "timeLimitMs": 3000,
@@ -76,7 +77,7 @@ def test_problem_permissions_and_validation(default_server):
     api.put(
         f"/api/v1/problems/{problem_id}",
         token=other["token"],
-        json={"title": "hijack", "difficulty": "EASY", "description": "x"},
+        json={"title": "hijack", "difficulty": "EASY", "problemType": "STANDARD", "description": "x"},
     ).assert_error(1003, status=403)
     api.delete(f"/api/v1/problems/{problem_id}", token=other["token"]).assert_error(1003, status=403)
     api.get(
@@ -86,12 +87,12 @@ def test_problem_permissions_and_validation(default_server):
     api.post(
         "/api/v1/problems",
         token=owner["token"],
-        json={"title": "bad", "difficulty": "UNKNOWN", "description": "x"},
+        json={"title": "bad", "difficulty": "UNKNOWN", "problemType": "STANDARD", "description": "x"},
     ).assert_error(1000, status=400)
     api.post(
         "/api/v1/problems",
         token=owner["token"],
-        json={"title": "", "difficulty": "EASY", "description": "x"},
+        json={"title": "", "difficulty": "EASY", "problemType": "STANDARD", "description": "x"},
     ).assert_error(1001, status=400)
     api.post(
         "/api/v1/problems",
@@ -99,6 +100,7 @@ def test_problem_permissions_and_validation(default_server):
         json={
             "title": "bad tag",
             "difficulty": "EASY",
+            "problemType": "STANDARD",
             "description": "x",
             "tagIds": [999999],
         },
@@ -109,7 +111,7 @@ def test_problem_permissions_and_validation(default_server):
     admin_update = api.put(
         f"/api/v1/problems/{problem_id}",
         token=admin,
-        json={"title": "Admin Edit", "difficulty": "HARD", "description": "x"},
+        json={"title": "Admin Edit", "difficulty": "HARD", "problemType": "STANDARD", "description": "x"},
     ).assert_ok()
     assert admin_update["title"] == "Admin Edit"
 

@@ -49,22 +49,21 @@ public class JudgeBootstrapService {
                     source.isCopySourceToRun(),
                     source.getProbeCommands()));
         }
-        boolean checkerEnabled = judgeProperties.getChecker().isEnabled();
-        List<String> checkerProbes = checkerEnabled
-                ? judgeProperties.getChecker().getProbeCommands() : List.of();
+        List<String> checkerProbes = judgeProperties.getChecker().getProbeCommands();
+        List<String> interactorProbes = judgeProperties.getInteractor().getProbeCommands();
         return new JudgeBootstrapConfig(
                 ProtocolVersion.CURRENT,
-                configHash(required, languages, checkerEnabled, checkerProbes),
+                configHash(required, languages, checkerProbes, interactorProbes),
                 required,
                 languages,
-                checkerEnabled,
-                checkerProbes);
+                checkerProbes,
+                interactorProbes);
     }
 
     private String configHash(List<Language> required,
                               Map<Language, JudgeLanguageConfig> languages,
-                              boolean checkerEnabled,
-                              List<String> checkerProbes) {
+                              List<String> checkerProbes,
+                              List<String> interactorProbes) {
         StringBuilder builder = new StringBuilder("protocol=").append(ProtocolVersion.CURRENT);
         for (Language language : required) {
             JudgeLanguageConfig config = languages.get(language);
@@ -82,8 +81,8 @@ public class JudgeBootstrapService {
                     .append('|').append(config.copySourceToRun())
                     .append('|').append(String.join(",", config.probeCommands()));
         }
-        builder.append("|checker=").append(checkerEnabled)
-                .append('|').append(String.join(",", checkerProbes));
+        builder.append("|checker=").append(String.join(",", checkerProbes))
+                .append("|interactor=").append(String.join(",", interactorProbes));
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(digest.digest(builder.toString().getBytes(StandardCharsets.UTF_8)));

@@ -106,6 +106,7 @@ def test_concurrent_write_attempts_on_published_problem_are_all_rejected(stress_
                     json={
                         "title": f"changed-{index}",
                         "difficulty": "EASY",
+                        "problemType": "STANDARD",
                         "description": "changed",
                     },
                 )

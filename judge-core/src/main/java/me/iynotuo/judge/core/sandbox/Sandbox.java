@@ -27,6 +27,18 @@ public interface Sandbox extends AutoCloseable {
     SandboxResult exec(SandboxCommand command) throws Exception;
 
     /**
+     * Runs a contestant and an interactor concurrently in two isolated boxes, bridging their
+     * standard streams through FIFOs in the interactor directory.
+     *
+     * @param command the interactive run specification
+     * @return raw results and termination flags
+     * @throws Exception when the sandbox cannot start the processes at all
+     */
+    default InteractiveResult execInteractive(InteractiveCommand command) throws Exception {
+        throw new UnsupportedOperationException(name() + " does not support interactive runs");
+    }
+
+    /**
      * Releases sandbox resources. The default implementation does nothing because per-command cleanup
      * already happened.
      */

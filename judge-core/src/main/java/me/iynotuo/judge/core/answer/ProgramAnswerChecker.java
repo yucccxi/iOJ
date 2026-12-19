@@ -83,7 +83,7 @@ public class ProgramAnswerChecker implements AnswerChecker {
         }
         if (result.exitCode() != 0) {
             String message = result.stderr().isBlank() ? result.stdout() : result.stderr();
-            String truncated = truncate(message, properties.getMaxCompileOutputBytes());
+            String truncated = ProgramMessages.truncate(message, properties.getMaxCompileOutputBytes());
             return JudgeOutcome.checkerError(truncated.isBlank() ? "the checker failed to compile" : truncated);
         }
         if (!Files.isRegularFile(buildDir.resolve(BINARY))) {
@@ -116,50 +116,18 @@ public class ProgramAnswerChecker implements AnswerChecker {
             return Verdict.checkerError("the checker exceeded the time limit");
         }
         if (result.signalled()) {
-            return Verdict.checkerError(firstMessage(result.stderr(), "the checker crashed"));
+            return Verdict.checkerError(message(result.stderr(), "the checker crashed"));
         }
         return switch (result.exitCode()) {
-            case 0 -> Verdict.accepted(firstMessage(result.stdout(), null));
-            case 1 -> Verdict.wrongAnswer(firstMessage(result.stdout(), null));
-            case 2 -> Verdict.wrongAnswer(firstMessage(result.stdout(), "Presentation Error"));
+            case 0 -> Verdict.accepted(message(result.stdout(), null));
+            case 1 -> Verdict.wrongAnswer(message(result.stdout(), null));
+            case 2 -> Verdict.wrongAnswer(message(result.stdout(), "Presentation Error"));
             default -> Verdict.checkerError(
-                    firstMessage(result.stderr(), "the checker exited with a non-zero exit code"));
+                    message(result.stderr(), "the checker exited with a non-zero exit code"));
         };
     }
 
-    /**
-     * Picks the first non-blank candidate and clamps it to the message column width.
-     *
-     * @param preferred text produced by the checker; {@code null} or blank falls back
-     * @param fallback  message used when {@code preferred} is blank; may be {@code null}
-     * @return the trimmed message, truncated to the configured cap, or {@code null} when both are blank
-     */
-    private String firstMessage(String preferred, String fallback) {
-        String trimmed = preferred == null ? "" : preferred.trim();
-        if (trimmed.isEmpty()) {
-            return fallback;
-        }
-        return truncate(trimmed, config.getMessageLimitBytes());
-    }
-
-    /**
-     * Truncates free text so it fits the database column it is stored in.
-     *
-     * @param text  text to clamp; {@code null} becomes an empty string
-     * @param limit maximum number of characters
-     * @return the possibly truncated text, never {@code null}
-     */
-    private String truncate(String text, int limit) {
-        String value = text == null ? "" : text;
-        if (value.length() <= limit) {
-            return value;
-        }
-        int end = Math.max(0, limit);
-        if (end > 0 && end < value.length()
-                && Character.isHighSurrogate(value.charAt(end - 1))
-                && Character.isLowSurrogate(value.charAt(end))) {
-            end--;
-        }
-        return value.substring(0, end);
+    private String message(String preferred, String fallback) {
+        return ProgramMessages.firstMessage(preferred, fallback, config.getMessageLimitBytes());
     }
 }

@@ -3,6 +3,7 @@ package me.iynotuo.judge.problem.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import me.iynotuo.judge.common.enums.Difficulty;
 import me.iynotuo.judge.common.enums.ProblemStatus;
+import me.iynotuo.judge.protocol.ProblemType;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -24,9 +25,11 @@ public record ProblemDetailVO(Long id, String title, Difficulty difficulty, Inte
                               Long scopeId,
                               String scopeName,
                               int timeLimitMs, int memoryLimitMb,
-                              ProblemStatus status, Long authorId, String authorNickname, List<TagVO> tags,
+                              ProblemStatus status, ProblemType problemType,
+                              Long authorId, String authorNickname, List<TagVO> tags,
                               List<SampleVO> samples, long submitCount, long acceptedCount, boolean solved,
-                              LocalDateTime createdAt, LocalDateTime updatedAt, boolean hasChecker) {
+                              LocalDateTime createdAt, LocalDateTime updatedAt,
+                              boolean hasChecker, boolean hasInteractor) {
 
     public ProblemDetailVO {
         rating = rating == null ? -1 : rating;

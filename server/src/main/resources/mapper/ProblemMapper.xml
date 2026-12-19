@@ -25,11 +25,11 @@
     <insert id="insert" parameterType="me.iynotuo.judge.problem.entity.Problem"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO problems (title, difficulty, rating, description, input_format, output_format, hint, scope_id,
-                              time_limit_ms, memory_limit_mb, author_id, status, submit_count, accepted_count,
-                              created_at, updated_at)
+                              problem_type, checker_code, interactor_code, time_limit_ms, memory_limit_mb,
+                              author_id, status, submit_count, accepted_count, created_at, updated_at)
         VALUES (#{title}, #{difficulty}, #{rating}, #{description}, #{inputFormat}, #{outputFormat}, #{hint}, #{scopeId},
-                #{timeLimitMs}, #{memoryLimitMb}, #{authorId}, #{status}, #{submitCount}, #{acceptedCount},
-                #{createdAt}, #{updatedAt})
+                #{problemType}, NULL, NULL, #{timeLimitMs}, #{memoryLimitMb},
+                #{authorId}, #{status}, #{submitCount}, #{acceptedCount}, #{createdAt}, #{updatedAt})
     </insert>
 
     <update id="update" parameterType="me.iynotuo.judge.problem.entity.Problem">
@@ -42,6 +42,7 @@
             output_format = #{outputFormat},
             hint = #{hint},
             scope_id = #{scopeId},
+            problem_type = #{problemType},
             time_limit_ms = #{timeLimitMs},
             memory_limit_mb = #{memoryLimitMb},
             updated_at = #{updatedAt}
@@ -54,13 +55,26 @@
 
     <select id="findById" resultType="me.iynotuo.judge.problem.entity.Problem">
         SELECT p.id, p.title, p.difficulty, p.rating, p.description, p.input_format, p.output_format, p.hint,
-               p.scope_id, s.name AS scope_name,
+               p.scope_id, s.name AS scope_name, p.problem_type,
                CASE WHEN p.checker_code IS NULL OR TRIM(p.checker_code) = '' THEN 0 ELSE 1 END AS has_checker,
+               CASE WHEN p.interactor_code IS NULL OR TRIM(p.interactor_code) = '' THEN 0 ELSE 1 END AS has_interactor,
                p.time_limit_ms, p.memory_limit_mb, p.author_id, p.status, p.submit_count, p.accepted_count,
                p.created_at, p.updated_at
         FROM problems p
         LEFT JOIN scopes s ON s.id = p.scope_id
         WHERE p.id = #{id}
+    </select>
+
+    <select id="findByIdForUpdate" resultType="me.iynotuo.judge.problem.entity.Problem">
+        SELECT p.id, p.title, p.difficulty, p.rating, p.description, p.input_format, p.output_format, p.hint,
+               p.scope_id, p.problem_type,
+               CASE WHEN p.checker_code IS NULL OR TRIM(p.checker_code) = '' THEN 0 ELSE 1 END AS has_checker,
+               CASE WHEN p.interactor_code IS NULL OR TRIM(p.interactor_code) = '' THEN 0 ELSE 1 END AS has_interactor,
+               p.time_limit_ms, p.memory_limit_mb, p.author_id, p.status, p.submit_count, p.accepted_count,
+               p.created_at, p.updated_at
+        FROM problems p
+        WHERE p.id = #{id}
+        FOR UPDATE
     </select>
 
     <select id="findCheckerCode" resultType="java.lang.String">
@@ -72,6 +86,19 @@
     <update id="updateChecker">
         UPDATE problems
         SET checker_code = #{checkerCode},
+            updated_at = #{updatedAt}
+        WHERE id = #{id}
+    </update>
+
+    <select id="findInteractorCode" resultType="java.lang.String">
+        SELECT interactor_code
+        FROM problems
+        WHERE id = #{problemId}
+    </select>
+
+    <update id="updateInteractor">
+        UPDATE problems
+        SET interactor_code = #{interactorCode},
             updated_at = #{updatedAt}
         WHERE id = #{id}
     </update>

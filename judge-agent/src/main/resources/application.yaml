@@ -33,7 +33,7 @@ ioj:
     isolate:
       binary: ${IOJ_ISOLATE_BINARY:/usr/bin/isolate}
       box-id-start: ${IOJ_ISOLATE_BOX_ID_START:1}
-      box-id-count: ${IOJ_ISOLATE_BOX_ID_COUNT:1}
+      box-id-count: ${IOJ_ISOLATE_BOX_ID_COUNT:2}
       check-on-startup: true
       compile-processes: 64
       compile-time-seconds: 10
@@ -46,13 +46,20 @@ ioj:
         - /etc/java-21-openjdk
       resolve-executables: true
     checker:
-      enabled: ${IOJ_JUDGE_CHECKER_ENABLED:true}
       time-limit-ms: 2000
       memory-limit-mb: 512
       compile-timeout-ms: 30000
       compile-memory-mb: 512
       source-file: checker.cpp
       compile-command: g++ -O2 -std=c++17 -pipe -o checker checker.cpp
+      message-limit-bytes: 1024
+    interactor:
+      time-limit-ms: 2000
+      memory-limit-mb: 512
+      compile-timeout-ms: 30000
+      compile-memory-mb: 512
+      source-file: interactor.cpp
+      compile-command: g++ -O2 -std=c++17 -pipe -o interactor interactor.cpp
       message-limit-bytes: 1024
 
 logging:

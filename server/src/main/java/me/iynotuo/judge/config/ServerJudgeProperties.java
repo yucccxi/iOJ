@@ -38,9 +38,14 @@ public class ServerJudgeProperties {
     private Map<Language, LanguageConfig> languages = new EnumMap<>(Language.class);
 
     /**
-     * Settings the server sends to an agent so it can verify and enable custom checkers.
+     * Settings the server sends to an agent so it can verify the custom checker compiler.
      */
     private Checker checker = new Checker();
+
+    /**
+     * Settings the server sends to an agent so it can verify the interactor compiler.
+     */
+    private Interactor interactor = new Interactor();
 
     /**
      * Configuration for a single language.
@@ -221,12 +226,20 @@ public class ServerJudgeProperties {
     public static class Checker {
 
         /**
-         * Whether custom checkers are allowed at all.
+         * Commands the agent runs at startup to verify the checker compiler.
          */
-        private boolean enabled = true;
+        private List<String> probeCommands = new ArrayList<>();
+    }
+
+    /**
+     * Interactor settings that the server forwards in the agent bootstrap config.
+     */
+    @Getter
+    @Setter
+    public static class Interactor {
 
         /**
-         * Commands the agent runs at startup to verify the checker compiler.
+         * Commands the agent runs at startup to verify the interactor compiler.
          */
         private List<String> probeCommands = new ArrayList<>();
     }

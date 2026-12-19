@@ -35,6 +35,12 @@ def test_openapi_matches_committed_contract(auth_server):
     )
     assert "/internal/judge/config" not in generated["paths"]
     assert "security" not in generated
+    assert "/api/v1/problems/{id}/interactor" in generated["paths"]
+    save_schema = generated["components"]["schemas"]["ProblemSaveRequest"]
+    assert "problemType" in save_schema["required"]
+    detail_props = generated["components"]["schemas"]["ProblemDetailVO"]["properties"]
+    assert "problemType" in detail_props
+    assert "hasInteractor" in detail_props
     login = generated["paths"]["/api/v1/auth/login"]["post"]
     assert "security" not in login
     assert "default" in login["responses"]

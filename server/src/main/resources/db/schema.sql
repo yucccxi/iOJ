@@ -84,6 +84,11 @@ CREATE TABLE problems (
     -- Custom checker (special judge) source code, compiled and run by the judge.
     -- NULL or blank means the built-in OutputComparator is used.
     checker_code    MEDIUMTEXT   NULL,
+    -- Problem kind: STANDARD or INTERACTIVE. Existing rows default to STANDARD.
+    problem_type    VARCHAR(16)  NOT NULL DEFAULT 'STANDARD',
+    -- Interactor source for INTERACTIVE problems; NULL/blank means not configured.
+    -- Mutually exclusive with checker_code (STANDARD problems may only carry a checker).
+    interactor_code MEDIUMTEXT   NULL,
     time_limit_ms   INT          NOT NULL DEFAULT 1000,
     memory_limit_mb INT          NOT NULL DEFAULT 256,
     author_id       BIGINT       NOT NULL,

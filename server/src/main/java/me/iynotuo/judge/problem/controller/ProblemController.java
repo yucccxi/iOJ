@@ -7,6 +7,8 @@ import me.iynotuo.judge.common.api.PageResult;
 import me.iynotuo.judge.common.enums.ProblemStatus;
 import me.iynotuo.judge.problem.dto.CheckerDetailVO;
 import me.iynotuo.judge.problem.dto.CheckerSaveRequest;
+import me.iynotuo.judge.problem.dto.InteractorDetailVO;
+import me.iynotuo.judge.problem.dto.InteractorSaveRequest;
 import me.iynotuo.judge.problem.dto.ProblemDetailVO;
 import me.iynotuo.judge.problem.dto.ProblemSaveRequest;
 import me.iynotuo.judge.problem.dto.ProblemSummaryVO;
@@ -166,6 +168,38 @@ public class ProblemController {
     public ApiResponse<CheckerDetailVO> checker(@AuthenticationPrincipal LoginUser current,
                                                 @PathVariable Long id) {
         return ApiResponse.ok(new CheckerDetailVO(problemService.getChecker(current, id)));
+    }
+
+    /**
+     * Uploads or clears the interactor of a DRAFT interactive problem.
+     *
+     * @param current the authenticated user
+     * @param id      problem id
+     * @param request the interactor source, possibly empty
+     * @return an empty success response
+     */
+    @PutMapping("/{id}/interactor")
+    public ApiResponse<Void> updateInteractor(@AuthenticationPrincipal LoginUser current,
+                                              @PathVariable Long id,
+                                              @Valid @RequestBody InteractorSaveRequest request) {
+        problemService.updateInteractor(current, id, request.code());
+        return ApiResponse.ok();
+    }
+
+    /**
+     * Returns the interactor source of a problem for editing.
+     *
+     * <p>Author or administrator only: the interactor encodes the judging logic, so it must never be
+     * served to contestants.</p>
+     *
+     * @param current the authenticated user
+     * @param id      problem id
+     * @return the interactor source, or an empty string when the problem has none
+     */
+    @GetMapping("/{id}/interactor")
+    public ApiResponse<InteractorDetailVO> interactor(@AuthenticationPrincipal LoginUser current,
+                                                      @PathVariable Long id) {
+        return ApiResponse.ok(new InteractorDetailVO(problemService.getInteractor(current, id)));
     }
 
     /**

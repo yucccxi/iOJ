@@ -1,20 +1,23 @@
 package me.iynotuo.judge.core.engine;
 
-import me.iynotuo.judge.protocol.SubmissionStatus;
-import me.iynotuo.judge.core.config.JudgeProperties;
 import me.iynotuo.judge.core.JudgeContext;
 import me.iynotuo.judge.core.JudgeOutcome;
+import me.iynotuo.judge.core.JudgeTestcase;
 import me.iynotuo.judge.core.LanguageCommands;
 import me.iynotuo.judge.core.answer.AnswerChecker;
 import me.iynotuo.judge.core.answer.AnswerCheckerFactory;
+import me.iynotuo.judge.core.answer.ProgramMessages;
+import me.iynotuo.judge.core.config.JudgeProperties;
 import me.iynotuo.judge.core.sandbox.Commands;
+import me.iynotuo.judge.core.sandbox.InteractiveCommand;
+import me.iynotuo.judge.core.sandbox.InteractiveResult;
 import me.iynotuo.judge.core.sandbox.IsolateSandbox;
 import me.iynotuo.judge.core.sandbox.Limits;
 import me.iynotuo.judge.core.sandbox.Sandbox;
 import me.iynotuo.judge.core.sandbox.SandboxCommand;
 import me.iynotuo.judge.core.sandbox.SandboxFiles;
 import me.iynotuo.judge.core.sandbox.SandboxResult;
-import me.iynotuo.judge.core.JudgeTestcase;
+import me.iynotuo.judge.protocol.SubmissionStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -33,13 +36,19 @@ import java.util.List;
  * {@link AnswerChecker}. That keeps this class free of both isolate command details and special judge
  * policy.</p>
  *
- * <p>Requires the Isolate service to run and the service user to be allowed to execute the configured
- * binary (default {@code /usr/bin/isolate}, usually via membership in the {@code isolate} group).</p>
+ * <p>Interactive problems compile an interactor once and run the contestant and interactor in two
+ * isolated boxes per test case; the interactor exit code follows the same 0/1/2 protocol as a checker.</p>
  */
 @Component
 public class IsolateJudgeEngine implements JudgeEngine {
 
     private static final Logger log = LoggerFactory.getLogger(IsolateJudgeEngine.class);
+
+    private static final int POST_VERDICT_EXIT_GRACE_MS = 1000;
+    private static final int INTERACTOR_GRACE_SECONDS = 3;
+    private static final int PROGRAM_COMPILE_PROCESSES = 64;
+    private static final int PROGRAM_FSIZE_KB = 16 * 1024;
+    private static final int MIN_PROGRAM_TIME_MS = 100;
 
     private final JudgeProperties properties;
     private final Sandbox sandbox;
@@ -65,10 +74,18 @@ public class IsolateJudgeEngine implements JudgeEngine {
             work = Files.createTempDirectory("ioj-isolate-");
             SandboxFiles.setPermissions(work, "rwxrwxrwx");
 
-            AnswerChecker checker = checkerFactory.create(context, sandbox);
-            JudgeOutcome preparation = checker.prepare(work);
-            if (preparation != null) {
-                return preparation;
+            AnswerChecker checker = null;
+            if (context.isInteractive()) {
+                JudgeOutcome preparation = prepareInteractor(context, work);
+                if (preparation != null) {
+                    return preparation;
+                }
+            } else {
+                checker = checkerFactory.create(context, sandbox);
+                JudgeOutcome preparation = checker.prepare(work);
+                if (preparation != null) {
+                    return preparation;
+                }
             }
 
             Path compileDir = SandboxFiles.createDir(work.resolve("compile"));
@@ -97,35 +114,54 @@ public class IsolateJudgeEngine implements JudgeEngine {
 
             for (JudgeTestcase testcase : context.testcases()) {
                 if (context.isCancelled()) {
-                    break;
+                    return JudgeOutcome.systemError("judging cancelled");
                 }
-                Path runDir = SandboxFiles.createDir(work.resolve("run-" + testcase.ordinal()));
-                boolean skipSource = StringUtils.hasText(language.getCompileCommand())
-                        && !language.isCopySourceToRun();
-                SandboxFiles.copyArtifacts(compileDir, runDir, language.getSourceFile(), skipSource);
-                SandboxFiles.writeFile(runDir.resolve("input.txt"), testcase.input(), "rw-rw-rw-");
+                SubmissionStatus status;
+                String message;
+                int caseTimeMs;
+                int caseMemoryKb;
 
-                SandboxResult run = sandbox.exec(new SandboxCommand(runDir,
-                        Commands.split(LanguageCommands.render(language.getRunCommand(), memoryLimitMb, timeLimitMs)),
-                        runDir.resolve("input.txt"), runLimits, processes));
+                if (context.isInteractive()) {
+                    InteractiveCaseResult interactive = judgeInteractiveCase(context, work, compileDir,
+                            testcase, runLimits, memoryLimitMb, timeLimitMs, processes);
+                    if (interactive.cancelled()) {
+                        return JudgeOutcome.systemError("judging cancelled");
+                    }
+                    status = interactive.status();
+                    message = interactive.message();
+                    caseTimeMs = interactive.timeMs();
+                    caseMemoryKb = interactive.memoryKb();
+                } else {
+                    Path runDir = SandboxFiles.createDir(work.resolve("run-" + testcase.ordinal()));
+                    boolean skipSource = StringUtils.hasText(language.getCompileCommand())
+                            && !language.isCopySourceToRun();
+                    SandboxFiles.copyArtifacts(compileDir, runDir, language.getSourceFile(), skipSource);
+                    SandboxFiles.writeFile(runDir.resolve("input.txt"), testcase.input(), "rw-rw-rw-");
 
-                SubmissionStatus status = classifyExecution(run);
-                String message = caseMessage(status, run);
-                if (status == SubmissionStatus.ACCEPTED) {
-                    AnswerChecker.Verdict verdict = checker.verify(testcase, run.stdout(), work);
-                    status = verdict.status();
-                    message = verdict.message();
+                    SandboxResult run = sandbox.exec(new SandboxCommand(runDir,
+                            Commands.split(LanguageCommands.render(language.getRunCommand(), memoryLimitMb, timeLimitMs)),
+                            runDir.resolve("input.txt"), runLimits, processes));
+
+                    status = classifyExecution(run);
+                    message = caseMessage(status, run);
+                    if (status == SubmissionStatus.ACCEPTED) {
+                        AnswerChecker.Verdict verdict = checker.verify(testcase, run.stdout(), work);
+                        status = verdict.status();
+                        message = verdict.message();
+                    }
+                    caseTimeMs = run.timeMs();
+                    caseMemoryKb = run.memoryKb();
                 }
 
-                maxTimeMs = Math.max(maxTimeMs, run.timeMs());
-                maxMemoryKb = Math.max(maxMemoryKb, run.memoryKb());
+                maxTimeMs = Math.max(maxTimeMs, caseTimeMs);
+                maxMemoryKb = Math.max(maxMemoryKb, caseMemoryKb);
                 JudgeOutcome.CaseResult caseResult = new JudgeOutcome.CaseResult(
-                        testcase.ordinal(), status, run.timeMs(),
-                        run.memoryKb() > 0 ? run.memoryKb() : null, message);
+                        testcase.ordinal(), status, caseTimeMs,
+                        caseMemoryKb > 0 ? caseMemoryKb : null, message);
                 results.add(caseResult);
                 notifyProgress(listener, caseResult);
                 if (context.isCancelled()) {
-                    break;
+                    return JudgeOutcome.systemError("judging cancelled");
                 }
                 if (status != SubmissionStatus.ACCEPTED) {
                     overall = status;
@@ -147,6 +183,203 @@ public class IsolateJudgeEngine implements JudgeEngine {
         }
     }
 
+    private InteractiveCaseResult judgeInteractiveCase(JudgeContext context,
+                                                       Path work,
+                                                       Path compileDir,
+                                                       JudgeTestcase testcase,
+                                                       Limits runLimits,
+                                                       int memoryLimitMb,
+                                                       int timeLimitMs,
+                                                       int processes) throws Exception {
+        if (context.isCancelled()) {
+            return InteractiveCaseResult.cancelledCase();
+        }
+        Path caseDir = SandboxFiles.createDir(work.resolve("run-" + testcase.ordinal()));
+        Path contestantDir = SandboxFiles.createDir(caseDir.resolve("contestant"));
+        Path interactorDir = SandboxFiles.createDir(caseDir.resolve("interactor"));
+
+        JudgeProperties.LanguageConfig language = context.language();
+        boolean skipSource = StringUtils.hasText(language.getCompileCommand())
+                && !language.isCopySourceToRun();
+        SandboxFiles.copyArtifacts(compileDir, contestantDir, language.getSourceFile(), skipSource);
+        Path interactorBuildDir = work.resolve("interactor-build");
+        SandboxFiles.copyArtifacts(interactorBuildDir, interactorDir,
+                properties.getInteractor().getSourceFile(), true);
+        SandboxFiles.writeFile(interactorDir.resolve("input.txt"), testcase.input(), "rw-rw-rw-");
+        SandboxFiles.writeFile(interactorDir.resolve("answer.txt"), testcase.output(), "rw-rw-rw-");
+
+        JudgeProperties.Interactor interactorConfig = properties.getInteractor();
+        int interactorCpuMs = (int) Math.min(Integer.MAX_VALUE,
+                Math.max(MIN_PROGRAM_TIME_MS, (long) interactorConfig.getTimeLimitMs()));
+        int interactorStandaloneWall = (int) Math.ceil(interactorCpuMs / 1000.0) + INTERACTOR_GRACE_SECONDS;
+        int interactorWall = Math.max(interactorStandaloneWall,
+                runLimits.wallSeconds() + INTERACTOR_GRACE_SECONDS);
+        Limits interactorLimits = new Limits(interactorCpuMs, interactorWall,
+                Math.max(16, interactorConfig.getMemoryLimitMb()) * 1024, PROGRAM_FSIZE_KB);
+
+        List<String> contestantArgv = Commands.split(
+                LanguageCommands.render(language.getRunCommand(), memoryLimitMb, timeLimitMs));
+        InteractiveResult result = sandbox.execInteractive(new InteractiveCommand(
+                contestantDir,
+                contestantArgv,
+                runLimits,
+                processes,
+                interactorDir,
+                List.of("interactor"),
+                interactorLimits,
+                1,
+                properties.getMaxOutputBytes(),
+                properties.getMaxOutputBytes(),
+                POST_VERDICT_EXIT_GRACE_MS,
+                context::isCancelled));
+        if (result.cancelled()) {
+            return InteractiveCaseResult.cancelledCase();
+        }
+        CaseVerdict verdict = classifyInteractive(context, result);
+        SandboxResult contestant = result.contestantResult();
+        int timeMs = contestant == null ? 0 : contestant.timeMs();
+        int memoryKb = contestant == null ? 0 : contestant.memoryKb();
+        return new InteractiveCaseResult(false, verdict.status(), verdict.message(), timeMs, memoryKb);
+    }
+
+    private CaseVerdict classifyInteractive(JudgeContext context, InteractiveResult result) {
+        SandboxResult contestant = result.contestantResult();
+        SandboxResult interactor = result.interactorResult();
+        if (contestant == null || interactor == null) {
+            return new CaseVerdict(SubmissionStatus.SYSTEM_ERROR, null);
+        }
+        // Priority 1: sandbox infrastructure failure (only a natural process result is meaningful).
+        if ((result.contestantNaturalExit() && contestant.internalError())
+                || (result.interactorNaturalExit() && interactor.internalError())) {
+            return new CaseVerdict(SubmissionStatus.SYSTEM_ERROR, null);
+        }
+        // Priority 2: interactor's own failure.
+        JudgeProperties.Interactor config = properties.getInteractor();
+        int messageLimit = config.getMessageLimitBytes();
+        if (result.interactorOutputLimitExceeded()) {
+            return checkerError("the interactor exceeded the output limit");
+        }
+        if (result.interactorNaturalExit()) {
+            if (interactor.outOfMemory()) {
+                return checkerError("the interactor exceeded the memory limit");
+            }
+            if (interactor.timedOut() || !interactor.finished()) {
+                return checkerError("the interactor exceeded the time limit");
+            }
+            if (interactor.signalled()) {
+                return checkerError(ProgramMessages.firstMessage(
+                        interactor.stderr(), "the interactor crashed", messageLimit));
+            }
+            int exitCode = interactor.exitCode();
+            if (exitCode == 0 || exitCode == 1 || exitCode == 2) {
+                String message = ProgramMessages.exitCodeMessage(exitCode, interactor.stdout(), messageLimit);
+                if (exitCode == 1 || exitCode == 2) {
+                    return new CaseVerdict(SubmissionStatus.WRONG_ANSWER, message);
+                }
+                SubmissionStatus playerStatus = classifyInteractivePlayer(contestant, result);
+                if (playerStatus == SubmissionStatus.ACCEPTED) {
+                    return new CaseVerdict(SubmissionStatus.ACCEPTED, message);
+                }
+                return new CaseVerdict(playerStatus, interactivePlayerMessage(playerStatus, contestant));
+            }
+            return checkerError(ProgramMessages.firstMessage(
+                    interactor.stderr(), "the interactor exited with a non-zero exit code", messageLimit));
+        }
+
+        // Priority 3/4: no valid interactor verdict yet; report the contestant's abnormal status.
+        if (result.contestantOutputLimitExceeded()) {
+            return new CaseVerdict(SubmissionStatus.OUTPUT_LIMIT_EXCEEDED, "Output Limit Exceeded");
+        }
+        if (result.contestantNaturalExit() || result.contestantTerminatedByAgent()) {
+            SubmissionStatus playerStatus = classifyInteractivePlayer(contestant, result);
+            if (playerStatus != SubmissionStatus.ACCEPTED) {
+                return new CaseVerdict(playerStatus, interactivePlayerMessage(playerStatus, contestant));
+            }
+        }
+        return new CaseVerdict(SubmissionStatus.SYSTEM_ERROR, null);
+    }
+
+    private SubmissionStatus classifyInteractivePlayer(SandboxResult run, InteractiveResult result) {
+        if (result.contestantOutputLimitExceeded() || run.stdoutTruncated()) {
+            return SubmissionStatus.OUTPUT_LIMIT_EXCEEDED;
+        }
+        // The coordinator terminates the contestant only after an AC interactor's exit grace expires
+        // (or on abort paths handled by higher priorities); its kill signal must not become a
+        // RUNTIME_ERROR verdict.
+        if (result.contestantTerminatedByAgent()) {
+            return SubmissionStatus.TIME_LIMIT_EXCEEDED;
+        }
+        if (!run.finished()) {
+            return SubmissionStatus.TIME_LIMIT_EXCEEDED;
+        }
+        if (run.internalError()) {
+            return SubmissionStatus.SYSTEM_ERROR;
+        }
+        if (run.outOfMemory()) {
+            return SubmissionStatus.MEMORY_LIMIT_EXCEEDED;
+        }
+        if (run.timedOut()) {
+            return SubmissionStatus.TIME_LIMIT_EXCEEDED;
+        }
+        if (run.runtimeError()) {
+            return SubmissionStatus.RUNTIME_ERROR;
+        }
+        if (run.exitCode() != 0) {
+            return SubmissionStatus.RUNTIME_ERROR;
+        }
+        return SubmissionStatus.ACCEPTED;
+    }
+
+    private String interactivePlayerMessage(SubmissionStatus status, SandboxResult run) {
+        return switch (status) {
+            case TIME_LIMIT_EXCEEDED -> "Time Limit Exceeded";
+            case MEMORY_LIMIT_EXCEEDED -> "Memory Limit Exceeded";
+            case OUTPUT_LIMIT_EXCEEDED -> "Output Limit Exceeded";
+            case RUNTIME_ERROR -> run.signal() > 0 ? "Killed by signal" : "Non-zero exit code";
+            default -> null;
+        };
+    }
+
+    private CaseVerdict checkerError(String message) {
+        return new CaseVerdict(SubmissionStatus.CHECKER_ERROR, message);
+    }
+
+    /**
+     * Compiles the interactor once per submission, mirroring the checker provenance rules.
+     */
+    private JudgeOutcome prepareInteractor(JudgeContext context, Path workDir) throws Exception {
+        if (!context.hasInteractor()) {
+            return JudgeOutcome.checkerError("the interactive problem has no interactor");
+        }
+        JudgeProperties.Interactor config = properties.getInteractor();
+        Path buildDir = SandboxFiles.createDir(workDir.resolve("interactor-build"));
+        SandboxFiles.writeFile(buildDir.resolve(config.getSourceFile()), context.interactorCode(), "rw-r--r--");
+
+        int timeMs = (int) Math.min(Integer.MAX_VALUE, Math.max(1000L, config.getCompileTimeoutMs()));
+        Limits limits = new Limits(timeMs, (int) Math.ceil(timeMs / 1000.0) + 3,
+                Math.max(16, config.getCompileMemoryMb()) * 1024, PROGRAM_FSIZE_KB);
+        SandboxResult result = sandbox.exec(new SandboxCommand(buildDir,
+                Commands.split(config.getCompileCommand()), null, limits, PROGRAM_COMPILE_PROCESSES));
+
+        if (!result.finished() || result.internalError()) {
+            return JudgeOutcome.checkerError("the sandbox failed while compiling the interactor");
+        }
+        if (result.timedOut()) {
+            return JudgeOutcome.checkerError("the interactor did not compile within the compile time limit");
+        }
+        if (result.exitCode() != 0) {
+            String message = result.stderr().isBlank() ? result.stdout() : result.stderr();
+            String truncated = ProgramMessages.truncate(message, properties.getMaxCompileOutputBytes());
+            return JudgeOutcome.checkerError(truncated.isBlank()
+                    ? "the interactor failed to compile" : truncated);
+        }
+        if (!Files.isRegularFile(buildDir.resolve("interactor"))) {
+            return JudgeOutcome.checkerError(
+                    "the interactor compile command did not produce a file named interactor");
+        }
+        return null;
+    }
+
     private void notifyProgress(JudgeProgressListener listener, JudgeOutcome.CaseResult result) {
         if (listener == null) {
             return;
@@ -160,16 +393,6 @@ public class IsolateJudgeEngine implements JudgeEngine {
 
     /**
      * Compiles the submission inside the sandbox.
-     *
-     * @param context the judging run; its submission supplies the source code and its language the source
-     *                file name, the compile command and the compile limits
-     * @param dir     host working directory: the source file is written here and the compiled artifacts
-     *                stay here for the run phase
-     * @return {@code null} when compilation succeeded or the language has no compile step; otherwise a
-     *         {@code COMPILATION_ERROR} outcome carrying the compiler output (or {@code Compile Time
-     *         Exceeded} when the compile step ran out of time), or a {@code SYSTEM_ERROR} outcome when the
-     *         sandbox itself failed
-     * @throws Exception when the source file cannot be written or the sandbox cannot be started
      */
     private JudgeOutcome compile(JudgeContext context, Path dir) throws Exception {
         JudgeProperties.LanguageConfig language = context.language();
@@ -200,15 +423,6 @@ public class IsolateJudgeEngine implements JudgeEngine {
 
     /**
      * Maps the raw sandbox result of one test case to a submission status, ignoring the expected answer.
-     *
-     * <p>The order of the checks is significant: a watchdog kill is a timeout, {@code XX} means the sandbox
-     * itself failed, cgroup OOM is a memory limit (checked before a signal, because the kernel kills the
-     * process group when memory is exhausted), {@code TO} is a CPU/wall timeout, an oversized output is an
-     * output limit, and a signal or non-zero exit is a runtime error. A clean exit returns
-     * {@code ACCEPTED} and the answer checker then decides whether the output is right.</p>
-     *
-     * @param run the finished run of this test case
-     * @return the execution status; {@code ACCEPTED} only when the program exited cleanly within limits
      */
     private SubmissionStatus classifyExecution(SandboxResult run) {
         if (!run.finished()) {
@@ -237,14 +451,6 @@ public class IsolateJudgeEngine implements JudgeEngine {
 
     /**
      * Builds the human readable message stored for a failed case.
-     *
-     * <p>The messages are fixed English sentences without any measured value: the limits themselves are not
-     * quoted, so a message does not reveal the concrete limit that was hit.</p>
-     *
-     * @param status status returned by {@link #classifyExecution}; accepted cases produce no message
-     * @param run    the finished run, providing stderr and the terminating signal
-     * @return a short reason for TLE/MLE/OLE, the trimmed stderr (or a signal/non-zero-exit hint) for a
-     *         runtime error, and {@code null} for {@code ACCEPTED}/{@code WRONG_ANSWER} cases
      */
     private String caseMessage(SubmissionStatus status, SandboxResult run) {
         return switch (status) {
@@ -260,5 +466,15 @@ public class IsolateJudgeEngine implements JudgeEngine {
             }
             default -> null;
         };
+    }
+
+    private record CaseVerdict(SubmissionStatus status, String message) {
+    }
+
+    private record InteractiveCaseResult(boolean cancelled, SubmissionStatus status, String message,
+                                         int timeMs, int memoryKb) {
+        static InteractiveCaseResult cancelledCase() {
+            return new InteractiveCaseResult(true, SubmissionStatus.SYSTEM_ERROR, null, 0, 0);
+        }
     }
 }

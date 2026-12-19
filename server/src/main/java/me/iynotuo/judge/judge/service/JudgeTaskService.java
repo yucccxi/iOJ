@@ -9,6 +9,7 @@ import me.iynotuo.judge.problem.mapper.ProblemMapper;
 import me.iynotuo.judge.protocol.JudgeLanguageConfig;
 import me.iynotuo.judge.protocol.JudgeTask;
 import me.iynotuo.judge.protocol.JudgeTestcaseRef;
+import me.iynotuo.judge.protocol.ProblemType;
 import me.iynotuo.judge.protocol.SubmissionStatus;
 import me.iynotuo.judge.submission.entity.Submission;
 import me.iynotuo.judge.submission.event.SubmissionPendingEvent;
@@ -115,6 +116,9 @@ public class JudgeTaskService {
                 .map(ref -> new JudgeTestcaseRef(ref.id(), ref.ordinal(), ref.sha256(), ref.size()))
                 .toList();
         String checkerCode = problemMapper.findCheckerCode(problem.getId());
+        String interactorCode = problemMapper.findInteractorCode(problem.getId());
+        ProblemType problemType = problem.getProblemType() == null
+                ? ProblemType.STANDARD : problem.getProblemType();
         JudgeLanguageConfig languageConfig = new JudgeLanguageConfig(
                         language.getSourceFile(),
                         language.getCompileCommand(),
@@ -135,7 +139,9 @@ public class JudgeTaskService {
                 problem.getTimeLimitMs() == null ? 1000 : problem.getTimeLimitMs(),
                 problem.getMemoryLimitMb() == null ? 256 : problem.getMemoryLimitMb(),
                 languageConfig,
+                problemType,
                 checkerCode,
+                interactorCode,
                 testcaseRefs);
     }
 

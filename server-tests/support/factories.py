@@ -71,6 +71,7 @@ def create_problem(
     title: str | None = None,
     description: str = "计算 a+b",
     difficulty: str = "EASY",
+    problem_type: str = "STANDARD",
     time_limit_ms: int = 2000,
     memory_limit_mb: int = 256,
     rating: int | None = None,
@@ -81,6 +82,7 @@ def create_problem(
     body: dict[str, Any] = {
         "title": title,
         "difficulty": difficulty,
+        "problemType": problem_type,
         "description": description,
         "timeLimitMs": time_limit_ms,
         "memoryLimitMb": memory_limit_mb,
@@ -133,6 +135,34 @@ def replace_testcases(
     return server.api().put(
         f"/api/v1/problems/{problem_id}/testcases", token=token, json=body
     ).assert_ok()
+
+
+def create_interactive_problem(
+    server: Server,
+    token: str,
+    interactor_code: str,
+    *,
+    input_text: str = "1 2\n",
+    output_text: str = "",
+    publish: bool = True,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    problem = create_problem(server, token, problem_type="INTERACTIVE", **kwargs)
+    replace_testcases(
+        server,
+        token,
+        problem["id"],
+        [{"input": input_text, "output": output_text}],
+    )
+    if interactor_code:
+        server.api().put(
+            f"/api/v1/problems/{problem['id']}/interactor",
+            token=token,
+            json={"code": interactor_code},
+        ).assert_ok()
+    if publish:
+        return submit_problem(server, token, problem["id"])
+    return problem
 
 
 def create_problem_with_case(

@@ -23,6 +23,7 @@ import me.iynotuo.judge.problem.mapper.ProblemScopeMapper;
 import me.iynotuo.judge.problem.mapper.ProblemSummaryRow;
 import me.iynotuo.judge.problem.mapper.ProblemTagRow;
 import me.iynotuo.judge.problem.mapper.TagMapper;
+import me.iynotuo.judge.protocol.ProblemType;
 import me.iynotuo.judge.security.LoginUser;
 import me.iynotuo.judge.submission.mapper.SubmissionMapper;
 import me.iynotuo.judge.testcase.repository.TestcaseRepository;
@@ -106,7 +107,19 @@ public class ProblemService {
 
     @Transactional
     public ProblemDetailVO update(LoginUser current, Long id, ProblemSaveRequest request) {
-        Problem problem = requireEditable(current, id);
+        Problem problem = requireEditableForUpdate(current, id);
+        ProblemType currentType = problem.getProblemType() == null
+                ? ProblemType.STANDARD : problem.getProblemType();
+        if (currentType != request.problemType()) {
+            if (currentType == ProblemType.STANDARD
+                    && StringUtils.hasText(problemMapper.findCheckerCode(id))) {
+                throw BusinessException.of(ErrorCode.CONFLICT, "请先清空判题器代码再切换为交互题");
+            }
+            if (currentType == ProblemType.INTERACTIVE
+                    && StringUtils.hasText(problemMapper.findInteractorCode(id))) {
+                throw BusinessException.of(ErrorCode.CONFLICT, "请先清空交互器代码再切换为标准题");
+            }
+        }
         applyRequest(problem, request);
         problem.setUpdatedAt(LocalDateTime.now());
         problemMapper.update(problem);
@@ -123,8 +136,10 @@ public class ProblemService {
      * holds a submission row and wants to read the testcase manifest.</p>
      */
     public void delete(LoginUser current, Long id) {
-        requireEditable(current, id);
-        transactionTemplate.executeWithoutResult(status -> problemMapper.deleteById(id));
+        transactionTemplate.executeWithoutResult(status -> {
+            requireEditableForUpdate(current, id);
+            problemMapper.deleteById(id);
+        });
         try {
             testcaseRepository.deleteProblem(id);
         } catch (RuntimeException ex) {
@@ -173,9 +188,10 @@ public class ProblemService {
                 problem.getRating(), problem.getDescription(), problem.getInputFormat(), problem.getOutputFormat(),
                 problem.getHint(), problem.getScopeId(), problem.getScopeName(),
                 problem.getTimeLimitMs(), problem.getMemoryLimitMb(),
-                problem.getStatus(), problem.getAuthorId(), authorNickname, tags, samples,
+                problem.getStatus(), problem.getProblemType() == null ? ProblemType.STANDARD : problem.getProblemType(),
+                problem.getAuthorId(), authorNickname, tags, samples,
                 problem.getSubmitCount(), problem.getAcceptedCount(), solved,
-                problem.getCreatedAt(), problem.getUpdatedAt(), problem.isHasChecker());
+                problem.getCreatedAt(), problem.getUpdatedAt(), problem.isHasChecker(), problem.isHasInteractor());
     }
 
     /**
@@ -187,9 +203,9 @@ public class ProblemService {
         if (status == null) {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "状态不能为空");
         }
-        requireProblem(id);
-        if (status == ProblemStatus.PUBLISHED && testcaseRepository.count(id) == 0) {
-            throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
+        Problem problem = requireProblemForUpdate(id);
+        if (status == ProblemStatus.PUBLISHED) {
+            validatePublishable(problem);
         }
         problemMapper.updateStatus(id, status, LocalDateTime.now());
     }
@@ -201,7 +217,7 @@ public class ProblemService {
      */
     @Transactional
     public ProblemDetailVO updateStatusByAuthor(LoginUser current, Long id, ProblemStatus status) {
-        Problem problem = requireProblem(id);
+        Problem problem = requireProblemForUpdate(id);
         if (current == null || !current.isSelf(problem.getAuthorId())) {
             throw BusinessException.of(ErrorCode.FORBIDDEN, "只有题目作者可以提交审核或转为草稿");
         }
@@ -211,9 +227,7 @@ public class ProblemService {
             if (problem.getStatus() != ProblemStatus.DRAFT) {
                 throw BusinessException.of(ErrorCode.PROBLEM_NOT_DRAFT, "只有草稿状态的题目可以提交审核");
             }
-            if (testcaseRepository.count(id) == 0) {
-                throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
-            }
+            validatePublishable(problem);
             ProblemStatus target = properties.isAutoPublish()
                     ? ProblemStatus.PUBLISHED : ProblemStatus.PENDING_REVIEW;
             problemMapper.updateStatus(id, target, LocalDateTime.now());
@@ -258,8 +272,12 @@ public class ProblemService {
      */
     @Transactional
     public void updateChecker(LoginUser current, Long id, String code) {
-        requireEditable(current, id);
-        problemMapper.updateChecker(id, StringUtils.hasText(code) ? code : null, LocalDateTime.now());
+        Problem problem = requireEditableForUpdate(current, id);
+        String normalized = StringUtils.hasText(code) ? code : null;
+        if (normalized != null && problem.getProblemType() != ProblemType.STANDARD) {
+            throw BusinessException.of(ErrorCode.CONFLICT, "交互题不能配置自定义判题器");
+        }
+        problemMapper.updateChecker(id, normalized, LocalDateTime.now());
     }
 
     /**
@@ -276,12 +294,48 @@ public class ProblemService {
         return code == null ? "" : code;
     }
 
+    /**
+     * Replaces or clears the interactor source of an interactive problem.
+     *
+     * <p>Stored outside the full problem replacement endpoint for the same reason as the checker:
+     * forgetting to send the source must never silently erase it. Clearing is allowed for either
+     * problem type; uploading non-empty source requires an interactive problem.</p>
+     *
+     * @param current the authenticated user; must be the author or an administrator
+     * @param id      problem id
+     * @param code    interactor source, or {@code null}/blank to clear it
+     */
+    @Transactional
+    public void updateInteractor(LoginUser current, Long id, String code) {
+        Problem problem = requireEditableForUpdate(current, id);
+        String normalized = StringUtils.hasText(code) ? code : null;
+        if (normalized != null && problem.getProblemType() != ProblemType.INTERACTIVE) {
+            throw BusinessException.of(ErrorCode.CONFLICT, "标准题不能配置交互器");
+        }
+        problemMapper.updateInteractor(id, normalized, LocalDateTime.now());
+    }
+
+    /**
+     * Reads the interactor source of a problem.
+     *
+     * @param current the authenticated user; must be the author or an administrator
+     * @param id      problem id
+     * @return the interactor source, or an empty string when none is configured
+     */
+    public String getInteractor(LoginUser current, Long id) {
+        Problem problem = requireProblem(id);
+        assertCanManage(current, problem);
+        String code = problemMapper.findInteractorCode(id);
+        return code == null ? "" : code;
+    }
+
     private void applyRequest(Problem problem, ProblemSaveRequest request) {
         if (request.difficulty() == Difficulty.UNKNOWN) {
             throw BusinessException.of(ErrorCode.BAD_REQUEST, "本地题目难度只能是 EASY、MEDIUM 或 HARD");
         }
         problem.setTitle(request.title().trim());
         problem.setDifficulty(request.difficulty());
+        problem.setProblemType(request.problemType());
         // Rating is an independent, optional numeric difficulty used for filtering; it is not
         // derived from difficulty, so a client that never sends it simply leaves it null.
         problem.setRating(request.rating());
@@ -391,6 +445,37 @@ public class ProblemService {
             throw BusinessException.of(ErrorCode.PROBLEM_NOT_DRAFT);
         }
         return problem;
+    }
+
+    private Problem requireProblemForUpdate(Long id) {
+        Problem problem = problemMapper.findByIdForUpdate(id);
+        if (problem == null) {
+            throw BusinessException.of(ErrorCode.PROBLEM_NOT_FOUND);
+        }
+        return problem;
+    }
+
+    private Problem requireEditableForUpdate(LoginUser current, Long id) {
+        Problem problem = requireProblemForUpdate(id);
+        assertCanManage(current, problem);
+        if (problem.getStatus() != ProblemStatus.DRAFT) {
+            throw BusinessException.of(ErrorCode.PROBLEM_NOT_DRAFT);
+        }
+        return problem;
+    }
+
+    /**
+     * Validates the publication prerequisites shared by author submission and administrator publish.
+     * Must be called while holding the problem row lock.
+     */
+    private void validatePublishable(Problem problem) {
+        if (testcaseRepository.count(problem.getId()) == 0) {
+            throw BusinessException.of(ErrorCode.PROBLEM_NO_TESTCASE);
+        }
+        if (problem.getProblemType() == ProblemType.INTERACTIVE
+                && !StringUtils.hasText(problemMapper.findInteractorCode(problem.getId()))) {
+            throw BusinessException.of(ErrorCode.PROBLEM_INTERACTOR_REQUIRED);
+        }
     }
 
     private String normalizeKeyword(String keyword) {

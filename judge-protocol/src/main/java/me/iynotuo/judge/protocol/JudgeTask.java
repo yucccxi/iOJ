@@ -18,7 +18,9 @@ import java.util.List;
  * @param timeLimitMs    base time limit in milliseconds
  * @param memoryLimitMb  memory limit in megabytes
  * @param languageConfig compile/run command snapshot
+ * @param problemType    whether the problem is standard or interactive
  * @param checkerCode    custom checker source, or {@code null} for the built-in comparator
+ * @param interactorCode interactor source for interactive problems, or {@code null}
  * @param testcaseRefs   per-test-case bundle references
  */
 public record JudgeTask(Long taskId,
@@ -30,10 +32,13 @@ public record JudgeTask(Long taskId,
                         int timeLimitMs,
                         int memoryLimitMb,
                         JudgeLanguageConfig languageConfig,
+                        ProblemType problemType,
                         String checkerCode,
+                        String interactorCode,
                         List<JudgeTestcaseRef> testcaseRefs) {
 
     public JudgeTask {
+        problemType = problemType == null ? ProblemType.STANDARD : problemType;
         testcaseRefs = testcaseRefs == null ? List.of() : List.copyOf(testcaseRefs);
     }
 }

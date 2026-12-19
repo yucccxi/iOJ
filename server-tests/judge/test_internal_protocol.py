@@ -44,7 +44,7 @@ def test_internal_protocol_task_download_progress_and_result(protocol_server):
     assert key.startswith("jsk_")
 
     bootstrap = _bootstrap(api, key)
-    assert bootstrap["protocolVersion"] == 7
+    assert bootstrap["protocolVersion"] == 8
     assert set(bootstrap["requiredLanguages"]) == set(ALL_LANGUAGES)
     assert set(bootstrap["languages"]) == set(ALL_LANGUAGES)
 

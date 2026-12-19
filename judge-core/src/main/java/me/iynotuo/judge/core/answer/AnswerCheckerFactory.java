@@ -8,8 +8,8 @@ import org.springframework.stereotype.Component;
 /**
  * Chooses how answers are checked for one submission.
  *
- * <p>This is the only place that knows both the problem (does it ship a checker?) and the deployment
- * (may a checker run here?); judge engines simply ask for a checker, which keeps every engine free of
+ * <p>This is the only place that knows both the problem (does it ship a checker?) and the available
+ * checker implementation; judge engines simply ask for a checker, which keeps every engine free of
  * judging policy.</p>
  */
 @Component
@@ -20,8 +20,8 @@ public class AnswerCheckerFactory {
     /**
      * Creates the factory.
      *
-     * @param properties judge configuration; {@code ioj.judge.checker} decides whether custom checkers
-     *                   are allowed at all. Never {@code null}
+     * @param properties judge configuration; supplies checker compilation and run settings. Never
+     *                   {@code null}
      */
     public AnswerCheckerFactory(JudgeProperties properties) {
         this.properties = properties;
@@ -32,15 +32,11 @@ public class AnswerCheckerFactory {
      *
      * @param context the judging run; its {@code checkerCode} tells whether the problem ships a checker
      * @param sandbox the sandbox that will execute the checker, if any
-     * @return a text comparator, a program checker, or a disabled checker that reports
-     *         {@code CHECKER_ERROR}; never {@code null}
+     * @return a text comparator or a program checker; never {@code null}
      */
     public AnswerChecker create(JudgeContext context, Sandbox sandbox) {
         if (!context.hasCustomChecker()) {
             return new TextAnswerChecker();
-        }
-        if (!properties.getChecker().isEnabled()) {
-            return new DisabledAnswerChecker("custom checkers are disabled on this judge");
         }
         return new ProgramAnswerChecker(sandbox, properties, context.checkerCode());
     }

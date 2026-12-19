@@ -319,6 +319,7 @@ def test_only_draft_can_be_modified_through_all_write_endpoints(default_server):
     update_body = {
         "title": "should not apply",
         "difficulty": "EASY",
+        "problemType": "STANDARD",
         "description": "update rejected outside draft",
     }
     one_case = [{"input": "9\n", "output": "9\n"}]
@@ -430,7 +431,7 @@ def test_pending_review_problem_is_read_only_until_drafted(review_server):
     api.put(
         f"/api/v1/problems/{pid}",
         token=author["token"],
-        json={"title": "x", "difficulty": "EASY", "description": "x"},
+        json={"title": "x", "difficulty": "EASY", "problemType": "STANDARD", "description": "x"},
     ).assert_error(3006, status=409)
     api.post(
         f"/api/v1/problems/{pid}/testcases",
@@ -457,5 +458,5 @@ def test_pending_review_problem_is_read_only_until_drafted(review_server):
     api.put(
         f"/api/v1/problems/{pid}",
         token=author["token"],
-        json={"title": "after draft", "difficulty": "EASY", "description": "ok"},
+        json={"title": "after draft", "difficulty": "EASY", "problemType": "STANDARD", "description": "ok"},
     ).assert_ok()

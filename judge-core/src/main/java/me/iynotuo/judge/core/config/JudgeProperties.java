@@ -38,9 +38,14 @@ public class JudgeProperties {
     private int maxCompileOutputBytes = 64 * 1024;
 
     /**
-     * Settings for the optional per-problem custom checker (special judge).
+     * Settings for the mandatory per-problem custom checker (special judge).
      */
     private Checker checker = new Checker();
+
+    /**
+     * Settings for the mandatory interactor of an interactive problem.
+     */
+    private Interactor interactor = new Interactor();
 
     /**
      * Settings for the Isolate sandbox engine. The agent bootstrap probes {@code binary} at every
@@ -123,10 +128,10 @@ public class JudgeProperties {
         private int boxIdStart = 1;
 
         /**
-         * Number of box ids reserved for this instance. Should be at least the number of concurrently
-         * judged submissions, which is {@code ioj.agent.concurrency} on an agent.
+         * Number of box ids reserved for this instance. Must be at least two because an interactive
+         * problem needs one box for the contestant and one for the interactor.
          */
-        private int boxIdCount = 8;
+        private int boxIdCount = 2;
 
         /**
          * Whether the IsolateSandbox constructor fails fast when the binary is not executable. The
@@ -185,7 +190,7 @@ public class JudgeProperties {
     }
 
     /**
-     * Settings for a problem's custom checker (special judge).
+     * Settings for the mandatory per-problem custom checker (special judge).
      *
      * <p>The checker is C++ source code uploaded by the problem author. It is compiled with
      * {@code compileCommand} and then run once per test case in its own sandbox with three files
@@ -201,12 +206,6 @@ public class JudgeProperties {
     @Getter
     @Setter
     public static class Checker {
-
-        /**
-         * Whether custom checkers are allowed at all. When disabled, problems that carry a checker are
-         * judged with {@code CHECKER_ERROR} instead of running author-supplied code.
-         */
-        private boolean enabled = true;
 
         /**
          * CPU time limit for one checker run, in milliseconds.
@@ -244,10 +243,53 @@ public class JudgeProperties {
          * {@code VARCHAR(1024)} width of {@code submission_cases.message}.
          */
         private int messageLimitBytes = 1_024;
+    }
+
+    /**
+     * Settings for the mandatory interactor of an interactive problem.
+     *
+     * <p>The source is compiled once per submission and executed once per test case in its own
+     * sandbox concurrently with the contestant. The exit code carries the verdict with the same
+     * {@code 0/1/2} protocol as the checker; stdout is the verdict message and stderr is diagnostics
+     * for interactor failures.</p>
+     */
+    @Getter
+    @Setter
+    public static class Interactor {
 
         /**
-         * Commands the judge agent runs at startup to verify the checker compiler.
+         * CPU time limit for one interactor run, in milliseconds.
          */
-        private List<String> probeCommands = new ArrayList<>();
+        private int timeLimitMs = 2_000;
+
+        /**
+         * Memory limit for one interactor run, in megabytes.
+         */
+        private int memoryLimitMb = 512;
+
+        /**
+         * CPU time limit for compiling the interactor inside the isolate sandbox, in milliseconds.
+         */
+        private long compileTimeoutMs = 30_000;
+
+        /**
+         * Memory limit for compiling the interactor, in megabytes.
+         */
+        private int compileMemoryMb = 512;
+
+        /**
+         * File name the interactor source is written to before compilation.
+         */
+        private String sourceFile = "interactor.cpp";
+
+        /**
+         * Compile command; it must produce an executable named {@code interactor}.
+         */
+        private String compileCommand = "g++ -O2 -std=c++17 -pipe -o interactor interactor.cpp";
+
+        /**
+         * Maximum number of characters kept from interactor messages.
+         */
+        private int messageLimitBytes = 1_024;
     }
 }

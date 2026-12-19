@@ -10,23 +10,24 @@ import java.util.Map;
  * server. Judge agents are intentionally homogeneous: if the server supports a language, every agent
  * is expected to have the corresponding toolchain.</p>
  *
- * @param protocolVersion   internal protocol version
- * @param configVersion     hash of the language/checker configuration, used for diagnostics
- * @param requiredLanguages languages the agent must support
- * @param languages         language command snapshots keyed by language
- * @param checkerEnabled    whether custom checkers are enabled
- * @param checkerProbeCommands commands that verify the checker compiler
+ * @param protocolVersion        internal protocol version
+ * @param configVersion          hash of the language/checker configuration, used for diagnostics
+ * @param requiredLanguages      languages the agent must support
+ * @param languages              language command snapshots keyed by language
+ * @param checkerProbeCommands   commands that verify the checker compiler
+ * @param interactorProbeCommands commands that verify the interactor compiler
  */
 public record JudgeBootstrapConfig(int protocolVersion,
                                    String configVersion,
                                    List<Language> requiredLanguages,
                                    Map<Language, JudgeLanguageConfig> languages,
-                                   boolean checkerEnabled,
-                                   List<String> checkerProbeCommands) {
+                                   List<String> checkerProbeCommands,
+                                   List<String> interactorProbeCommands) {
 
     public JudgeBootstrapConfig {
         requiredLanguages = requiredLanguages == null ? List.of() : List.copyOf(requiredLanguages);
         languages = languages == null ? Map.of() : Map.copyOf(languages);
         checkerProbeCommands = checkerProbeCommands == null ? List.of() : List.copyOf(checkerProbeCommands);
+        interactorProbeCommands = interactorProbeCommands == null ? List.of() : List.copyOf(interactorProbeCommands);
     }
 }

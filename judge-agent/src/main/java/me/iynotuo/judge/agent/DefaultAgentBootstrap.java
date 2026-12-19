@@ -43,6 +43,12 @@ public class DefaultAgentBootstrap implements AgentBootstrap {
 
     @Override
     public BootstrapResult bootstrap() {
+        if (judgeProperties.getIsolate().getBoxIdCount() < 2) {
+            throw new AgentStartupException(EXIT_CONFIG,
+                    "ioj.judge.isolate.box-id-count 必须至少为 2（交互题需要同时占用两个 Isolate box），当前值为 "
+                            + judgeProperties.getIsolate().getBoxIdCount()
+                            + "；请设置 ioj.judge.isolate.box-id-count 或环境变量 IOJ_ISOLATE_BOX_ID_COUNT >= 2");
+        }
         JudgeBootstrapConfig config = fetchWithRetry();
         if (config.protocolVersion() != ProtocolVersion.CURRENT) {
             throw new AgentStartupException(EXIT_CONFIG,
@@ -79,17 +85,28 @@ public class DefaultAgentBootstrap implements AgentBootstrap {
             }
         }
 
-        if (config.checkerEnabled()) {
-            if (config.checkerProbeCommands().isEmpty()) {
-                failures.add("CHECKER: checker 已启用，但未配置 probeCommands");
-            } else {
-                for (ToolchainProbe.ProbeResult result : toolchainProbe.probeAll(config.checkerProbeCommands())) {
-                    if (!result.ok()) {
-                        failures.add("CHECKER: `" + result.command() + "` 失败（" + result.message() + "）");
-                    } else {
-                        log.info("Checker 工具链探测通过 command={} output={}",
-                                result.command(), result.message());
-                    }
+        if (config.checkerProbeCommands().isEmpty()) {
+            failures.add("CHECKER: 未配置 probeCommands");
+        } else {
+            for (ToolchainProbe.ProbeResult result : toolchainProbe.probeAll(config.checkerProbeCommands())) {
+                if (!result.ok()) {
+                    failures.add("CHECKER: `" + result.command() + "` 失败（" + result.message() + "）");
+                } else {
+                    log.info("Checker 工具链探测通过 command={} output={}",
+                            result.command(), result.message());
+                }
+            }
+        }
+
+        if (config.interactorProbeCommands().isEmpty()) {
+            failures.add("INTERACTOR: 未配置 probeCommands");
+        } else {
+            for (ToolchainProbe.ProbeResult result : toolchainProbe.probeAll(config.interactorProbeCommands())) {
+                if (!result.ok()) {
+                    failures.add("INTERACTOR: `" + result.command() + "` 失败（" + result.message() + "）");
+                } else {
+                    log.info("Interactor 工具链探测通过 command={} output={}",
+                            result.command(), result.message());
                 }
             }
         }

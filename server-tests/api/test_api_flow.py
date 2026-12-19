@@ -29,6 +29,7 @@ def test_full_anonymous_to_pending_submission_flow(default_server):
         json={
             "title": "Flow A+B",
             "difficulty": "EASY",
+            "problemType": "STANDARD",
             "rating": 800,
             "description": "计算 a+b",
             "inputFormat": "两个整数",

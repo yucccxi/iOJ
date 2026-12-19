@@ -22,6 +22,18 @@ public interface ProblemMapper {
 
     Problem findById(@Param("id") Long id);
 
+    /**
+     * Locks one problem row for the duration of the surrounding transaction.
+     *
+     * <p>Mutations of problem type, checker/interactor source and publication status acquire this lock
+     * first so concurrent requests observe a serial order and cannot violate the type/source
+     * invariants.</p>
+     *
+     * @param id problem id
+     * @return the locked problem, or {@code null} when it does not exist
+     */
+    Problem findByIdForUpdate(@Param("id") Long id);
+
     List<ProblemSummaryRow> findPage(ProblemCriteria criteria);
 
     long countPage(ProblemCriteria criteria);
@@ -69,4 +81,24 @@ public interface ProblemMapper {
     int updateChecker(@Param("id") Long id,
                       @Param("checkerCode") String checkerCode,
                       @Param("updatedAt") LocalDateTime updatedAt);
+
+    /**
+     * Reads the interactor source of one problem.
+     *
+     * @param problemId problem id
+     * @return the interactor source, or {@code null} when no interactor is configured
+     */
+    String findInteractorCode(@Param("problemId") Long problemId);
+
+    /**
+     * Replaces or clears the interactor source.
+     *
+     * @param id             problem id
+     * @param interactorCode interactor source, or {@code null} to clear it
+     * @param updatedAt      timestamp written to {@code updated_at}
+     * @return the number of affected rows
+     */
+    int updateInteractor(@Param("id") Long id,
+                         @Param("interactorCode") String interactorCode,
+                         @Param("updatedAt") LocalDateTime updatedAt);
 }

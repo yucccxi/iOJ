@@ -156,10 +156,12 @@ ioj:
       send-buffer-bytes: ${IOJ_JUDGE_WS_SEND_BUFFER_BYTES:4194304}
       send-time-limit-ms: ${IOJ_JUDGE_WS_SEND_TIME_LIMIT_MS:10000}
       hello-timeout-ms: ${IOJ_JUDGE_WS_HELLO_TIMEOUT_MS:5000}
-    # The server tells the agent whether custom checkers are allowed and which compiler to probe;
-    # checker limits and commands are configured on the agent.
+    # The server sends probes for the custom checker and interactor compilers; execution limits and
+    # commands are configured on the agent.
     checker:
-      enabled: ${IOJ_JUDGE_CHECKER_ENABLED:true}
+      probe-commands:
+        - g++ --version
+    interactor:
       probe-commands:
         - g++ --version
     # Language source/compile/run commands are sent to agents with each task; display-name is used

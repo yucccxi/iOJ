@@ -80,6 +80,7 @@ public class SecurityConfig {
                                 "/api/v1/auth/password-resets", "/api/v1/captcha").permitAll()
                         // The checker source decides how answers are judged, so it is visible to the author and administrators only.
                         .requestMatchers("/api/v1/problems/*/checker").authenticated()
+                        .requestMatchers("/api/v1/problems/*/interactor").authenticated()
                         // Test data is visible to the author and administrators only, so this rule must come before the public GET rules below.
                         .requestMatchers("/api/v1/problems/*/testcases/**").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/v1/problems/mine").authenticated()

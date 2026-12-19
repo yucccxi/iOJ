@@ -19,9 +19,12 @@ public final class ProtocolVersion {
      * per-test-case ZIP references so the agent can cache and download individual test cases.
      * Version 6 replaces HTTP claim/heartbeat/result/release with the WebSocket protocol and moves
      * task leases and per-case progress into server memory. Version 7 adds the setup-phase
-     * {@code task_heartbeat} message; server and all agents must be upgraded together.</p>
+     * {@code task_heartbeat} message. Version 8 adds interactive problems: {@code JudgeTask}
+     * carries {@code problemType} and {@code interactorCode}, and the bootstrap configuration
+     * replaces {@code checkerEnabled} with a separate {@code interactorProbeCommands} list;
+     * server and all agents must be upgraded together.</p>
      */
-    public static final int CURRENT = 7;
+    public static final int CURRENT = 8;
 
     private ProtocolVersion() {
     }

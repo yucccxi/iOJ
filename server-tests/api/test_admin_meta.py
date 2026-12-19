@@ -110,6 +110,7 @@ def test_unknown_tag_and_scope_are_rejected(default_server, admin_token):
         json={
             "title": unique("BadTag "),
             "difficulty": "EASY",
+            "problemType": "STANDARD",
             "description": "x",
             "tagIds": [999999],
         },

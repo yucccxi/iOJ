@@ -46,6 +46,8 @@ class AgentOptions:
     node_id: str | None = None
     concurrency: int = 1
     isolate_binary: str | None = None
+    box_id_start: int | None = None
+    box_id_count: int | None = None
     cache_dir: Path | None = None
     server_url: str | None = None
     extra_yaml: dict[str, Any] = field(default_factory=dict)
@@ -85,6 +87,15 @@ class Agent:
             or os.environ.get("IOJ_TEST_ISOLATE_BINARY")
             or "/usr/bin/isolate"
         )
+        isolate_config: dict[str, Any] = {
+            "binary": isolate_binary,
+            "check-on-startup": True,
+            "extra-dirs": _java_extra_dirs(),
+        }
+        if self.options.box_id_start is not None:
+            isolate_config["box-id-start"] = self.options.box_id_start
+        if self.options.box_id_count is not None:
+            isolate_config["box-id-count"] = self.options.box_id_count
         config: dict[str, Any] = {
             "spring": {"main": {"banner-mode": "off"}},
             "ioj": {
@@ -105,12 +116,9 @@ class Agent:
                     },
                 },
                 "judge": {
-                    "isolate": {
-                        "binary": isolate_binary,
-                        "check-on-startup": True,
-                        "extra-dirs": _java_extra_dirs(),
-                    },
-                    "checker": {"enabled": True},
+                    "isolate": isolate_config,
+                    "checker": {},
+                    "interactor": {},
                 },
             },
             "logging": {

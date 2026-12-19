@@ -175,7 +175,8 @@ class Server:
                         "max-attempts": options.max_attempts,
                         "node-offline-seconds": options.node_offline_seconds,
                     },
-                    "checker": {"enabled": True},
+                    "checker": {"probe-commands": ["g++ --version"]},
+                    "interactor": {"probe-commands": ["g++ --version"]},
                 },
             },
             "logging": {

@@ -10,6 +10,8 @@ scripts/.venv/
 # Maven build output for the multi-module build
 target/
 
+local-tests/
+
 # Local testcase repository fallback (configure IOJ_TESTCASE_ROOT for deployments)
 server/data/
 

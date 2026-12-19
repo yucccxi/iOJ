@@ -56,7 +56,7 @@ def test_heartbeat_extends_setup_lease(server_factory):
 
     with JudgeWs(server, key, node_id) as ws:
         assert ws.hello_ack is not None
-        assert ws.hello_ack["protocolVersion"] == 7
+        assert ws.hello_ack["protocolVersion"] == 8
         assert ws.hello_ack["taskHeartbeatIntervalMs"] == 200
 
         task = ws.wait_task()
